@@ -1,0 +1,120 @@
+import {useEffect,useRef,useState} from 'react'
+import {Terminal} from '@xterm/xterm'
+import {FitAddon} from '@xterm/addon-fit'
+import {SearchAddon} from '@xterm/addon-search'
+import '@xterm/xterm/css/xterm.css'
+import {workspaceSocket} from './api.ts'
+import type {Remote} from './generated.ts'
+import {message,type Words} from './words.ts'
+import {run} from './files.ts'
+
+type Tab={id:number,path:string,mode:string}
+type Controller={change:(path:string)=>void,find:(text:string)=>void}
+type Log={module:string,operation:string,result:string,at:string,exit:number|null}
+type Props={t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void}
+function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report']}){
+ const root=useRef<HTMLDivElement>(null)
+ const [ended,setEnded]=useState(false)
+ const latest=useRef({t,report,fallback});latest.current={t,report,fallback}
+ useEffect(()=>{
+  const el=root.current!
+  const term=new Terminal({scrollback:4000,fontSize:13,fontFamily:'Menlo,Consolas,monospace',allowProposedApi:false,linkHandler:{activate:()=>{}},theme:{background:'#121c18',foreground:'#e1f1e8',cursor:'#4bc49a'}})
+  const fit=new FitAddon(),search=new SearchAddon()
+  term.loadAddon(fit);term.loadAddon(search);term.open(el);fit.fit()
+  term.parser.registerOscHandler(52,()=>true)
+  const ws=workspaceSocket(remote.sid,remote.generation,{action:'terminal',path:tab.path,mode:tab.mode,cols:term.cols,rows:term.rows})
+  const encoder=new TextEncoder()
+  let ready=false,pending='',disposed=false
+  const send=(b:Uint8Array)=>{
+   if(!ready||pending||ws.readyState!==1)return
+   if(ws.bufferedAmount>1048576||b.length>1048576){latest.current.report(latest.current.t.LIMIT);return}
+   for(let i=0;i<b.length;i+=65536)ws.send(b.slice(i,i+65536))
+  }
+  term.onData(data=>send(encoder.encode(data)))
+  term.onBinary(data=>send(Uint8Array.from(data,c=>c.charCodeAt(0))))
+  term.attachCustomKeyEventHandler(e=>{
+   const mac=/Mac/.test(navigator.platform)
+   if(!(mac?e.metaKey:e.ctrlKey&&e.shiftKey)||!['c','v'].includes(e.key.toLowerCase()))return true
+   if(e.type==='keydown'){
+    e.preventDefault()
+    const clip=navigator.clipboard
+    const action=e.key.toLowerCase()==='c'?clip.writeText(term.getSelection()):clip.readText().then(s=>{if(!/[\r\n]/.test(s)||confirm(latest.current.t.pasteLines))term.paste(s)})
+    action.catch(()=>latest.current.report(latest.current.t.DENIED))
+   }
+   return false
+  })
+  term.onResize(({cols,rows})=>{if(ready&&ws.readyState===1)ws.send(JSON.stringify({action:'resize',cols,rows}))})
+  const observer=new ResizeObserver(()=>{if(el.clientWidth>40&&el.clientHeight>32)fit.fit()})
+  observer.observe(el)
+  ws.onmessage=e=>{
+   if(e.data instanceof ArrayBuffer){term.write(new Uint8Array(e.data));return}
+   const msg=JSON.parse(e.data)
+   if(msg.error){latest.current.report(message(latest.current.t,msg.error));return}
+   if(msg.type==='ready'){ready=true;term.focus();fit.fit()}
+   if(msg.type==='cwd'){
+    const target=pending;pending=''
+    if(!msg.changed)latest.current.fallback(target)
+    else term.focus()
+   }
+  }
+  ws.onclose=()=>{ready=false;if(!disposed)setEnded(true)}
+  register({change:path=>{
+   if(!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
+   pending=path;ws.send(JSON.stringify({action:'cwd',path}))
+  },find:value=>search.findNext(value)})
+  return ()=>{disposed=true;register();observer.disconnect();ws.close();term.dispose()}
+ },[tab,remote.sid,remote.generation])
+ return <div className="emulator"><div ref={root}/>{ended&&<span role="status">{t.terminalEnded}</span>}</div>
+}
+export function Console({remote,t,active,request,report}:Props){
+ const [tabs,setTabs]=useState<Tab[]>([])
+ const [selected,select]=useState(0)
+ const [mode,setMode]=useState('')
+ const [split,setSplit]=useState('single')
+ const [activity,setActivity]=useState(false)
+ const [logs,setLogs]=useState<Log[]>([])
+ const controllers=useRef(new Map<number,Controller>())
+ const serial=useRef(0)
+ const last=useRef<Props['request']>(undefined)
+ function add(path:string){
+  if(tabs.length>=4){report(t.LIMIT);return}
+  const id=++serial.current
+  setTabs(old=>[...old,{id,path,mode}]);select(id);setActivity(false)
+ }
+ useEffect(()=>{
+  if(!request||request===last.current)return
+  last.current=request;setActivity(false)
+  const controller=controllers.current.get(selected)
+  if(controller)controller.change(request.path);else add(request.path)
+ },[request])
+ useEffect(()=>{
+  if(!active||!activity)return
+  const abort=new AbortController()
+  const poll=()=>run<Log[]>(remote,{action:'activity'},{signal:abort.signal}).then(setLogs).catch(()=>{})
+  void poll();const timer=setInterval(poll,2500)
+  return ()=>{abort.abort();clearInterval(timer)}
+ },[active,activity,remote.sid,remote.generation])
+ return <div className="console">
+  <div className="bar">
+   <button aria-pressed={!activity} onClick={()=>setActivity(false)}>{t.terminal}</button>
+   <button aria-pressed={activity} onClick={()=>setActivity(true)}>{t.activity}</button>
+   {tabs.map(v=><span key={v.id}><button aria-pressed={selected===v.id&&!activity} onClick={()=>{select(v.id);setActivity(false)}}>#{v.id}</button>
+    <button aria-label={t.close+' '+v.id} onClick={()=>{const rest=tabs.filter(x=>x!==v);setTabs(rest);if(selected===v.id)select(rest[0]?.id??0)}}>×</button></span>)}
+   <select aria-label={t.terminal} value={mode} onChange={e=>setMode(e.target.value)}>
+    <option value="">{t.terminal}</option>
+    {remote.capabilities.shell?.endsWith('/bash')&&<option value="bash">{t.adapter}</option>}
+    {remote.capabilities.tmux==='available'&&<option value="tmux">tmux</option>}
+   </select>
+   <button onClick={()=>add('')} title={t.newTerm} aria-label={t.newTerm}>＋</button>
+   <select aria-label={t.tab} value={split} onChange={e=>setSplit(e.target.value)}>{(['single','horizontal','vertical'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
+   <input type="search" aria-label={t.find} placeholder={t.find} onKeyDown={e=>{if(e.key==='Enter')controllers.current.get(selected)?.find(e.currentTarget.value)}}/>
+  </div>
+  {activity&&<div className="logs">{!logs.length?t.none:[...logs].reverse().map((l,i)=><div key={i}><time>{new Date(l.at).toLocaleTimeString()}</time> <bdi>{l.module} · {l.operation}</bdi> · {message(t,l.result)} {l.exit!==null&&t.exit+' '+l.exit}</div>)}</div>}
+  {!activity&&!tabs.length&&<button className="startTerm" onClick={()=>add('')}>＋ {t.newTerm}</button>}
+  <div className={'shells '+split} hidden={activity||!tabs.length}>
+   {tabs.map(tab=><div key={tab.id} hidden={selected!==tab.id&&split==='single'} onPointerDown={()=>select(tab.id)}>
+    <Emulator {...{tab,t,remote,report}} register={value=>{if(value)controllers.current.set(tab.id,value);else controllers.current.delete(tab.id)}} fallback={add}/>
+   </div>)}
+  </div>
+ </div>
+}

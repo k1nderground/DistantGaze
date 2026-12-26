@@ -15,3 +15,7 @@ github.com/pkg/sftp (BSD-2-Clause) and github.com/kr/fs (BSD-3-Clause).
 System vault integration uses github.com/zalando/go-keyring (MIT), wincred,
 godbus/dbus and shellescape. See bundled module license files.
 Windows OpenSSH agent pipe access uses Microsoft go-winio (MIT).
+
+Interactive terminals use @xterm/xterm 6.0.0, addon-fit 0.11.0 and addon-search
+0.16.0 (MIT). The build adds CSP nonces to xterm style elements.
+Streaming SHA-256 verification uses @noble/hashes 2.0.1 (MIT).

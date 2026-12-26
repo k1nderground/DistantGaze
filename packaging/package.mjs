@@ -28,7 +28,7 @@ for(const line of modules.trim().split(/\r?\n/)){
  licenses(line.slice(0,i),line.slice(i+1))
 }
 licenses('Go',execFileSync('go',['env','GOROOT'],{encoding:'utf8'}).trim())
-for(const name of ['react','react-dom','scheduler'])licenses(name,join('frontend/node_modules',name))
+for(const name of ['react','react-dom','scheduler','@xterm/xterm','@xterm/addon-fit','@xterm/addon-search','@noble/hashes'])licenses(name,join('frontend/node_modules',name))
 let launcher=join(dir,os==='windows'?'Start.exe':'Start')
 if(os==='darwin'){
  const contents=join(dir,'Start.app/Contents')

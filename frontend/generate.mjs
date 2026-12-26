@@ -11,7 +11,13 @@ const prefs = {language:choice('ru','en'),theme:choice('light','dark'),scale:cho
 const config={name:string,host:string,port:integer,username:string,authMode:choice('password','agent','key'),startingPath:string,keepAliveSec:integer,connectTimeoutSec:integer,autoConnect:boolean,autoReconnect:boolean}
 const array=items=>({type:'array',items})
 const revision={expectedRevision:integer}
+const streamActions=['list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','archive','extract','manifest','confirm','terminal','activity','load','save']
 const schemas = {
+  Entry:object({name:string,path:string,type:choice('directory','file','link','special'),size:string,mode:string,uid:integer,gid:integer,modified:integer,access:integer,version:string,target:string},['name','path','type','size','mode','uid','gid','modified','access','version']),
+  Layout:object({path:string,favorites:array(string),hidden:boolean,view:choice('table','list','grid'),sort:choice('name','size','modified','extension'),reverse:boolean,width:integer,height:integer}),
+  StreamRequest:object({id:string,action:choice(...streamActions),path:string,dest:string,version:string,token:string,query:string,mode:string,size:integer,offset:integer,cols:integer,rows:integer,layout:ref('Layout')},['action','id']),
+  StreamHello:object({csrf:string,generation:integer,request:ref('StreamRequest')}),
+  Directory:object({items:array(ref('Entry')),path:string,cursor:string,home:string}),
   Config:object(config),
   Profile:object({...config,id:string,revision:integer,remembered:boolean,tab:boolean,width:integer,active:boolean}),
   Profiles:object({items:array(ref('Profile')),agent:boolean,unlocked:boolean}),
@@ -76,6 +82,10 @@ for(const [name,method,path,output,input] of routes){
 paths['/ws']={get:{operationId:'events',security:[{cookie:[]}],
  description:'Exact Origin. Within 5s send {type:"hello",csrf}, then {type:"subscribe",subscriptionId,sid:null,topics:["jobs","notifications"],cursor?}. Cursor {epoch,seq}. One subscription per socket. Unsubscribe by subscriptionId. Re-fetch on resync.required.',
  responses:{101:{description:'WebSocket v1. See events.schema.json'},default:{description:'Rejected'}}}}
+paths['/connections/{sid}/streams/{id}']={get:{operationId:'workspaceStream',security:[{cookie:[]}],
+ parameters:['sid','id'].map(name=>({name,in:'path',required:true,schema:{type:'string',format:'uuid'}})),
+ description:'Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY and JSON resize or cwd controls. Close to cancel.',
+ 'x-hello':ref('StreamHello'),responses:{101:{description:'Workspace socket'},default:{description:'Rejected'}}}}
 const spec = {openapi:'3.1.0',info:{title:'DistantGaze Local Core',version:'1.0.0'},servers:[{url:'/api/v1'}],paths,
  components:{schemas,securitySchemes:{cookie:{type:'apiKey',in:'cookie',name:'dg'},csrf:{type:'apiKey',in:'header',name:'X-CSRF-Token'}}}}
 writeFileSync('../contracts/openapi.json',JSON.stringify(spec,null,2)+'\n')

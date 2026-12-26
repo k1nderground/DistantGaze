@@ -1,0 +1,318 @@
+import {useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
+import {type Remote,type Entry,type Layout,type Profile} from './generated.ts'
+import {list,run,join,parent,ref,ext,type Command} from './files.ts'
+import {words,message,type Words} from './words.ts'
+import {Console} from './Console.tsx'
+import {Preview,visual,type Cache} from './Preview.tsx'
+import {useTransfers} from './Transfers.tsx'
+import './workspace.css'
+
+const initial:Layout={path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+type History={undo:number,redo:number,trash:{path:string,id:string,at:number}[]}
+type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void}
+const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
+const size=(n:string)=>Number(n).toLocaleString()+' B'
+const stamp=(n:number,lang:string)=>new Date(n*1000).toLocaleString(lang)
+export function Workspace({profile,remote,active,lang,disconnect}:Props){
+ const t=words(lang)
+ const [layout,setLayout]=useState(initial)
+ const [loaded,setLoaded]=useState(false)
+ const [entries,setEntries]=useState<Entry[]>([])
+ const [home,setHome]=useState('')
+ const [address,setAddress]=useState('')
+ const [selected,setSelected]=useState<string[]>([])
+ const [clipboard,setClipboard]=useState<{items:Entry[],cut:boolean}>()
+ const [err,setError]=useState('')
+ const [loading,setLoading]=useState(false)
+ const [busy,setBusy]=useState(false)
+ const [query,setQuery]=useState('')
+ const [content,setContent]=useState(false)
+ const [results,setResults]=useState<Entry[]>()
+ const [history,setHistory]=useState<History>({undo:0,redo:0,trash:[]})
+ const [menu,setMenu]=useState<{x:number,y:number}>()
+ const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'>('properties')
+ const [request,setRequest]=useState<{path:string}>()
+ const [hover,setHover]=useState<Entry>()
+ const [focus,setFocus]=useState('')
+ const [scroll,setScroll]=useState(0)
+ const [bounds,setBounds]=useState([420,480])
+ const [summary,setSummary]=useState('')
+ const root=useRef<HTMLDivElement>(null),viewport=useRef<HTMLDivElement>(null),picker=useRef<HTMLInputElement>(null)
+ const stack=useRef<string[]>([]),future=useRef<string[]>([]),anchor=useRef(0)
+ const timer=useRef(0)
+ const cache=useRef<Cache>(new Map())
+ const reading=useRef<AbortController|null>(null),operation=useRef<AbortController|null>(null)
+ const current=useRef(remote);current.current=remote
+ const currentLayout=useRef(layout);currentLayout.current=layout
+ const ready=remote.state==='ready'&&!remote.stale
+ const {path,view}=layout
+ const update=(patch:Partial<Layout>)=>setLayout(l=>({...l,...patch}))
+ const refresh=useCallback(async(dir?:string,poll=false)=>{
+  const r=current.current
+  if(r.state!=='ready'||r.stale||poll&&reading.current)return
+  reading.current?.abort()
+  const ctrl=new AbortController();reading.current=ctrl
+  if(!poll){setLoading(true);setError('')}
+  try{
+   const next=await list(r,dir??currentLayout.current.path,ctrl.signal,poll)
+   if(ctrl.signal.aborted)return
+   if(next.path!==currentLayout.current.path||!poll){
+    setAddress(next.path);update({path:next.path});setResults(undefined);setSummary('')
+    if(next.path!==currentLayout.current.path){
+     setSelected([]);setQuery('');if(viewport.current)viewport.current.scrollTop=0
+    }
+   }
+   setEntries(next.items);setHome(next.home)
+   setSelected(old=>old.filter(p=>next.items.some(e=>e.path===p)))
+   if(!poll)setHistory(await run<History>(r,{action:'history'},{signal:ctrl.signal}))
+  }catch(e){if(!ctrl.signal.aborted)setError(message(words(lang),e))}
+  finally{if(reading.current===ctrl){reading.current=null;setLoading(false)}}
+ },[lang])
+ const transfers=useTransfers({remote,t,refresh,report:setError})
+ useEffect(()=>{
+  const ctrl=new AbortController()
+  run<Partial<Layout>>(current.current,{action:'load'},{signal:ctrl.signal}).then(l=>{
+   if(ctrl.signal.aborted)return
+   setLayout({...initial,...l,favorites:l.favorites??[]});setLoaded(true)
+   void refresh(l.path??'')
+  }).catch(()=>{if(!ctrl.signal.aborted){setLoaded(true);void refresh()}})
+  return ()=>{ctrl.abort();reading.current?.abort();operation.current?.abort();clearTimeout(timer.current)}
+ },[remote.sid,remote.generation])
+ useEffect(()=>{
+  if(!ready){setClipboard(undefined);operation.current?.abort();return}
+  if(!active||!loaded)return
+  const timer=setInterval(()=>{if(!document.hidden&&!busy&&!results)void refresh(undefined,true)},4500)
+  return ()=>clearInterval(timer)
+ },[ready,active,loaded,busy,results,refresh])
+ useEffect(()=>{
+  if(!loaded||!path||!ready)return
+  const id=setTimeout(()=>void run(current.current,{action:'save',layout}).catch(e=>setError(message(t,e))),400)
+  return ()=>clearTimeout(id)
+ },[layout,loaded,ready])
+ useEffect(()=>{
+  if(!viewport.current)return
+  const obs=new ResizeObserver(([r])=>setBounds([r.contentRect.width,r.contentRect.height]))
+  obs.observe(viewport.current)
+  return ()=>obs.disconnect()
+ },[])
+ const rows=useMemo(()=>{
+  const collator=new Intl.Collator(lang,{numeric:true})
+  const key=layout.sort
+  return (results??entries).filter(e=>e.name!=='.distantgaze-trash'&&!e.name.startsWith('.dg-shell-')&&(layout.hidden||!e.name.startsWith('.'))&&(!query||results||content||e.name.toLowerCase().includes(query.toLowerCase()))).sort((a,b)=>{
+   if((a.type==='directory')!==(b.type==='directory'))return a.type==='directory'?-1:1
+   const cmp=key==='modified'?a.modified-b.modified:key==='size'?Number(a.size)-Number(b.size):key==='extension'?collator.compare(ext(a.name),ext(b.name)):0
+   return (cmp||collator.compare(a.name,b.name))*(layout.reverse?-1:1)
+  })
+ },[entries,layout,results,query,content,lang])
+ const picked=useMemo(()=>{const ids=new Set(selected);return rows.filter(e=>ids.has(e.path))},[rows,selected])
+ const one=picked[0]
+ const height=view==='grid'?104:34,cols=view==='grid'?Math.max(1,Math.floor(bounds[0]/110)):1
+ const begin=Math.max(0,Math.floor(scroll/height)-2)*cols,end=begin+(Math.ceil(bounds[1]/height)+4)*cols
+ function go(dir:string,record=true){
+  if(record&&path&&path!==dir){stack.current.push(path);future.current=[]}
+  void refresh(dir)
+ }
+ function travel(back:boolean){
+  const [a,b]=back?[stack.current,future.current]:[future.current,stack.current]
+  const p=a.pop();if(p){b.push(path);go(p,false)}
+ }
+ async function perform(fn:(signal:AbortSignal)=>Promise<void>,reload=true){
+  if(busy||!ready)return
+  const ctrl=new AbortController();operation.current=ctrl
+  setBusy(true);setError('');setMenu(undefined);setSummary('')
+  try{await fn(ctrl.signal);if(reload)await refresh()}
+  catch(e){if(reload)await refresh();setError(message(t,e))}
+  finally{setBusy(false);operation.current=null}
+ }
+ function terminal(p:string){setMenu(undefined);setFocus('');setRequest({path:p})}
+ function batch(action:Command['action'],items:Entry[],dir=path){
+  void perform(async signal=>{
+   const errors:string[]=[]
+   for(const e of items){
+    if(signal.aborted)break
+    const cmd:Command={action,...ref(e)}
+    if(action==='copy'||action==='move')cmd.dest=join(dir,e.name)
+    try{
+     if(action==='delete'||action==='chmod'){
+      if(action==='chmod'){
+       const mode=prompt(t.mode,e.mode);if(!mode)continue
+       cmd.mode=mode
+      }
+      const c=await run<{token:string}>(remote,{...cmd,query:action,action:'confirm'},{signal})
+      if(!confirm(profile.username+'@'+profile.host+' · '+e.path+'\n'+t[action]+' '+(cmd.mode??'')+'\n'+t.confirm))continue
+      cmd.token=c.token
+     }
+     try{await run(remote,cmd,{signal})}catch(err){
+      if(!cmd.dest||!(err instanceof Error)||err.message!=='CONFLICT')throw err
+      const name=prompt(t.CONFLICT+' · '+t.move,e.name)
+      if(!name||name.includes('/'))throw err
+      await run(remote,{...cmd,dest:join(dir,name)},{signal})
+     }
+     if(action==='move')setClipboard(old=>old&&({...old,items:old.items.filter(i=>i.path!==e.path)}))
+    }catch(error){errors.push(e.name+' · '+message(t,error))}
+   }
+   if(errors.length)setSummary(errors.slice(0,4).join(' · '))
+  })
+ }
+ function create(action:'create'|'mkdir'|'move'|'archive'|'extract'){
+  const e=one
+  const name=prompt(action==='create'?t.newFile:t[action],action==='move'?e.name:action==='archive'?e.name+'.zip':action==='extract'?e.name.replace(/\.zip$/i,''):'')
+  if(!name||name.includes('/')||name==='.'||name==='..')return
+  const dest=join(path,name)
+  void perform(async signal=>{
+   if(action==='extract'){
+    const {names}=await run<{names:string[]}>(remote,{action:'manifest',...ref(e)},{signal})
+    if(!confirm(t.extract+' · '+names.length+'\n'+names.slice(0,16).join('\n')))return
+   }
+   await run(remote,action==='create'||action==='mkdir'?{action,path:dest}:{action,...ref(e),dest},{signal})
+  })
+ }
+ function simple(action:'undo'|'redo'|'restore',token?:string){void perform(async signal=>{await run(remote,{action,token},{signal})})}
+ function paste(dir=path){if(clipboard)batch(clipboard.cut?'move':'copy',clipboard.items,dir)}
+ function key(e:KeyboardEvent){
+  if((e.target as HTMLElement).matches('input,select,textarea')||busy||!ready)return
+  const k=e.key.toLowerCase()
+  if(k==='escape'){setMenu(undefined);return}
+  if(e.ctrlKey||e.metaKey){
+   if(k==='a')setSelected(rows.map(v=>v.path))
+   else if(k==='v')paste()
+   else if(k==='z'||k==='y')simple(k==='y'||e.shiftKey?'redo':'undo')
+   else if((k==='c'||k==='x')&&one)setClipboard({items:picked,cut:k==='x'})
+   else return
+  }else if(one&&k==='f2')create('move')
+  else if(one&&k==='delete')batch('trash',picked)
+  else if(one&&k==='enter')open(one)
+  else if(k==='arrowdown'||k==='arrowup'){
+   const i=Math.max(0,Math.min(rows.length-1,rows.findIndex(x=>x.path===one?.path)+(k==='arrowdown'?1:-1)))
+   if(rows[i])setSelected([rows[i].path])
+   const y=Math.floor(i/cols)*height
+   if(viewport.current&&(y<scroll||y+height>scroll+bounds[1]))viewport.current.scrollTop=y
+  }else return
+  e.preventDefault()
+ }
+ function open(e:Entry){if(e.type==='directory')go(e.path);else{setSelected([e.path]);setTool(e.type==='file'?'preview':'properties')}}
+ function resize(e:PointerEvent,vertical:boolean){
+  if(!e.currentTarget.hasPointerCapture(e.pointerId))return
+  const rect=root.current!.getBoundingClientRect()
+  if(vertical)update({height:Math.min(78,Math.max(20,Math.round((e.clientY-rect.top)*100/rect.height)))})
+  else update({width:Math.min(73,Math.max(27,Math.round((e.clientX-rect.left)*100/rect.width)))})
+ }
+ function divider(vertical:boolean){
+  const k=vertical?'height':'width'
+  return <div role="separator" aria-label={t[k]} aria-orientation={vertical?'horizontal':'vertical'} aria-valuenow={layout[k]} tabIndex={0} className={'divider '+k}
+   onDoubleClick={()=>update({[k]:initial[k]})} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+   onPointerMove={e=>resize(e,vertical)} onKeyDown={e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();update({[k]:Math.max(27,Math.min(73,layout[k]+(['ArrowUp','ArrowLeft'].includes(e.key)?-2:2)))})}}}/>
+ }
+ const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled} onClick={fn}>{icon}</button>
+ const menuAction=(label:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={()=>{setMenu(undefined);fn()}}>{label}</button>
+ function drop(files:FileList,dir:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(picked.length)batch('move',picked,dir)}
+ const target=one?.type==='directory'?one.path:path
+ const icon=(e:Entry)=>visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
+ return <div className="work" onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
+  <div className="bar workHead">
+   <strong>{profile.username}@{profile.host}</strong>
+   {!ready&&<span role="alert">{t.stale}</span>}
+   {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>setFocus(k==='normal'||focus===k?'':k)}>{t[k]}</button>)}
+   <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
+   <button className="danger" onClick={disconnect}>{t.close} SSH</button>
+  </div>
+  {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
+  <div ref={root} className={'panes '+focus} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
+   <section className="explorerPane" onKeyDown={key}>
+    <fieldset disabled={!ready||busy}>
+     <div className="bar">
+      {btn(t.back,'←',()=>travel(true),!stack.current.length)}{btn(t.forward,'→',()=>travel(false),!future.current.length)}
+      {btn(t.up,'↑',()=>go(parent(path)),path==='/')}{btn(t.home,'⌂',()=>go(home))}
+      {btn(t.reload,'↻',()=>void refresh())}
+      <input aria-label={t.path} value={address} onChange={e=>setAddress(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')go(address)}}/>
+      {btn(t.favorite,layout.favorites.includes(path)?'★':'☆',()=>update({favorites:layout.favorites.includes(path)?layout.favorites.filter(p=>p!==path):[...layout.favorites,path]}),!path)}
+      <select aria-label={t.favorite} value="" onChange={e=>go(e.target.value)}><option value="" disabled>★</option>{layout.favorites.map(p=><option key={p}>{p}</option>)}</select>
+     </div>
+     <div className="bar crumbs"><button onClick={()=>go('/')}>/</button>{path.split('/').filter(Boolean).map((part,i,a)=><button key={i} onClick={()=>go('/'+a.slice(0,i+1).join('/'))}>{part} ›</button>)}</div>
+     <div className="bar">
+      {btn(t.newFile,'＋',()=>create('create'))}{btn(t.mkdir,'＋▰',()=>create('mkdir'))}
+      {btn(t.upload,'⇧',()=>picker.current?.click())}
+      <input hidden ref={picker} type="file" multiple onChange={e=>{if(e.target.files)drop(e.target.files,path);e.target.value=''}}/>
+      {btn(t.undo,'↶',()=>simple('undo'),!history.undo)}{btn(t.redo,'↷',()=>simple('redo'),!history.redo)}
+      {btn(t.bin,'♲',()=>setTool('bin'))}
+      <select aria-label={t.table} value={view} onChange={e=>update({view:e.target.value as Layout['view']})}>{(['table','list','grid'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
+      <select aria-label={t.sort} value={layout.sort} onChange={e=>update({sort:e.target.value as Layout['sort']})}>{(['name','size','extension','modified'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
+      {btn(t.sort,layout.reverse?'↓':'↑',()=>update({reverse:!layout.reverse}))}
+      <label><input type="checkbox" checked={layout.hidden} onChange={e=>update({hidden:e.target.checked})}/>{t.hidden}</label>
+     </div>
+     <div className="bar">
+      <input type="search" placeholder={t.search} aria-label={t.search} value={query} onChange={e=>{setResults(undefined);setQuery(e.target.value)}}/>
+      <label><input type="checkbox" checked={content} onChange={e=>setContent(e.target.checked)}/>{t.content}</label>
+      <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setResults(data.items)},false)}>{t.recursive}</button>
+      {btn(t.actions,'•••',()=>setMenu({x:100,y:180}))}
+     </div>
+    </fieldset>
+    <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>setScroll(e.currentTarget.scrollTop)}
+     onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path)}}
+     onContextMenu={e=>{e.preventDefault();setMenu({x:e.clientX,y:e.clientY})}}>
+     {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
+      {rows.slice(begin,end).map((e,j)=>{
+       const i=j+begin
+       return <div role="option" key={e.path} aria-selected={selected.includes(e.path)} className={'fileRow '+view} title={e.path}
+        style={{top:Math.floor(i/cols)*height,height,left:(i%cols)*100/cols+'%',width:100/cols+'%'}}
+        draggable={ready} onDragStart={event=>{event.dataTransfer.setData('application/x-dg',remote.sid);if(!selected.includes(e.path))setSelected([e.path])}}
+        onDrop={event=>{if(e.type==='directory'&&ready){event.stopPropagation();event.preventDefault();drop(event.dataTransfer.files,e.path)}}}
+        onContextMenu={()=>{if(!selected.includes(e.path))setSelected([e.path])}}
+        onClick={event=>{
+         if(event.shiftKey)setSelected(rows.slice(Math.min(anchor.current,i),Math.max(anchor.current,i)+1).map(x=>x.path))
+         else{anchor.current=i;setSelected(event.metaKey||event.ctrlKey?selected.includes(e.path)?selected.filter(p=>p!==e.path):[...selected,e.path]:[e.path])}
+         setTool('properties');setSummary('')
+        }} onDoubleClick={()=>open(e)}
+        onMouseEnter={()=>{if(visual(e.name)&&e.type==='file')timer.current=window.setTimeout(()=>setHover(e),600)}}
+        onMouseLeave={()=>{clearTimeout(timer.current);setHover(undefined)}}>
+        {icon(e)}<span>{results?e.path:e.name}</span>
+        {view==='table'&&<><small>{e.type==='file'?size(e.size):t[e.type]}</small><time>{stamp(e.modified,lang)}</time></>}
+       </div>
+      })}
+     </div>}
+    </div>
+    <div className="bar foot">{picked.length} / {rows.length} · {t.files}
+     {(loading||busy)&&<button onClick={()=>{reading.current?.abort();operation.current?.abort()}}>{t.cancel}</button>}
+     {clipboard?.items.length? <button disabled={!ready} onClick={()=>paste()}>{t.paste} ({clipboard.items.length})</button>:null}
+    </div>
+    {menu&&ready&&!busy&&<div className="popup" style={{left:Math.max(0,Math.min(menu.x,innerWidth-240)),top:Math.max(0,Math.min(menu.y,innerHeight-480))}}>
+     {menuAction(t.here,()=>terminal(target))}
+     {menuAction(t.newFile,()=>create('create'))}{menuAction(t.mkdir,()=>create('mkdir'))}
+     {menuAction(t.paste,()=>paste(target),!clipboard?.items.length)}
+     {one&&<>
+      {menuAction(t.properties,()=>setTool('properties'))}
+      {menuAction(t.preview,()=>setTool('preview'),one.type!=='file')}
+      {menuAction(t.download,()=>{setTool('transfers');void transfers.download(one)},one.type!=='file')}
+      {menuAction(t.move,()=>create('move'))}
+      {menuAction(t.copy,()=>setClipboard({items:picked,cut:false}))}
+      {menuAction(t.cut,()=>setClipboard({items:picked,cut:true}))}
+      {menuAction(t.archive,()=>create('archive'))}
+      {menuAction(t.extract,()=>create('extract'),ext(one.name)!=='zip')}
+      {menuAction(t.chmod,()=>batch('chmod',picked))}
+      {menuAction(t.trash,()=>batch('trash',picked))}
+      {menuAction(t.delete,()=>batch('delete',picked))}
+     </>}
+    </div>}
+   </section>
+   {divider(false)}
+   <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
+    <section className="inspector">
+     <div className="bar">{(['properties','preview','transfers','bin'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{t[k]}</button>)}</div>
+     {tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>simple('restore',x.id)}>{t.restore}</button></div>)}</div>:
+      !one?<p>{t.select}</p>:tool==='preview'?one.type==='file'&&ready?<Preview entry={one} {...{remote,t,cache:cache.current}}/>:<p>{t.UNSUPPORTED}</p>:
+      <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
+    </section>
+    {divider(true)}
+    <Console {...{remote,t,active,request,report:setError}}/>
+   </div>
+  </div>
+  {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}
+ </div>
+}
+function Properties({one,t,lang,remote,measure}:{one:Entry,t:Words,lang:string,remote:Remote,measure:()=>void}){
+ const [target,set]=useState('')
+ useEffect(()=>{set('');if(one.type==='link')void run<Entry>(remote,{action:'stat',...ref(one)}).then(e=>set(e.target??'')).catch(()=>set(t.IO_ERROR))},[one.path,one.version])
+ return <div className="metadata"><strong>{one.path}</strong><dl>
+ {[[t.type,t[one.type]],[t.size,one.type==='directory'?<button onClick={measure}>{t.size} ∑</button>:size(one.size)],[t.mode,one.mode],['UID / GID',one.uid+' / '+one.gid],[t.modified,stamp(one.modified,lang)],[t.access,stamp(one.access,lang)],[t.link,target]].map(([label,v])=>v?<div key={String(label)}><dt>{label}</dt><dd>{v}</dd></div>:null)}
+ </dl></div>
+}

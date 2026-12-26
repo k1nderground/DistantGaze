@@ -1,3 +1,4 @@
+import {Workspace} from './Workspace.tsx'
 import {useEffect,useRef,useState} from 'react'
 import {api} from './api.ts'
 import type {Config,Profile,Profiles,Remote,Secret,Preview} from './generated.ts'
@@ -149,7 +150,14 @@ export function Connections({lang,portable,notify}:Props){
     <button aria-pressed={!current} onClick={()=>{exit();setSelected('')}}>{messages[lang].connections}</button>
     {items.filter(p=>p.tab).map(p=><button key={p.id} aria-pressed={p.id===selected} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button>)}
    </div>
-   {current?<div className="panel selectedServer">
+   {sessions.map(r=>{
+    const p=items.find(item=>item.id===r.profileId)
+    if(!p||(!r.state.startsWith('ready')&&!r.stale))return null
+    return <div key={r.sid+'-'+r.generation} hidden={selected!==r.profileId}>
+     <Workspace remote={r} profile={p} active={selected===r.profileId} lang={lang} disconnect={()=>void perform(()=>api.disconnect(r.sid,{}))}/>
+    </div>
+   })}
+   {current?tab?.state.startsWith('ready')?null:<div className="panel selectedServer">
     <h1>{current.name} · {current.username}@{current.host}:{current.port}</h1>
     <div className="form" style={{'--label-width':width+'%'} as React.CSSProperties}>
      <label>{t.width} · {width}%<input type="range" min="20" max="80" value={width} onChange={e=>setWidth(Number(e.target.value))} onBlur={()=>{if(width!==current.width)void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width,close:false}))}}/></label>
