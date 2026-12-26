@@ -65,7 +65,10 @@ func (s *Space) syncWait(ctx context.Context, r Request) (any, error) {
 			return nil, ctx.Err()
 		}
 	}
+	s.agent.Lock()
+	running := s.agent.stop != nil
+	s.agent.Unlock()
 	registry.Lock()
 	defer registry.Unlock()
-	return Object{"epoch": v.epoch, "sequence": v.seq, "changed": v.seq != r.Offset || v.epoch != r.Token, "gap": v.epoch != r.Token || v.seq > r.Offset+1}, nil
+	return Object{"running": running, "epoch": v.epoch, "sequence": v.seq, "changed": v.seq != r.Offset || v.epoch != r.Token, "gap": v.epoch != r.Token || v.seq > r.Offset+1}, nil
 }

@@ -156,6 +156,7 @@ func (s *Space) startAgent(ctx context.Context, file, version string, roots []st
 	a.stop = cancel
 	a.epoch = ack.Epoch
 	a.capabilities = ack.Capabilities
+	invalidate(s.editorSubject)
 	stop := context.AfterFunc(life, func() { in.Close(); ch.Close() })
 	go func() {
 		defer func() {

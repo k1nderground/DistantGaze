@@ -2999,7 +2999,29 @@
             "$ref": "#/components/schemas/ComposePreview"
           }
         },
+        "x-sync": "sync uses token epoch and offset sequence. Reload on change or gap. logs uses query day, offset, 250 lines. audit-read uses query policy and path day. agent-plan takes mode action and issues a single-use token for 60 s. agent-start takes JSON roots in query. Agent stdio uses uint32 big-endian JSON frames up to 65536 bytes, v1, 32 watch roots per SSH process.",
         "x-data": {
+          "sync": {
+            "$ref": "#/components/schemas/SyncCursor"
+          },
+          "logs": {
+            "$ref": "#/components/schemas/LogPage"
+          },
+          "agent-status": {
+            "$ref": "#/components/schemas/AgentStatus"
+          },
+          "agent-plan": {
+            "$ref": "#/components/schemas/AgentPlan"
+          },
+          "audit-list": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tracking"
+            }
+          },
+          "audit-read": {
+            "$ref": "#/components/schemas/LogPage"
+          },
           "history": {
             "$ref": "#/components/schemas/FileHistory"
           },
@@ -3044,6 +3066,198 @@
   },
   "components": {
     "schemas": {
+      "SyncCursor": {
+        "type": "object",
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "gap": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "running",
+          "epoch",
+          "sequence",
+          "changed",
+          "gap"
+        ],
+        "additionalProperties": false
+      },
+      "LogPage": {
+        "type": "object",
+        "properties": {
+          "dates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "active": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "dates",
+          "active",
+          "lines"
+        ],
+        "additionalProperties": false
+      },
+      "AuditPolicy": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "reader": {
+            "type": "integer"
+          },
+          "uid": {
+            "type": "integer"
+          },
+          "user": {
+            "type": "string"
+          },
+          "collector": {
+            "type": "integer"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "auditd",
+              "shell",
+              "agent"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "reader",
+          "uid",
+          "user",
+          "collector",
+          "directory",
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "Tracking": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AuditPolicy"
+          }
+        },
+        "required": [
+          "name",
+          "policy"
+        ],
+        "additionalProperties": false
+      },
+      "AgentStatus": {
+        "type": "object",
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "rollback": {
+            "type": "boolean"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "manual": {
+            "type": "boolean"
+          },
+          "digest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "arch",
+          "directory",
+          "running",
+          "capabilities",
+          "installed",
+          "version",
+          "rollback",
+          "available",
+          "manual",
+          "digest"
+        ],
+        "additionalProperties": false
+      },
+      "AgentPlan": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "nextVersion": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "file",
+          "nextVersion",
+          "size",
+          "sha256"
+        ],
+        "additionalProperties": false
+      },
       "ComposePreview": {
         "type": "object",
         "properties": {
@@ -4528,6 +4742,20 @@
           },
           "action": {
             "enum": [
+              "sync",
+              "logs",
+              "agent-status",
+              "agent-plan",
+              "agent-install",
+              "agent-rollback",
+              "agent-stop",
+              "agent-start",
+              "agent-remove",
+              "audit-list",
+              "audit-read",
+              "audit-plan",
+              "audit-enable",
+              "audit-remove",
               "docker",
               "docker-exec",
               "git-discover",

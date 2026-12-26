@@ -1,0 +1,7 @@
+.auditPane{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;font-size:13px}
+.auditPane fieldset{display:block;min-width:0;border:0;padding:4px;margin:0}
+.auditPane p,.auditPane code{margin:8px;user-select:text}
+.auditPane button{margin:2px}
+.auditPane .logEntry{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:5px;padding:7px 10px;border-bottom:1px solid var(--border);user-select:text}
+.logEntry time{font-variant-numeric:tabular-nums}
+.logEntry:nth-child(even){background:var(--surface-alt)}

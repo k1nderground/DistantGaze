@@ -44,6 +44,8 @@ func (s *Space) beginEvent(r Request) func(error) {
 			return nil
 		}
 		write = !member("services inspect logs", action)
+	case action == "agent-start" && r.Mode == "resubscribe":
+		return nil
 	case member("agent-install agent-remove agent-stop agent-start agent-rollback audit-enable audit-remove", action):
 		module = "Agent"
 	default:

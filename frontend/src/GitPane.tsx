@@ -1,3 +1,4 @@
+import {adaptive} from './sync.ts'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import type {Remote,GitRepo,GitStatus,GitDiscovery,GitEntry,GitDiff,GitHistory,GitCommit,GitReferences,GitRequest,GitActionResult,GitConflict,GitRef} from './generated.ts'
 import {run,join} from './files.ts'
@@ -125,8 +126,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  },[repo?.id,remote.generation,ready])
  useEffect(()=>{
   if(!ready||!repo||!active)return
-  const ctrl=new AbortController(),timer=window.setInterval(()=>{if(!document.hidden&&!current.current.status?.repo.bare&&!action.current)void refresh(repo,ctrl.signal,true)},12000)
-  return ()=>{ctrl.abort();clearInterval(timer)}
+  return adaptive(remote,12000,async signal=>{if(!current.current.status?.repo.bare&&!action.current)await refresh(repo,signal,true)})
  },[repo?.id,ready,remote.generation,active])
  useEffect(()=>()=>{action.current?.abort();read.current?.abort();diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort()},[])
  async function mutate(operation:Op,params:GitRequest={},explicit?:string){

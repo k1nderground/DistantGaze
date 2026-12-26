@@ -1,3 +1,4 @@
+import {adaptive} from './sync.ts'
 import {useEffect,useRef,useState,type RefObject} from 'react'
 import type {Remote,EditorRead,EditorSave} from './generated.ts'
 import type {Words} from './words.ts'
@@ -19,7 +20,7 @@ type Draft={formatChanged?:boolean,path:string,base:string,text:string,version:s
 type Request={path:string,id:number}
 type DefinitionView={doc:Doc,version:number,position:Position,session:LspSession,locations:languages.Location[]}
 type CompletionView={doc:Doc,version:number,position:Position,session:LspSession,items:languages.CompletionItem[],incomplete?:boolean}
-type Props={remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void}
+type Props={track:(dir:string)=>void,remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void}
 const LIMIT=8<<20
 const isDirty=(d:Doc)=>!!d.formatChanged||d.model.getValue()!==d.base
 const text=(lang:'ru'|'en',ru:string,en:string)=>lang==='ru'?ru:en
@@ -37,7 +38,7 @@ function errorText(lang:'ru'|'en',e:unknown){
  const code=e instanceof Error?e.message:'IO_ERROR'
  return ({LSP_DOCUMENT_SCOPE_DENIED:text(lang,'LSP не смог привязать документ: путь вне проверенного пространства или изменился.','LSP could not attach the document: path changed or outside verified workspace.'),LSP_REQUEST_FAILED:text(lang,'Сервер языка отклонил запрос.','The language server rejected the request.'),UNVERIFIED_RENAME_TARGET:text(lang,'Переименование затрагивает неоткрытый или изменённый файл. Откройте его в редакторе и повторите запрос.','Rename touches an unopened or changed file. Open it in Editor and retry.'),METADATA_UNSAFE:text(lang,'Файл содержит ACL, расширенные атрибуты или жёсткие ссылки. Чтобы не потерять метаданные, используйте «Сохранить как».','File has ACLs, extended attributes or hardlinks. Use Save as to preserve its metadata.'),METADATA_UNAVAILABLE:text(lang,'Без безопасной проверки метаданных исходник не заменяется. Требуется системный /usr/bin/python3 на сервере. Используйте «Сохранить как».','Existing file cannot be replaced without a safe metadata probe. Server /usr/bin/python3 is required. Use Save as.'),BINARY:text(lang,'Двоичный файл. Используйте предпросмотр или скачивание.','Binary file. Use Preview or Download.'),UNSUPPORTED_ENCODING:text(lang,'Неизвестная кодировка. Скачайте файл вместо редактирования.','Unknown encoding. Download instead of editing.'),VAULT_LOCKED:text(lang,'Хранилище закрыто. Черновики не сохраняются.','Vault locked. Drafts are not saved.'),LIMIT:text(lang,'Лимит редактора 8 МиБ; скачайте файл.','Editor limit 8 MiB; download the file instead.'),MIXED_EOL:text(lang,'Выберите окончания строк перед записью.','Choose line endings before saving.'),CONFLICT:text(lang,'Файл изменён извне. Сравните версии.','File changed outside this editor. Compare versions.'),MISSING:text(lang,'Файл удалён. Локальный буфер сохранён.','File deleted. Local buffer retained.'),UNSAFE:text(lang,'Небезопасный путь.','Unsafe path.'),UNSUPPORTED:text(lang,'Недоступно для редактирования.','Cannot edit this file.'),DENIED:text(lang,'Нет прав на запись.','Write permission denied.'),DISCONNECTED:text(lang,'Соединение потеряно. Буфер сохранён.','Disconnected. Buffer retained.') } as Record<string,string>)[code]??code
 }
-export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
+export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const [active,setActive]=useState<string>()
  const [error,setError]=useState('')
  const [closeIntent,setCloseIntent]=useState<Doc>()
@@ -254,9 +255,10 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  }
  useEffect(()=>{
   if(!show||!selected||!ready)return
-  const ctrl=new AbortController(),timer=window.setInterval(()=>void check(selected,ctrl.signal),5000)
+  track(parent(selected.path))
+  const ctrl=new AbortController(),stop=adaptive(remote,5000,signal=>check(selected,signal))
   void check(selected,ctrl.signal)
-  return ()=>{ctrl.abort();clearInterval(timer)}
+  return ()=>{ctrl.abort();stop()}
  },[show,active,ready,remote.generation])
  function draftQueue(d:Doc,operation:()=>Promise<unknown>){
   const next=(d.draftPending??Promise.resolve()).catch(()=>{}).then(operation)

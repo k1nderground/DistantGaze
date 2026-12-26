@@ -182,9 +182,12 @@ func Maintain(db *sql.DB, now time.Time, restart bool) error {
 		if e != nil {
 			return e
 		}
-		_, e = db.Exec(`INSERT OR IGNORE INTO log_dirty SELECT scope,day FROM log_sessions;
+		if _, e = db.Exec("INSERT OR IGNORE INTO log_dirty SELECT scope,day FROM log_sessions"); e != nil {
+			return e
+		}
+		_, e = db.Exec(`
  INSERT OR IGNORE INTO log_events(session,correlation,phase,line)
- SELECT session,correlation,'end',json_set(line,'$.result','UNKNOWN','$.time',?,'$.eventId',lower(hex(randomblob(16)))) FROM log_events WHERE phase='start'`, now.UTC().Format(time.RFC3339Nano))
+ SELECT session,correlation,'end',json_set(line,'$.result','UNKNOWN','$.time',?,'$.eventId',lower(hex(randomblob(16)))) FROM log_events a WHERE phase='start' AND NOT EXISTS(SELECT 1 FROM log_events z WHERE z.phase='end' AND z.correlation=a.correlation)`, now.UTC().Format(time.RFC3339Nano))
 		if e != nil {
 			return e
 		}
