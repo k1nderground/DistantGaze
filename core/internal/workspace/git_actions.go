@@ -108,6 +108,14 @@ func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequ
 		}
 		return GitActionResult{"OK", 0, &status, &repo}, nil
 	}
+	if containing, err := s.gitRepo(ctx, f, r.Path); err == nil {
+		rewrite := s.gitCommand(ctx, containing.Root, false, nil, "config", "--includes", "--name-only", "--null", "--get-regexp", `^url\.`)
+		if rewrite.exit != 1 || len(rewrite.stdout) != 0 {
+			return nil, GitUnsafe
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	if g.Operation != "clone" || !safeGitURL(g.URL) || !valid(g.Dest) || path.Dir(g.Dest) != r.Path || s.protected(g.Dest) {
 		return nil, Invalid
 	}
@@ -155,6 +163,13 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 		return nil, Conflict
 	}
 	if state.NestedUnknown {
+		if g.Operation == "stage" || g.Operation == "unstage" || g.Operation == "applyHunk" {
+			for _, link := range state.Gitlinks {
+				if g.Path == link || strings.HasPrefix(link, g.Path+"/") || strings.HasPrefix(g.Path, link+"/") {
+					return nil, GitNestedUnknown
+				}
+			}
+		}
 		switch g.Operation {
 		case "checkout", "reset", "merge", "rebase", "cherryPick", "revert", "pull", "restorePath", "stashCreate", "stashApply", "stashPop", "resolveConflict", "continue", "abort":
 			return nil, GitNestedUnknown

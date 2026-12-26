@@ -32,13 +32,14 @@ type GitStatus struct {
 	Operation     string     `json:"operation"`
 	Entries       []GitEntry `json:"entries"`
 	Revision      string     `json:"revision"`
+	Gitlinks      []string   `json:"gitlinks"`
 	NestedUnknown bool       `json:"nestedUnknown"`
 	MutationReady bool       `json:"mutationReady"`
 	Author        string     `json:"author"`
 }
 
 func parseGitStatus(repo GitRepo, raw []byte) (GitStatus, error) {
-	state := GitStatus{Repo: repo, Entries: []GitEntry{}}
+	state := GitStatus{Repo: repo, Entries: []GitEntry{}, Gitlinks: []string{}}
 	parts := strings.Split(string(raw), "\x00")
 	for i := 0; i < len(parts); i++ {
 		line := parts[i]
@@ -143,7 +144,7 @@ func pathFromRepo(root, rel string) string {
 	return p
 }
 func (s *Space) gitStatus(ctx context.Context, f *sftp.Client, repo GitRepo) (GitStatus, error) {
-	state := GitStatus{Repo: repo, Entries: []GitEntry{}}
+	state := GitStatus{Repo: repo, Entries: []GitEntry{}, Gitlinks: []string{}}
 	if repo.Bare {
 		if raw, e := s.gitRun(ctx, repo.Root, false, nil, "rev-parse", "--verify", "HEAD"); e == nil {
 			state.Head = strings.TrimSpace(string(raw))
@@ -203,6 +204,7 @@ func (s *Space) gitStatus(ctx context.Context, f *sftp.Client, repo GitRepo) (Gi
 		meta, rel, ok := strings.Cut(record, "\t")
 		if strings.HasPrefix(meta, "160000 ") {
 			state.NestedUnknown = true
+			state.Gitlinks = append(state.Gitlinks, pathFromRepo(repo.Root, rel))
 		}
 		if !ok {
 			return state, nil

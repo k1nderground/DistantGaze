@@ -1,8 +1,9 @@
 import {useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
-import {type Remote,type Entry,type Layout,type Profile} from './generated.ts'
+import {type Remote,type Entry,type Layout,type Profile,type GitStatus} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
+import {GitPane} from "./GitPane.tsx"
 import {Console} from './Console.tsx'
 import {Preview,visual,type Cache} from './Preview.tsx'
 import {useTransfers} from './Transfers.tsx'
@@ -37,7 +38,8 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const [editorRequest,setEditorRequest]=useState<{path:string,id:number}>()
  const editSeq=useRef(0)
  const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});setFocus("");collapse("")}
- const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'>('properties')
+ const [gitStatus,setGitStatus]=useState<GitStatus>()
+ const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'>('properties')
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
@@ -118,6 +120,16 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  },[entries,layout,results,query,content,lang])
  const picked=useMemo(()=>{const ids=new Set(selected);return rows.filter(e=>ids.has(e.path))},[rows,selected])
  const one=picked[0]
+ const gitMarks=useMemo(()=>{
+  const marks=new Map<string,string>()
+  if(gitStatus)for(const item of gitStatus.entries){
+   if(item.kind==='ignored')continue
+   marks.set(item.path,item.kind==='conflict'?'!':item.kind==='untracked'?'?':item.index+item.worktree)
+   let p=parent(item.path)
+   while(p!==gitStatus.repo.root&&p.startsWith(gitStatus.repo.root+'/')){if(!marks.has(p))marks.set(p,'•');p=parent(p)}
+  }
+  return marks
+ },[gitStatus])
  const selectedSet=useMemo(()=>new Set(selected),[selected])
  const height=view==='grid'?104:34,cols=view==='grid'?Math.max(1,Math.floor(bounds[0]/110)):1
  const begin=Math.max(0,Math.floor(scroll/height)-2)*cols,end=begin+(Math.ceil(bounds[1]/height)+4)*cols
@@ -275,7 +287,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
         }} onDoubleClick={()=>open(e)}
         onMouseEnter={()=>{if(visual(e.name)&&e.type==='file')timer.current=window.setTimeout(()=>setHover(e),600)}}
         onMouseLeave={()=>{clearTimeout(timer.current);setHover(undefined)}}>
-        {icon(e)}<span>{results?e.path:e.name}</span>
+        {icon(e)}<span>{results?e.path:e.name}{gitMarks.has(e.path)&&<b className="gitDecoration" title="Git">{gitMarks.get(e.path)}</b>}</span>
         {view==='table'&&<><small>{e.type==='file'?size(e.size):t[e.type]}</small><time>{stamp(e.modified,lang)}</time></>}
        </div>
       })}
@@ -308,9 +320,10 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
    {divider(false)}
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
-     <div className="bar">{(['properties','preview','transfers','bin','editor'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):t[k]}</button>)}</div>
+     <div className="bar">{(['properties','preview','transfers','bin','editor','git'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):k==='git'?'Git':t[k]}</button>)}</div>
+     <GitPane remote={remote} path={path} lang={lang} show={tool==='git'} active={active} pinned={layout.gitPinned} onPin={p=>update({gitPinned:p})} onStatus={setGitStatus} edit={edit}/>
      <Editor remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs}/>
-     {tool==='editor'?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+     {tool==='editor'||tool==='git'?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
       }}>{t.restore}</button></div>)}</div>:

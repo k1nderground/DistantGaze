@@ -85,7 +85,7 @@ func safeGitURL(value string) bool {
 	}
 	// Conventional SSH scp URL. Reject shell metacharacters, option-like host,
 	// helper protocols, and credentials; the username is not a password.
-	return regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9._/~-]+$`).MatchString(value)
+	return regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9._/~-]+$`).MatchString(value)
 }
 func checkedLocalGitURL(f *sftp.Client, value string) error {
 	p := ""
@@ -179,6 +179,15 @@ func (s *Space) gitHistory(ctx context.Context, repo GitRepo, g GitRequest) (any
 	if limit < 1 || limit > 100 {
 		return nil, Limit
 	}
+	refs, e := s.gitRun(ctx, repo.Root, false, nil, "for-each-ref", "--format=%(refname)%00%(objectname)%00")
+	if e != nil {
+		return nil, e
+	}
+	head := s.gitCommand(ctx, repo.Root, false, nil, "rev-parse", "--verify", "HEAD")
+	revision := hash(string(refs) + string(head.stdout) + "\x00" + g.Ref)
+	if g.Offset > 0 && g.Expected != revision {
+		return nil, Conflict
+	}
 	args := []string{"log", "--no-show-signature", "-z", "--topo-order", "--date-order", "--max-count=" + strconv.Itoa(limit+1), "--skip=" + strconv.Itoa(g.Offset), "--format=tformat:%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b"}
 	if g.Ref != "" {
 		if !validGitRef(g.Ref) {
@@ -207,6 +216,9 @@ func (s *Space) gitHistory(ctx context.Context, repo GitRepo, g GitRequest) (any
 			return nil, Invalid
 		}
 		parents := strings.Fields(p[1])
+		if parents == nil {
+			parents = []string{}
+		}
 		for _, id := range parents {
 			if !gitOID.MatchString(id) {
 				return nil, Invalid
@@ -218,7 +230,7 @@ func (s *Space) gitHistory(ctx context.Context, repo GitRepo, g GitRequest) (any
 	if more {
 		commits = commits[:limit]
 	}
-	return Object{"items": commits, "offset": g.Offset + len(commits), "more": more}, nil
+	return Object{"items": commits, "offset": g.Offset + len(commits), "more": more, "revision": revision}, nil
 }
 func splitGitPatch(raw string) (header string, hunks []GitHunk, binary bool) {
 	hunks = []GitHunk{}

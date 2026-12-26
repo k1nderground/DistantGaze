@@ -1,0 +1,41 @@
+.gitPane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden;font-size:.78rem}
+.gitToolbar,.gitTabs{flex-wrap:nowrap;overflow-x:auto}
+.gitToolbar select{max-width:22ch}
+.gitSummary{display:flex;align-items:center;gap:8px;padding:4px 8px;white-space:nowrap;overflow:auto;border-bottom:1px solid var(--border)}
+.gitSummary>span:first-child{max-width:40%;overflow:hidden;text-overflow:ellipsis}
+.gitSummary b{color:var(--action)}
+.gitNotice{padding:5px 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--warning);overflow-wrap:anywhere;max-height:90px;overflow:auto}
+.gitBody{flex:1;min-height:0;overflow:auto}
+.gitChanges,.gitHistory{display:grid;grid-template-columns:minmax(150px,40%) minmax(0,1fr);height:100%;min-height:0}
+.gitFiles,.gitHistoryList{border-right:1px solid var(--border);overflow:auto;min-width:0}
+.gitDetail{display:flex;flex-direction:column;min-width:0;overflow:auto}
+.gitRow,.gitListRow{display:flex;align-items:center;gap:4px;padding:4px;border-bottom:1px solid var(--border)}
+.gitRow>button:first-child{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gitRow.selected,.gitHistoryRow.selected,.gitGraphRow.selected{background:var(--selected)}
+.gitRow code{color:var(--action)}
+.gitCommit{padding:6px;display:flex;flex-direction:column;gap:5px}
+.gitCommit textarea{min-height:56px;resize:vertical}
+.gitHistoryRow,.gitGraphRow{width:100%;text-align:left;display:flex;flex-direction:column;gap:2px;border:0;border-bottom:1px solid var(--border);padding:4px}
+.gitGraphRow{flex-direction:row;align-items:center;gap:5px;min-height:32px}
+.gitGraphRow svg{flex-shrink:0}
+.gitGraphRow span{min-width:0;display:grid}
+.gitHistoryRow b,.gitGraphRow b,.gitGraphRow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gitListRow>div{flex:1;min-width:0;display:grid}
+.gitListRow small,.gitCommitInfo small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted)}
+.gitListRow button{flex-shrink:0}
+.gitList{padding-bottom:8px}
+.gitDiff{overflow:auto;min-height:0;flex:1}
+.diffLines{font:12px/1.5 monospace;white-space:pre;overflow:auto}
+.diffLines div{min-height:18px}
+.diffLines.side>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.diffLines.side code{overflow:auto;border-right:1px solid var(--border)}
+.diffLines .added{background:#1b88442b}
+.diffLines .removed{background:#b843432b}
+.diffLines .hunk{color:var(--action);background:var(--selected)}
+.diffLineAction{display:flex;justify-content:space-between;gap:5px;overflow:auto}
+.gitCommitInfo{padding:8px;display:grid;gap:3px}
+.gitCommitInfo p{padding:0;white-space:pre-wrap}
+.gitConflictView{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;overflow:auto}
+.gitConflictView pre{overflow:auto;white-space:pre-wrap}
+.gitDecoration{font:bold .68rem monospace;color:var(--action);margin-left:5px}
+@media(max-width:850px){.gitChanges,.gitHistory{grid-template-columns:minmax(0,1fr);height:auto}.gitFiles,.gitHistoryList{max-height:230px;border-right:0;border-bottom:1px solid var(--border)}.gitDetail{min-height:160px}.gitListRow{flex-wrap:wrap}}

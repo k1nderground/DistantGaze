@@ -1,0 +1,16 @@
+import type {GitStatus} from './generated.ts'
+// Repo IDs include verified SSH subject, canonical worktree and gitdir.
+// Duplicate views share authoritative snapshots, never another subject's data.
+const stores=new Map<string,GitStatus>()
+const listeners=new Map<string,Set<(state:GitStatus)=>void>>()
+export function publishGit(state:GitStatus){
+ stores.delete(state.repo.id);stores.set(state.repo.id,state)
+ while(stores.size>64){const oldest=stores.keys().next().value;if(oldest)stores.delete(oldest);else break}
+ for(const listener of listeners.get(state.repo.id)??[])listener(state)
+}
+export function subscribeGit(id:string,listener:(state:GitStatus)=>void){
+ let set=listeners.get(id)
+ if(!set){set=new Set();listeners.set(id,set)}
+ set.add(listener);const existing=stores.get(id);if(existing)listener(existing)
+ return ()=>{set.delete(listener);if(!set.size)listeners.delete(id)}
+}
