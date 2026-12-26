@@ -28,7 +28,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
   CLIPBOARD_MISSING:l('Для работы с буфером нужен xclip','Clipboard requires xclip'),
   CLIPBOARD_FAILED:l('Не удалось передать или прочитать удалённый буфер. Повторите попытку.','Unable to set or read the remote clipboard. Try again.'),
   CHROME_MISSING:l('Нужен Chromium в /usr/lib/chromium/chromium','Install Chromium at /usr/lib/chromium/chromium'),
-  DISPLAY_MISSING:l('Нужны Xtigervnc с Unix-сокетом, xauth, xrandr, xprintidle и поддерживаемое разрешение','Requires Xtigervnc with Unix socket, xauth, xrandr, xprintidle and supported resolution'),
+  DISPLAY_MISSING:l('Нужны Xtigervnc с Unix-сокетом, xauth, xrandr, xprintidle, системная libX11 и поддерживаемая геометрия Chromium','Requires Xtigervnc with Unix socket, xauth, xrandr, xprintidle, system libX11 and supported Chromium geometry'),
   RUNTIME_MISSING:l('Нужны Python 3.9+, systemd --user, D-Bus и cgroup v2','Requires Python 3.9+, systemd --user, D-Bus and cgroup v2'),
   SANDBOX_REQUIRED:l('Chromium не запустился с изоляцией PID и seccomp','Chromium failed to start with PID isolation and seccomp'),
   LIMIT:l('Проверьте доступную память и делегирование CPU и RAM в cgroup v2','Check free memory and delegation of cgroup v2 CPU and memory controllers'),

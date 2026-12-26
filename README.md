@@ -92,7 +92,7 @@ requires separate confirmation.
 The supported agentless Linux adapter requires an unprivileged user, systemd
 user manager with D-Bus and working cgroup v2 memory/CPU controllers,
 `/usr/bin/python3` (3.9+), `/usr/lib/chromium/chromium`, Xtigervnc with private
-Unix socket support, xauth, xrandr and xprintidle; xclip enables explicit
+Unix socket support, xauth, xrandr, xprintidle and system libX11; xclip enables explicit
 clipboard reads. Chromium's renderer sandbox must be demonstrably active.
 No system package installation, sudo, Docker, external graphic port or remote
 debugging server is used by DistantGaze. Other distro/browser layouts are

@@ -106,7 +106,7 @@ GitHub-аккаунта требует отдельно разрешённого
 Для работы без агента нужен непривилегированный Linux-пользователь,
 пользовательский systemd с D-Bus и действующими контроллерами RAM/CPU cgroup
 v2, `/usr/bin/python3` (3.9+), `/usr/lib/chromium/chromium`, Xtigervnc с
-приватным Unix-сокетом, xauth, xrandr и xprintidle. Для явного чтения буфера
+приватным Unix-сокетом, xauth, xrandr, xprintidle и системная libX11. Для работы с буфером
 нужен xclip. Обязательна проверка действующей песочницы Chromium. DistantGaze
 не устанавливает системные пакеты, не использует sudo, Docker, внешние
 графические порты или remote debugging; при отсутствии prerequisites вкладка

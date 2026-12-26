@@ -39,6 +39,19 @@ def private(p, create=False):
 def command(*args, **kw):
     return sp.run(args, env=env, stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=6, **kw)
 
+def xlib_path():
+    arch={'aarch64':'aarch64-linux-gnu','x86_64':'x86_64-linux-gnu'}.get(os.uname().machine)
+    if not arch:
+        return None
+    p=Path('/usr/lib')/arch/'libX11.so.6'
+    try:
+        st=p.stat()
+        if st.st_uid or st.st_mode&0o022 or not stat.S_ISREG(st.st_mode):
+            return None
+        return p
+    except OSError:
+        return None
+
 def dependency():
     for path,code in [(chrome,'CHROME_MISSING'),(vnc,'DISPLAY_MISSING'),('/usr/bin/xauth','DISPLAY_MISSING'),('/usr/bin/xrandr','DISPLAY_MISSING'),('/usr/bin/xprintidle','DISPLAY_MISSING'),('/usr/bin/systemd-run','RUNTIME_MISSING')]:
         if not os.access(path,os.X_OK):
@@ -46,6 +59,8 @@ def dependency():
         s=os.stat(path)
         if s.st_uid or s.st_mode&0o022:
             return 'UNSAFE'
+    if not xlib_path():
+        return 'DISPLAY_MISSING'
     if not (runtime/'bus').is_socket() or not Path('/sys/fs/cgroup/cgroup.controllers').exists():
         return 'RUNTIME_MISSING'
     return ''
@@ -194,6 +209,137 @@ def no_listener(pid):
                     return False
     return True
 
+def fit_browser_window(v, resolution):
+    # Xvnc has no window manager. Changing RandR alone leaves Chromium's
+    # top-level window at its old geometry. Access only the private display
+    # and a mapped, large Chromium window whose PID/executable/cgroup match.
+    try:
+        import ctypes as c
+        library=xlib_path()
+        if not library:
+            return False
+        x=c.CDLL(str(library))
+    except (ImportError,OSError):
+        return False
+    P=c.c_void_p
+    W=c.c_ulong
+    I=c.c_int
+    U=c.c_uint
+    A=c.c_ulong
+    PW=c.POINTER(W)
+    PB=c.POINTER(c.c_ubyte)
+    class Attr(c.Structure):
+        _fields_=[('x',I),('y',I),('width',I),('height',I),('border',I),('depth',I),
+                  ('visual',P),('root',W),('window_class',I),('bit_gravity',I),('win_gravity',I),
+                  ('backing_store',I),('backing_planes',W),('backing_pixel',W),('save_under',I),
+                  ('colormap',W),('map_installed',I),('map_state',I),('all_event_masks',c.c_long),
+                  ('your_event_mask',c.c_long),('do_not_propagate_mask',c.c_long),('override_redirect',I),('screen',P)]
+    class Hint(c.Structure):
+        _fields_=[('name',P),('klass',P)]
+    def sig(name,result,*args):
+        fn=getattr(x,name)
+        fn.restype=result
+        fn.argtypes=args
+        return fn
+    try:
+        open_display=sig('XOpenDisplay',P,c.c_char_p)
+        close_display=sig('XCloseDisplay',I,P)
+        screen=sig('XDefaultScreen',I,P)
+        root_window=sig('XRootWindow',W,P,I)
+        attributes=sig('XGetWindowAttributes',I,P,W,c.POINTER(Attr))
+        tree=sig('XQueryTree',I,P,W,c.POINTER(W),c.POINTER(W),c.POINTER(PW),c.POINTER(U))
+        atom=sig('XInternAtom',A,P,c.c_char_p,I)
+        prop=sig('XGetWindowProperty',I,P,W,A,c.c_long,c.c_long,I,A,c.POINTER(A),c.POINTER(I),c.POINTER(W),c.POINTER(W),c.POINTER(PB))
+        class_hint=sig('XGetClassHint',I,P,W,c.POINTER(Hint))
+        free=sig('XFree',I,P)
+        move_resize=sig('XMoveResizeWindow',I,P,W,I,I,U,U)
+        sync=sig('XSync',I,P,I)
+        set_error=sig('XSetErrorHandler',P,P)
+    except AttributeError:
+        return False
+    private_file(live/(sid+'.auth'))
+    os.environ['XAUTHORITY']=str(live/(sid+'.auth'))
+    d=open_display(v['display'].encode('ascii'))
+    if not d:
+        return False
+    errors=[]
+    @c.CFUNCTYPE(I,P,P)
+    def xerror(*_):
+        errors.append(True)
+        return 0
+    previous=set_error(c.cast(xerror,P))
+    try:
+        root=root_window(d,screen(d))
+        target=tuple(map(int,resolution.split('x')))
+        rootattr=Attr()
+        if not attributes(d,root,c.byref(rootattr)) or (rootattr.width,rootattr.height)!=target:
+            return False
+        for _ in range(20):
+            pidatom=atom(d,b'_NET_WM_PID',1)
+            cardinal=atom(d,b'CARDINAL',1)
+            if not pidatom or not cardinal:
+                time.sleep(.1)
+                continue
+            rr,pp=W(),W()
+            children,n=PW(),U()
+            if not tree(d,root,c.byref(rr),c.byref(pp),c.byref(children),c.byref(n)):
+                return False
+            try:
+                if n.value>1024:
+                    return False
+                windows=[children[i] for i in range(n.value)]
+            finally:
+                if children:
+                    free(children)
+            candidates=[]
+            for w in windows:
+                wa=Attr()
+                if (not attributes(d,w,c.byref(wa)) or wa.map_state!=2 or wa.window_class!=1
+                        or wa.override_redirect or wa.width<640 or wa.height<400):
+                    continue
+                hint=Hint()
+                if not class_hint(d,w,c.byref(hint)):
+                    continue
+                try:
+                    if not hint.klass or b'chromium' not in c.string_at(hint.klass).lower():
+                        continue
+                finally:
+                    if hint.name: free(hint.name)
+                    if hint.klass: free(hint.klass)
+                actual,fmt,items,after,data=A(),I(),W(),W(),PB()
+                rc=prop(d,w,pidatom,0,1,0,cardinal,c.byref(actual),c.byref(fmt),c.byref(items),c.byref(after),c.byref(data))
+                try:
+                    if rc or not data or actual.value!=cardinal or fmt.value!=32 or items.value!=1:
+                        continue
+                    pid=int(c.cast(data,PW)[0])
+                    proc=Path('/proc')/str(pid)
+                    try:
+                        if os.readlink(proc/'exe')!=chrome or (proc/'cgroup').read_text()!=v['group']:
+                            continue
+                    except (FileNotFoundError,ProcessLookupError,PermissionError):
+                        continue
+                    candidates.append((w,wa))
+                finally:
+                    if data: free(data)
+            if candidates:
+                # Largest normal browser window occupies the virtual screen;
+                # don't stretch small Chromium popups or touch other windows.
+                w,wa=max(candidates,key=lambda item:item[1].width*item[1].height)
+                want_w,target_h=target[0]-2*wa.border,target[1]-2*wa.border
+                errors.clear()
+                move_resize(d,w,0,0,want_w,target_h)
+                sync(d,0)
+                time.sleep(.1)
+                got=Attr()
+                if (not errors and attributes(d,w,c.byref(got)) and got.x==0 and got.y==0
+                        and want_w-2<=got.width<=want_w and target_h-2<=got.height<=target_h):
+                    return True
+            time.sleep(.1)
+        return False
+    finally:
+        close_display(d)
+        set_error(previous)
+
 def worker():
     group=Path('/proc/self/cgroup').read_text()
     cg=Path('/sys/fs/cgroup')/group.strip().split('::')[-1].lstrip('/')
@@ -258,6 +404,8 @@ def worker():
             time.sleep(.1)
         else:
             fail('SANDBOX_REQUIRED')
+        if not fit_browser_window({'display':display,'group':group},'1440x900'):
+            fail('DISPLAY_MISSING')
         deadline=time.monotonic()+12
         unsafe_since=None
         while browser.poll()==None and x.poll()==None and not stop.exists():
@@ -393,7 +541,15 @@ def main():
             return
         elif action=='resize':
             env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))
+            config=command('/usr/bin/xrandr','--current')
+            previous=re.search(rb'current (\d+) x (\d+)',config.stdout)
+            previous='x'.join(g.decode('ascii') for g in previous.groups()) if previous else ''
             if command('/usr/bin/xrandr','-s',version).returncode:
+                fail('DISPLAY_MISSING')
+            if not fit_browser_window(v,version):
+                if previous in ('1024x768','1280x720','1440x900','1920x1080') and previous!=version:
+                    if not command('/usr/bin/xrandr','-s',previous).returncode:
+                        fit_browser_window(v,previous)
                 fail('DISPLAY_MISSING')
         elif action=='stop':
             stop.touch()
