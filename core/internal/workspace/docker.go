@@ -1,0 +1,340 @@
+package workspace
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+type DockerRequest struct {
+	Context, Daemon, Op, Resource, Target, Version, Project, File, Image, Name, Restart, Network, Memory, CPU string
+	Command, Env, Ports, Mounts                                                                               []string
+	Confirm, Timestamps, Follow                                                                               bool
+}
+
+var dockerName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+var dockerID = regexp.MustCompile("^(sha256:)?[0-9a-f]{64}$")
+var dockerImage = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$")
+var dockerMissing = errors.New("DOCKER_MISSING")
+var dockerFailure = errors.New("DOCKER_FAILED")
+var dockerUnknown = errors.New("DOCKER_UNKNOWN")
+var dockerCompose = errors.New("COMPOSE_MISSING")
+
+func dockerSocket(endpoint, uid string) string {
+	if endpoint == "unix:///var/run/docker.sock" || endpoint == "unix:///run/docker.sock" || uid != "" && endpoint == "unix:///run/user/"+uid+"/docker.sock" {
+		return endpoint
+	}
+	return ""
+}
+
+type engine struct {
+	s                     *Space
+	ctx                   context.Context
+	socket, api, identity string
+}
+
+func (d *engine) command(args ...string) string {
+	cmd := "unset DOCKER_CONTEXT DOCKER_HOST DOCKER_API_VERSION DOCKER_TLS_VERIFY DOCKER_CERT_PATH; exec docker"
+	if d.socket != "" {
+		cmd += " --host " + quote(d.socket)
+	}
+	for _, arg := range args {
+		cmd += " " + quote(arg)
+	}
+	return cmd
+}
+func (d *engine) cli(args ...string) ([]byte, error) {
+	ch, e := d.s.ssh.NewSession()
+	if e != nil {
+		return nil, e
+	}
+	defer ch.Close()
+	stop := context.AfterFunc(d.ctx, func() { ch.Close() })
+	defer stop()
+	out, stderr := &capWriter{limit: 2 << 20}, &capWriter{limit: 4096}
+	ch.Stdout = out
+	ch.Stderr = stderr
+	e = ch.Run(d.command(args...))
+	var status *int
+	if e == nil {
+		n := 0
+		status = &n
+	} else if x, ok := e.(*ssh.ExitError); ok {
+		n := x.ExitStatus()
+		status = &n
+	}
+	d.s.log("Docker", "docker "+args[0], e, status)
+	if d.ctx.Err() != nil {
+		return nil, d.ctx.Err()
+	}
+	if status != nil && *status == 127 {
+		return nil, dockerMissing
+	}
+	if strings.Contains(strings.ToLower(stderr.b.String()), "permission denied") {
+		return nil, Denied
+	}
+	if e != nil {
+		return nil, dockerFailure
+	}
+
+	if out.overflow && args[0] != "build" && args[0] != "pull" {
+		return nil, Limit
+	}
+	return out.b.Bytes(), nil
+}
+
+// A separate SSH channel carries one HTTP exchange. No daemon listener,
+// redirects, proxy environment or browser-controlled request URL.
+func (d *engine) request(method, route string, body any, consume func(io.Reader) error) (err error) {
+	ch, e := d.s.ssh.NewSession()
+	if e != nil {
+		return e
+	}
+	defer ch.Close()
+	stop := context.AfterFunc(d.ctx, func() { ch.Close() })
+	defer stop()
+	in, e := ch.StdinPipe()
+	if e != nil {
+		return e
+	}
+	out, e := ch.StdoutPipe()
+	if e != nil {
+		return e
+	}
+	stderr := &capWriter{limit: 4096}
+	ch.Stderr = stderr
+	if e = ch.Start(d.command("system", "dial-stdio")); e != nil {
+		return dockerMissing
+	}
+	var data io.Reader
+	if body != nil {
+		raw, e := json.Marshal(body)
+		if e != nil {
+			return Invalid
+		}
+		data = bytes.NewReader(raw)
+	}
+	req, e := http.NewRequest(method, "http://docker"+d.api+route, data)
+	if e != nil {
+		return Invalid
+	}
+	req.Close = true
+	req.Header.Set("Content-Type", "application/json")
+	defer func() { d.s.log("Docker", method+" "+strings.Split(route, "?")[0], err, nil) }()
+	if e = req.Write(in); e != nil {
+		return dockerUnknown
+	}
+	resp, e := http.ReadResponse(bufio.NewReader(out), req)
+	if e != nil {
+		ch.Close()
+		ch.Wait()
+		if d.ctx.Err() != nil {
+			return d.ctx.Err()
+		}
+		if strings.Contains(strings.ToLower(stderr.b.String()), "permission denied") {
+			return Denied
+		}
+		return dockerUnknown
+	}
+	defer ch.Close()
+	if resp.StatusCode == 403 {
+		return Denied
+	}
+	if resp.StatusCode == 404 || resp.StatusCode == 409 {
+		return Conflict
+	}
+	if resp.StatusCode/100 != 2 {
+		return dockerFailure
+	}
+	if consume != nil {
+		return consume(resp.Body)
+	}
+	return nil
+}
+func (d *engine) json(method, route string, body, result any) error {
+	return d.request(method, route, body, func(r io.Reader) error {
+		if result == nil {
+			return nil
+		}
+		return json.NewDecoder(io.LimitReader(r, 8<<20)).Decode(result)
+	})
+}
+func (s *Space) dockerEngine(ctx context.Context, q *DockerRequest) (*engine, error) {
+	if q == nil || !dockerName.MatchString(q.Context) {
+		return nil, Invalid
+	}
+	d := &engine{s: s, ctx: ctx}
+	raw, e := d.cli("context", "inspect", "--format", "{{.Endpoints.docker.Host}}", q.Context)
+	if e != nil {
+		return nil, e
+	}
+	d.socket = dockerSocket(strings.TrimSpace(string(raw)), s.uid)
+	if d.socket == "" {
+		return nil, Unsafe
+	}
+	var v struct{ APIVersion string }
+	if e = d.json("GET", "/version", nil, &v); e != nil {
+		return nil, e
+	}
+	if !regexp.MustCompile("^1[.][0-9]+$").MatchString(v.APIVersion) {
+		return nil, Unsupported
+	}
+	d.api = "/v" + v.APIVersion
+	var info struct{ ID string }
+	if e = d.json("GET", "/info", nil, &info); e != nil {
+		return nil, e
+	}
+	if info.ID == "" {
+		return nil, Unsupported
+	}
+	d.identity = hash(strings.Join([]string{s.scope, q.Context, d.socket, info.ID}, "\x00"))
+	if q.Daemon != d.identity && q.Op != "inventory" {
+		return nil, Conflict
+	}
+	return d, nil
+}
+func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, error) {
+	q := r.Docker
+	if q == nil {
+		return nil, Invalid
+	}
+	if q.Op == "contexts" {
+		d := &engine{s: s, ctx: ctx}
+		b, e := d.cli("context", "ls", "--format", "{{.Name}}")
+		if e != nil {
+			return nil, e
+		}
+		names := []string{}
+		for _, n := range strings.Split(string(b), "\n") {
+			if dockerName.MatchString(n) {
+				names = append(names, n)
+			}
+		}
+		return Object{"contexts": names}, nil
+	}
+	d, e := s.dockerEngine(ctx, q)
+	if e != nil {
+		return nil, e
+	}
+	switch q.Op {
+	case "inventory":
+		return d.inventory()
+	case "events":
+		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		d.ctx = ctx
+		e = d.request("GET", "/events", nil, func(r io.Reader) error {
+			var event struct{ Type string }
+			dec := json.NewDecoder(io.LimitReader(r, 1<<20))
+			for {
+				if err := dec.Decode(&event); err != nil {
+					return err
+				}
+				if event.Type != "daemon" {
+					return nil
+				}
+			}
+		})
+		if ctx.Err() != nil {
+			return Object{"changed": false}, nil
+		}
+		return Object{"changed": true}, e
+	case "logs":
+		return Object{}, d.logs(q, stream)
+	case "stats", "inspect":
+		return d.details(q)
+	case "services":
+		return d.compose(q)
+	}
+	if !q.Confirm || !s.reserve(r.ID) {
+		return nil, Conflict
+	}
+	select {
+	case s.write <- struct{}{}:
+		defer func() { <-s.write }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	snapshot, e := d.inventory()
+	if e != nil {
+		return nil, e
+	}
+	if snapshot["version"] != q.Version {
+		return nil, Conflict
+	}
+	if strings.HasPrefix(q.Op, "compose-") {
+		return d.compose(q)
+	}
+	e = d.change(q)
+	if ctx.Err() != nil {
+		return nil, dockerUnknown
+	}
+	return Object{}, e
+}
+
+type dockerContainer struct {
+	ID, Image, State, Status string
+	Names                    []string
+	Labels                   map[string]string
+	Ports                    []struct {
+		IP, Type                string
+		PrivatePort, PublicPort int
+	}
+	Mounts []struct{ Name, Destination string }
+}
+
+func (d *engine) inventory() (Object, error) {
+	var containers []dockerContainer
+	var images []struct {
+		ID       string
+		RepoTags []string
+		Size     int64
+	}
+	var networks []struct{ ID, Name, Driver string }
+	var volumes struct {
+		Volumes []struct{ Name, Driver, CreatedAt string }
+	}
+	var v struct{ Version string }
+	for _, item := range []struct {
+		route string
+		dst   any
+	}{{"/containers/json?all=1", &containers}, {"/images/json", &images}, {"/networks", &networks}, {"/volumes", &volumes}, {"/version", &v}} {
+		if err := d.json("GET", item.route, nil, item.dst); err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(containers, func(i, j int) bool { return containers[i].ID < containers[j].ID })
+	sort.Slice(images, func(i, j int) bool { return images[i].ID < images[j].ID })
+	sort.Slice(networks, func(i, j int) bool { return networks[i].ID < networks[j].ID })
+	sort.Slice(volumes.Volumes, func(i, j int) bool { return volumes.Volumes[i].Name < volumes.Volumes[j].Name })
+	rows := []Object{}
+	for _, c := range containers {
+		name := c.ID
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		labels := c.Labels
+		health := ""
+		for _, h := range []string{"healthy", "unhealthy", "health: starting"} {
+			if strings.Contains(c.Status, "("+h+")") {
+				health = h
+			}
+		}
+		rows = append(rows, Object{"id": c.ID, "name": name, "image": c.Image, "state": c.State, "health": health, "ports": c.Ports, "mounts": c.Mounts, "project": labels["com.docker.compose.project"], "service": labels["com.docker.compose.service"]})
+	}
+	compose, _ := d.cli("compose", "version", "--short")
+	result := Object{"daemon": d.identity, "api": d.api, "engine": v.Version, "compose": strings.TrimSpace(string(compose)), "rootless": strings.Contains(d.socket, "/run/user/"), "containers": rows, "images": images, "networks": networks, "volumes": volumes.Volumes}
+	raw, _ := json.Marshal(result)
+	result["version"] = hash(string(raw))
+	return result, nil
+}

@@ -101,9 +101,16 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	defer space.Release()
 	req := hello.Request
 	limit := 3 * time.Minute
-	if req.Action == "lsp" {
+	if req.Action == "docker" {
+		limit = 45 * time.Second
+		if req.Docker != nil && req.Docker.Op == "logs" {
+			limit = 2 * time.Hour
+		} else if req.Docker != nil && req.Docker.Confirm {
+			limit = 30 * time.Minute
+		}
+	} else if req.Action == "lsp" {
 		limit = time.Hour
-	} else if req.Action == "terminal" {
+	} else if req.Action == "terminal" || req.Action == "docker-exec" {
 		limit = 12 * time.Hour
 	} else if req.Action == "upload" || req.Action == "download" {
 		limit = 2 * time.Hour
@@ -118,12 +125,35 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		c.lsp(space, req)
 		return
 	}
-	if req.Action == "terminal" {
+	if req.Action == "terminal" || req.Action == "docker-exec" {
 		c.terminal(space, req)
 		return
 	}
 	go c.readChunks(cancel)
-	data, e := space.Run(ctx, req, c)
+	var data any
+	if req.Action == "docker" && req.Docker != nil && req.Docker.Confirm {
+		type outcome struct {
+			result any
+			err    error
+		}
+		done := make(chan outcome, 1)
+		_, e = a.jobs.Start("docker", limit, func(job context.Context) error {
+			stop := context.AfterFunc(job, cancel)
+			defer stop()
+			result, err := space.Run(ctx, req, c)
+			done <- outcome{result, err}
+			if workspace.Code(err) == "DOCKER_UNKNOWN" {
+				return context.DeadlineExceeded
+			}
+			return err
+		})
+		if e == nil {
+			res := <-done
+			data, e = res.result, res.err
+		}
+	} else {
+		data, e = space.Run(ctx, req, c)
+	}
 	if e != nil {
 		c.send(obj{"error": workspace.Code(e)})
 		return

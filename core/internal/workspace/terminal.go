@@ -180,6 +180,9 @@ func (t *Terminal) Change(ctx context.Context, p string) bool {
 	return false
 }
 func (s *Space) Terminal(ctx context.Context, r Request) (*Terminal, error) {
+	if r.Action == "docker-exec" {
+		return s.dockerExec(ctx, r)
+	}
 	if !dimensions(r) || !s.reserve(r.ID) {
 		return nil, Invalid
 	}

@@ -34,6 +34,7 @@ type Request struct {
 	Layout  json.RawMessage `json:"layout"`
 	Cols    int             `json:"cols"`
 	Rows    int             `json:"rows"`
+	Docker  *DockerRequest  `json:"docker"`
 	Git     *GitRequest     `json:"git"`
 }
 type Object = map[string]any
@@ -134,7 +135,7 @@ var (
 )
 
 func Code(e error) string {
-	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing, GitNestedUnknown} {
+	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing, GitNestedUnknown, dockerMissing, dockerFailure, dockerUnknown, dockerCompose} {
 		if errors.Is(e, v) {
 			return v.Error()
 		}
@@ -313,6 +314,9 @@ type Stream interface {
 func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
+	}
+	if r.Action == "docker" {
+		return s.dockerRun(ctx, r, stream)
 	}
 	if strings.HasPrefix(r.Action, "git-") {
 		return s.gitDispatch(ctx, r)
