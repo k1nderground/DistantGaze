@@ -122,9 +122,9 @@ func sendFile(f *sftp.Client, r Request, stream Stream, progress func(int64)) (a
 }
 
 func (s *Space) Download(ctx context.Context, p, version string, size int64, send func(string, io.Reader) error) error {
-	return s.DownloadTask(ctx, "", p, version, size, send)
+	return s.DownloadTask(ctx, "", p, version, size, func(_ context.Context, sum string, src io.Reader) error { return send(sum, src) })
 }
-func (s *Space) DownloadTask(ctx context.Context, id, p, version string, size int64, send func(string, io.Reader) error) (err error) {
+func (s *Space) DownloadTask(ctx context.Context, id, p, version string, size int64, send func(context.Context, string, io.Reader) error) (err error) {
 	a, e := s.claimTransfer(ctx, id, "download", p, version, size)
 	if e != nil {
 		return e
@@ -170,5 +170,5 @@ func (s *Space) DownloadTask(ctx context.Context, id, p, version string, size in
 		return e
 	}
 	sum = fmt.Sprintf("%x", h.Sum(nil))
-	return send(sum, v)
+	return send(ctx, sum, v)
 }

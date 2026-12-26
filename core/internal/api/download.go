@@ -174,7 +174,9 @@ func (s *Server) downloadGET(a *session, p string, r *http.Request, w response) 
 			<-finished
 		}
 	}()
-	err := job.space.DownloadTask(ctx, in.TransferID, in.Path, in.Version, in.Size, func(sum string, src io.Reader) error {
+	err := job.space.DownloadTask(ctx, in.TransferID, in.Path, in.Version, in.Size, func(transferCtx context.Context, sum string, src io.Reader) error {
+		stopTransfer := context.AfterFunc(transferCtx, func() { controller.SetWriteDeadline(time.Now()) })
+		defer stopTransfer()
 		w.Header().Set("Content-Disposition", disposition(in.Path))
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(in.Size, 10))
@@ -183,7 +185,7 @@ func (s *Server) downloadGET(a *session, p string, r *http.Request, w response) 
 		job.state = "running"
 		job.digest = sum
 		d.Unlock()
-		if e := deliver(ctx, src, w.ResponseWriter, in.Size, sum, func(n int64) { d.Lock(); job.bytes = n; d.Unlock(); job.space.TransferProgress(in.TransferID, n) }); e != nil {
+		if e := deliver(transferCtx, src, w.ResponseWriter, in.Size, sum, func(n int64) { d.Lock(); job.bytes = n; d.Unlock(); job.space.TransferProgress(in.TransferID, n) }); e != nil {
 			return e
 		}
 		return controller.Flush()

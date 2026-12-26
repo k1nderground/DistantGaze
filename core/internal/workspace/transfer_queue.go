@@ -3,6 +3,8 @@ package workspace
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -61,6 +63,10 @@ func (g *transferGate) acquire(ctx context.Context) (func(), error) {
 	g.mu.Lock()
 	if g.limit == 0 {
 		g.limit = 2
+	}
+	if len(g.waiting) >= 100 {
+		g.mu.Unlock()
+		return nil, Limit
 	}
 	w := &transferWaiter{ready: make(chan struct{})}
 	g.waiting = append(g.waiting, w)
@@ -173,7 +179,11 @@ func (s *Space) transferList() (any, error) {
 	return Object{"items": items, "parallel": s.transferLimit()}, nil
 }
 func (s *Space) transferRecord(id string) (TransferInfo, error) {
-	return scanTransfer(s.db.QueryRow("SELECT "+transferColumns+" FROM transfer_tasks WHERE scope=? AND instance=? AND id=?", s.scope, s.transferInstance, id))
+	v, e := scanTransfer(s.db.QueryRow("SELECT "+transferColumns+" FROM transfer_tasks WHERE scope=? AND instance=? AND id=?", s.scope, s.transferInstance, id))
+	if errors.Is(e, sql.ErrNoRows) {
+		e = Denied
+	}
+	return v, e
 }
 func (s *Space) validateTransfer(ctx context.Context, g *TransferRequest) error {
 	if !valid(g.Path) || g.Path == "/" || s.protected(g.Path) || g.Size < 0 || g.Size > 1<<40 || !member("upload download", g.Direction) {
@@ -214,6 +224,27 @@ func (s *Space) transferAction(ctx context.Context, r Request) (any, error) {
 	if g.Op == "list" {
 		return s.transferList()
 	}
+	if g.Op == "inspect" {
+		if !valid(g.Path) || g.Path == "/" || s.protected(g.Path) {
+			return nil, Invalid
+		}
+		f, closeFS, e := s.open(ctx)
+		if e != nil {
+			return nil, e
+		}
+		defer closeFS()
+		if e = s.browserPathGuard(f, g.Path); e != nil {
+			return nil, e
+		}
+		i, e := f.Lstat(g.Path)
+		if errors.Is(e, os.ErrNotExist) {
+			return Object{"exists": false, "entry": nil}, nil
+		}
+		if e != nil {
+			return nil, e
+		}
+		return Object{"exists": true, "entry": entry(g.Path, i)}, nil
+	}
 	if !s.reserve(r.ID) {
 		return nil, Conflict
 	}
@@ -234,21 +265,18 @@ func (s *Space) transferAction(ctx context.Context, r Request) (any, error) {
 		if e := s.validateTransfer(ctx, g); e != nil {
 			return nil, e
 		}
-		var count int
-		if e := s.db.QueryRow("SELECT count(*) FROM transfer_tasks WHERE scope=?", s.scope).Scan(&count); e != nil {
-			return nil, e
-		}
-		if count >= 100 {
-			return nil, Limit
-		}
 		id := identity.ID()
-		if _, e := s.db.Exec("INSERT INTO transfer_tasks(scope,instance,id,direction,path,source_version,size,state,created,updated) VALUES(?,?,?,?,?,?,?,'queued',?,?)", s.scope, s.transferInstance, id, g.Direction, g.Path, g.Version, g.Size, now, now); e != nil {
+		res, e := s.db.Exec("INSERT INTO transfer_tasks(scope,instance,id,direction,path,source_version,size,state,created,updated) SELECT ?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT count(*) FROM transfer_tasks WHERE scope=?)<100", s.scope, s.transferInstance, id, g.Direction, g.Path, g.Version, g.Size, now, now, s.scope)
+		if e != nil {
 			return nil, e
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return nil, Limit
 		}
 		v, e := s.transferRecord(id)
 		return v, e
 	case "retry":
-		if !g.Confirm || !legacyID.MatchString(g.ID) || !member("failed canceled unknown paused skipped", g.Expected) {
+		if !g.Confirm || !legacyID.MatchString(g.ID) || !member("failed canceled unknown paused skipped succeeded", g.Expected) || g.Expected == "succeeded" && g.Direction != "download" {
 			return nil, Denied
 		}
 		old, e := s.transferRecord(g.ID)

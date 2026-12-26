@@ -2987,6 +2987,7 @@
           }
         ],
         "description": "Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel. Cookie, Origin, CSRF, owner and live SSH generation required. Absolute POSIX path and source version for existing entries. copy/move use dest, upload uses path and size. overwrite with query copy/move/upload and identical parameters issues a single-use token bound to the current target for 60 seconds. confirm with query delete/chmod binds version and mode. Restore uses trash id as token and requires absolute dest for unknown origins. ZIP only.",
+        "x-transfer": "Scoped queue metadata, FIFO bounded streaming, actual acknowledged bytes and SHA. inspect current source/destination, enqueue, configure 1–4, retry requires expected terminal state and explicit consent; overwrite requires separate one-use token. No auto resume or replay unknown. Native delivered means server bytes, not local save.",
         "x-monitor": "MonitorSample reads bounded procfs, statvfs and sysfs under active SSH identity; CPU and network deltas are null until actual interval, bytes decimal strings, no automatic agent or shell. Frontend bounded ring and visible cadence.",
         "x-tunnel": "TunnelRequest list/start/stop; explicit confirm and target host/port, localPort=0 auto, strict IPv4 loopback listener bound to live SID/generation. Local socket has no app authentication; separate service auth, no automatic open/reconnect, no credential injection. Returns TunnelList; close on disconnect/logout. Browser open link uses localhost distinct from Core host 127.0.0.1.",
         "x-browser": "browser mode status/create/start/stop/resize/clipboard/clipboard-write/plan/delete. query profile, dest session, size MiB, offset CPUs, version resolution or purge revision, token single-use purge consent. Returns BrowserState or BrowserPlan for plan. Explicit clipboard returns BrowserClipboard; clipboard-write takes clipboard UTF-8 text up to 16 KiB, sends after helper verifies owner through SSH stdin, returns BrowserClipboardWrite only after read-back. RFB clipboard is disabled. Start sends job first, status exposes only accepted owned session; BROWSER_UNKNOWN after acceptance means fetch status before retrying. browser-stream mode attach requires verified UID/profile/session and query and dest, raw binary RFB after authorized hello. Close detaches.",
@@ -3269,6 +3270,161 @@
           "uptimeReason",
           "temperatures",
           "temperatureReason"
+        ],
+        "additionalProperties": false
+      },
+      "TransferRequest": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "enum": [
+              "list",
+              "inspect",
+              "enqueue",
+              "configure",
+              "retry",
+              "cancel",
+              "skip",
+              "forget"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "upload",
+              "download"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "expected": {
+            "type": "string"
+          },
+          "parallel": {
+            "type": "integer"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "additionalProperties": false
+      },
+      "TransferInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "upload",
+              "download"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancel_requested",
+              "canceled",
+              "unknown",
+              "paused",
+              "skipped"
+            ]
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "direction",
+          "path",
+          "version",
+          "size",
+          "state",
+          "bytes",
+          "sha256",
+          "code",
+          "createdAt",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      },
+      "TransferList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransferInfo"
+            }
+          },
+          "parallel": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "parallel"
+        ],
+        "additionalProperties": false
+      },
+      "TransferInspect": {
+        "type": "object",
+        "properties": {
+          "exists": {
+            "type": "boolean"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Entry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "exists",
+          "entry"
         ],
         "additionalProperties": false
       },
@@ -4911,6 +5067,9 @@
           },
           "size": {
             "type": "integer"
+          },
+          "transferId": {
+            "type": "string"
           }
         },
         "required": [
@@ -5141,6 +5300,7 @@
           },
           "action": {
             "enum": [
+              "transfer",
               "monitor",
               "tunnel",
               "browser",
@@ -5250,6 +5410,12 @@
           },
           "tunnel": {
             "$ref": "#/components/schemas/TunnelRequest"
+          },
+          "transferId": {
+            "type": "string"
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/TransferRequest"
           }
         },
         "required": [
