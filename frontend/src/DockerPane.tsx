@@ -27,6 +27,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  function error(e:unknown){
   const code=e instanceof Error?e.message:''
   const dict:Record<string,string>={
+   COMPOSE_MISSING:l('Compose недоступен','Compose unavailable'),
    DOCKER_MISSING:l('Docker CLI не найден','Docker CLI missing'),
    DOCKER_FAILED:l('Docker отклонил запрос. Проверьте конфигурацию и права.','Docker rejected the request. Check configuration and permissions.'),
    DOCKER_UNKNOWN:l('Результат неизвестен. Сверьте состояние перед повтором.','Outcome unknown. Reconcile before retrying.'),
@@ -40,7 +41,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
   return ()=>jobRef.current?.abort()
  },[scope,remote.stale])
  useEffect(()=>{
-  if(!visible)return
+  if(!visible){mark(true);return}
   const ctrl=new AbortController(),signal=ctrl.signal
   let timer=0,again=0,loading=false
   const load=async()=>{
@@ -122,7 +123,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
      event.preventDefault()
      const form=new FormData(event.currentTarget),v=(k:string)=>String(form.get(k)??'')
      const q:Q={op:panel.mode as Q['op'],resource:c?.id,image:v('image'),name:v('name'),restart:v('restart'),network:v('network'),memory:v('memory'),cpu:v('cpu'),env:split(v('env')),ports:split(v('ports')),mounts:split(v('mounts')),command:split(v('command'))}
-     void act(q,[c?.id,q.name,q.image,q.network,q.restart,q.memory,q.cpu,...q.mounts??[],...q.ports??[],q.op==='recreate'?l('Новая конфигурация заменяет прежнюю. Старый контейнер останется как dg-backup. Подключите тома явно.','Full replacement. Original retained as dg-backup. Reattach volumes explicitly.'):''].join('\n'))
+     void act(q,[c?.id,q.name,q.image,q.network,q.restart,q.memory,q.cpu,...(q.mounts??[]),...(q.ports??[]),q.op==='recreate'?l('Новая конфигурация заменяет прежнюю. Старый контейнер останется как dg-backup. Подключите тома явно.','Full replacement. Original retained as dg-backup. Reattach volumes explicitly.'):''].join('\n'))
     }}>
     {panel.mode!=='update'&&<>
      <label>{t.name}<input required name="name" readOnly={!!c} defaultValue={c?.name}/></label>

@@ -31,7 +31,7 @@ var dockerUnknown = errors.New("DOCKER_UNKNOWN")
 var dockerCompose = errors.New("COMPOSE_MISSING")
 
 func dockerSocket(endpoint, uid string) string {
-	if endpoint == "unix:///var/run/docker.sock" || endpoint == "unix:///run/docker.sock" || uid != "" && endpoint == "unix:///run/user/"+uid+"/docker.sock" {
+	if endpoint == "unix:///var/run/docker.sock" || endpoint == "unix:///run/docker.sock" || regexp.MustCompile("^[0-9]+$").MatchString(uid) && endpoint == "unix:///run/user/"+uid+"/docker.sock" {
 		return endpoint
 	}
 	return ""
@@ -80,7 +80,7 @@ func (d *engine) cli(args ...string) ([]byte, error) {
 	if status != nil && *status == 127 {
 		return nil, dockerMissing
 	}
-	if strings.Contains(strings.ToLower(stderr.b.String()), "permission denied") {
+	if e != nil && strings.Contains(strings.ToLower(stderr.b.String()), "permission denied") {
 		return nil, Denied
 	}
 	if e != nil {
@@ -265,12 +265,33 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, e
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	// Re-resolve after the writer queue: the context may have been repointed.
+	d, e = s.dockerEngine(ctx, q)
+	if e != nil {
+		return nil, e
+	}
 	snapshot, e := d.inventory()
 	if e != nil {
 		return nil, e
 	}
 	if snapshot["version"] != q.Version {
 		return nil, Conflict
+	}
+	if q.Op == "network-create" || q.Op == "volume-create" {
+		kind := "networks"
+		if q.Op == "volume-create" {
+			kind = "volumes"
+		}
+		var names []struct{ Name string }
+		raw, _ := json.Marshal(snapshot[kind])
+		if json.Unmarshal(raw, &names) != nil {
+			return nil, Conflict
+		}
+		for _, n := range names {
+			if n.Name == q.Name {
+				return nil, Conflict
+			}
+		}
 	}
 	if strings.HasPrefix(q.Op, "compose-") {
 		return d.compose(q)
@@ -319,6 +340,17 @@ func (d *engine) inventory() (Object, error) {
 	sort.Slice(volumes.Volumes, func(i, j int) bool { return volumes.Volumes[i].Name < volumes.Volumes[j].Name })
 	rows := []Object{}
 	for _, c := range containers {
+		sort.Slice(c.Ports, func(i, j int) bool {
+			a, b := c.Ports[i], c.Ports[j]
+			if a.PrivatePort != b.PrivatePort {
+				return a.PrivatePort < b.PrivatePort
+			}
+			if a.PublicPort != b.PublicPort {
+				return a.PublicPort < b.PublicPort
+			}
+			return a.IP+a.Type < b.IP+b.Type
+		})
+		sort.Slice(c.Mounts, func(i, j int) bool { return c.Mounts[i].Destination < c.Mounts[j].Destination })
 		name := c.ID
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
@@ -332,8 +364,31 @@ func (d *engine) inventory() (Object, error) {
 		}
 		rows = append(rows, Object{"id": c.ID, "name": name, "image": c.Image, "state": c.State, "health": health, "ports": c.Ports, "mounts": c.Mounts, "project": labels["com.docker.compose.project"], "service": labels["com.docker.compose.service"]})
 	}
+	for i := range images {
+		if images[i].RepoTags == nil {
+			images[i].RepoTags = []string{}
+		}
+		sort.Strings(images[i].RepoTags)
+	}
+
 	compose, _ := d.cli("compose", "version", "--short")
 	result := Object{"daemon": d.identity, "api": d.api, "engine": v.Version, "compose": strings.TrimSpace(string(compose)), "rootless": strings.Contains(d.socket, "/run/user/"), "containers": rows, "images": images, "networks": networks, "volumes": volumes.Volumes}
+	if len(images) == 0 {
+		result["images"] = []Object{}
+	}
+	if len(networks) == 0 {
+		result["networks"] = []Object{}
+	}
+	if len(volumes.Volumes) == 0 {
+		result["volumes"] = []Object{}
+	}
+	for _, row := range rows {
+		for _, k := range []string{"ports", "mounts"} {
+			if b, _ := json.Marshal(row[k]); string(b) == "null" {
+				row[k] = []Object{}
+			}
+		}
+	}
 	raw, _ := json.Marshal(result)
 	result["version"] = hash(string(raw))
 	return result, nil

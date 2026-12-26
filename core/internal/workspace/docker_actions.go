@@ -16,23 +16,12 @@ func (d *engine) details(q *DockerRequest) (any, error) {
 		return nil, Invalid
 	}
 	prefix := "/containers/" + q.Resource
-	switch q.Op {
-	case "stats":
-		b, e := d.cli("stats", "--no-stream", "--format", "{{json .}}", q.Resource)
-		if e != nil {
+	if q.Op == "stats" {
+		var v dockerSample
+		if e := d.json("GET", prefix+"/stats?stream=false", nil, &v); e != nil {
 			return nil, e
 		}
-		var v map[string]string
-		if json.Unmarshal(b, &v) != nil {
-			return nil, Unsupported
-		}
-		result := Object{}
-		for _, k := range []string{"CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs"} {
-			if value := v[k]; value != "" && value != "--" {
-				result[k] = value
-			}
-		}
-		return result, nil
+		return v.metrics(), nil
 	}
 	var v struct {
 		ID, Name string
@@ -150,12 +139,21 @@ func (d *engine) change(q *DockerRequest) error {
 		for _, m := range q.Mounts {
 			src, _, _ := strings.Cut(m, ":")
 			if valid(src) {
-				if !strings.HasPrefix(src, d.s.home+"/") || d.s.home == "" || d.s.protected(src) {
+				if strings.HasPrefix(strings.TrimPrefix(src, d.s.home+"/"), ".") || !strings.HasPrefix(src, d.s.home+"/") || d.s.home == "" || d.s.protected(src) {
 					return Unsafe
 				}
 				if e = d.verifyPath(src, true); e != nil {
 					return e
 				}
+			}
+		}
+		if q.Network != "" {
+			var network struct{ Driver string }
+			if e = d.json("GET", "/networks/"+q.Network, nil, &network); e != nil {
+				return e
+			}
+			if network.Driver == "host" {
+				return Unsafe
 			}
 		}
 		if q.Op == "recreate" {
@@ -177,7 +175,11 @@ func (d *engine) change(q *DockerRequest) error {
 				return e
 			}
 		}
-		return post("/containers/create?name="+q.Name, spec)
+		e = post("/containers/create?name="+q.Name, spec)
+		if e != nil && q.Op == "recreate" {
+			return dockerUnknown
+		}
+		return e
 	case "volume-create", "network-create":
 		if !dockerName.MatchString(q.Name) {
 			return Invalid
@@ -273,7 +275,7 @@ func (d *engine) verifyPath(p string, dir bool) error {
 	return Unsafe
 }
 func (d *engine) compose(q *DockerRequest) (any, error) {
-	if !dockerName.MatchString(q.Project) || !q.Confirm {
+	if !regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$").MatchString(q.Project) || !q.Confirm {
 		return nil, Invalid
 	}
 	if path.Ext(q.File) != ".yml" && path.Ext(q.File) != ".yaml" {
@@ -281,6 +283,21 @@ func (d *engine) compose(q *DockerRequest) (any, error) {
 	}
 	if e := d.verifyPath(q.File, false); e != nil {
 		return nil, e
+	}
+	// Only a user-selected, canonical file can supply the Compose invocation.
+	// A label can cause refusal, never select a path or supply CLI arguments.
+	var rows []dockerContainer
+	if e := d.json("GET", "/containers/json?all=1", nil, &rows); e != nil {
+		return nil, e
+	}
+	for _, c := range rows {
+		label := c.Labels
+		if label["com.docker.compose.project"] == q.Project && (label["com.docker.compose.project.working_dir"] != path.Dir(q.File) || label["com.docker.compose.project.config_files"] != q.File) {
+			return nil, Unsafe
+		}
+	}
+	if _, e := d.cli("compose", "version", "--short"); e != nil {
+		return nil, dockerCompose
 	}
 	base := []string{"compose", "--project-directory", path.Dir(q.File), "-p", q.Project, "-f", q.File}
 	b, e := d.cli(append(base, "config", "--format", "json")...)
@@ -298,7 +315,7 @@ func (d *engine) compose(q *DockerRequest) (any, error) {
 		}
 		return names
 	}
-	digest := hash(string(b))
+	digest := hash(strings.Join([]string{d.identity, q.Project, q.File, string(b)}, "\x00"))
 	if q.Op == "services" {
 		return Object{"services": keys(plan.Services), "volumes": keys(plan.Volumes), "networks": keys(plan.Networks), "digest": digest}, nil
 	}
