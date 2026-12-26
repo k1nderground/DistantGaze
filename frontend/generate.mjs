@@ -7,7 +7,7 @@ const ref = name => ({$ref:'#/components/schemas/'+name})
 const object = (properties, required=Object.keys(properties)) =>
   ({type:'object',properties,required,additionalProperties:false})
 const list = name => object({items:{type:'array',items:ref(name)}, nextCursor:{type:['string','null']}})
-const prefs = {language:choice('ru','en'),theme:choice('light','dark'),scale:choice(100,125,150)}
+const prefs = {language:choice('ru','en'),theme:choice('light','dark'),scale:choice(100,125,150),density:choice('comfortable','compact'),reducedMotion:boolean}
 const config={name:string,host:string,port:integer,username:string,authMode:choice('password','agent','key'),startingPath:string,keepAliveSec:integer,connectTimeoutSec:integer,autoConnect:boolean,autoReconnect:boolean}
 const array=items=>({type:'array',items})
 const revision={expectedRevision:integer}
@@ -79,7 +79,7 @@ const schemas = {
   StreamHello:object({csrf:string,generation:integer,request:ref('StreamRequest')}),
   Directory:object({items:array(ref('Entry')),path:string,cursor:string,home:string}),
   Config:object(config),
-  Profile:object({...config,id:string,revision:integer,remembered:boolean,tab:boolean,width:integer,active:boolean}),
+  Profile:object({...config,id:string,revision:integer,remembered:boolean,tab:boolean,width:integer,active:boolean,position:integer}),
   Profiles:object({items:array(ref('Profile')),agent:boolean,unlocked:boolean}),
   Secret:object({password:string,key:string,passphrase:string}),
   SaveProfile:object({...revision,config:ref('Config'),remember:boolean,credential:ref('Secret')}),
@@ -92,7 +92,7 @@ const schemas = {
   Trust:object({challengeId:string,accept:boolean,fingerprint:string}),
   Credentials:object({challengeId:string,credential:ref('Secret')}),
   Import:object({text:string}), Preview:object({items:array(ref('Config')),warnings:array(integer)}),
-  Unlock:object({master:string}), Workspace:object({...revision,width:integer,close:boolean}),
+  Unlock:object({master:string}), Workspace:object({...revision,width:integer,close:boolean,move:integer},['expectedRevision','width','close']),
   Ready:object({ready:boolean}), Empty:object({}), Ticket:object({ticket:string}),
   Session:object({csrf:string}), Settings:object({...prefs,revision:integer,storage:choice('system','portable')}),
   Patch:object({...prefs,expectedRevision:integer},['expectedRevision']),

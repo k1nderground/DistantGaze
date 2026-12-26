@@ -206,7 +206,7 @@ func (s *Space) layout(r Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		res, e := s.db.Exec(`INSERT INTO explorer(scope,layout,layout_revision) SELECT ?,?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM explorer WHERE scope=?) ON CONFLICT(scope) DO UPDATE SET layout=excluded.layout,layout_revision=excluded.layout_revision WHERE explorer.layout_revision=?`, s.scope, string(raw), l.Revision, previous, s.scope, previous)
+		res, e := s.db.Exec(`INSERT INTO explorer(scope,layout,layout_revision) SELECT ?,?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM explorer WHERE scope=?) ON CONFLICT(scope) DO UPDATE SET layout=excluded.layout,layout_revision=excluded.layout_revision WHERE explorer.layout_revision=? AND COALESCE(json_extract(explorer.layout,'$.schemaVersion'),0) IN (0,2)`, s.scope, string(raw), l.Revision, previous, s.scope, previous)
 		if e != nil {
 			return nil, e
 		}

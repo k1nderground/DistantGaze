@@ -33,24 +33,31 @@ var fifth string
 
 //go:embed 006.sql
 var sixth string
+
+//go:embed 007.sql
+var seventh string
 var ErrConflict = errors.New("stale revision")
 var ErrInput = errors.New("invalid preference")
 
 type Store struct{ *sql.DB }
 type Preferences struct {
-	Language string `json:"language"`
-	Theme    string `json:"theme"`
-	Scale    int    `json:"scale"`
+	Language      string `json:"language"`
+	Theme         string `json:"theme"`
+	Scale         int    `json:"scale"`
+	Density       string `json:"density"`
+	ReducedMotion bool   `json:"reducedMotion"`
 }
 type Settings struct {
 	Preferences
 	Revision int `json:"revision"`
 }
 type Patch struct {
-	Expected int     `json:"expectedRevision"`
-	Language *string `json:"language"`
-	Theme    *string `json:"theme"`
-	Scale    *int    `json:"scale"`
+	Expected      int     `json:"expectedRevision"`
+	Language      *string `json:"language"`
+	Theme         *string `json:"theme"`
+	Scale         *int    `json:"scale"`
+	Density       *string `json:"density"`
+	ReducedMotion *bool   `json:"reducedMotion"`
 }
 type Notice struct {
 	ID      string `json:"id"`
@@ -99,10 +106,10 @@ func (s *Store) init() error {
 	if err := s.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 6 {
+	if version < 1 || version > 7 {
 		return errors.New("unsupported schema")
 	}
-	for i, script := range []string{initial, second, third, fourth, fifth, sixth} {
+	for i, script := range []string{initial, second, third, fourth, fifth, sixth, seventh} {
 		if i >= version {
 			if err := s.migrate(i+1, script); err != nil {
 				return err
@@ -163,6 +170,9 @@ func (s *Store) Settings() (Settings, error) {
 	err := s.QueryRow("SELECT value_json,revision FROM settings WHERE key='ui'").Scan(&raw, &p.Revision)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &p.Preferences)
+		if p.Density == "" {
+			p.Density = "comfortable"
+		}
 	}
 	return p, err
 }
@@ -171,7 +181,7 @@ func (s *Store) Save(change Patch) (Settings, error) {
 	if err != nil {
 		return p, err
 	}
-	if change.Expected < 1 || change.Language == nil && change.Theme == nil && change.Scale == nil {
+	if change.Expected < 1 || change.Language == nil && change.Theme == nil && change.Scale == nil && change.Density == nil && change.ReducedMotion == nil {
 		return p, ErrInput
 	}
 	if change.Expected != p.Revision {
@@ -185,6 +195,15 @@ func (s *Store) Save(change Patch) (Settings, error) {
 	}
 	if change.Scale != nil {
 		p.Scale = *change.Scale
+	}
+	if change.Density != nil {
+		p.Density = *change.Density
+	}
+	if change.ReducedMotion != nil {
+		p.ReducedMotion = *change.ReducedMotion
+	}
+	if p.Density != "comfortable" && p.Density != "compact" {
+		return p, ErrInput
 	}
 	if (p.Language != "ru" && p.Language != "en") || (p.Theme != "light" && p.Theme != "dark") || (p.Scale != 100 && p.Scale != 125 && p.Scale != 150) {
 		return p, ErrInput

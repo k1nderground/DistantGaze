@@ -192,6 +192,7 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 			Width            int
 			Close            bool
 			ExpectedRevision int
+			Move             int
 		}
 		if !decode(raw, &v) {
 			return nil, invalid
@@ -202,6 +203,12 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 		}
 		if p.Revision != v.ExpectedRevision {
 			return nil, store.ErrConflict
+		}
+		if v.Move != 0 {
+			if v.Close {
+				return nil, invalid
+			}
+			return obj{}, s.db.MoveWorkspace(id, v.Move)
 		}
 		return obj{}, s.db.Workspace(id, v.Width, v.Close)
 	}

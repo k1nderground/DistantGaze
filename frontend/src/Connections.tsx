@@ -9,11 +9,11 @@ import './connections.css'
 
 const empty:Config={name:'',host:'',username:'',port:22,authMode:'password',startingPath:'',keepAliveSec:30,connectTimeoutSec:15,autoConnect:false,autoReconnect:false}
 const blank:Secret={password:'',key:'',passphrase:''}
-type Props={lang:'ru'|'en',portable:boolean,notify:(item:ToastItem)=>void}
+type Props={density:'comfortable'|'compact',lang:'ru'|'en',portable:boolean,notify:(item:ToastItem)=>void}
 type Label=keyof typeof sshLabels.en
 type WorkspaceView={key:string,remote:Remote,profile:Profile}
 const remoteKey=(remote:Remote)=>remote.sid+'\x00'+remote.fingerprint
-export function Connections({lang,portable,notify}:Props){
+export function Connections({density,lang,portable,notify}:Props){
  const t=sshLabels[lang]
  const notified=useRef(new Set<string>())
  const [profiles,setProfiles]=useState<Profiles>()
@@ -170,13 +170,14 @@ export function Connections({lang,portable,notify}:Props){
    <div className="row tabs">
     <button aria-pressed={!current&&!offlineTab} onClick={()=>{exit();setOfflineTab('');setSelected('')}}>{messages[lang].connections}</button>
     {items.filter(p=>p.tab).map(p=><button key={p.id} aria-pressed={p.id===selected&&!offlineTab} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button>)}
+    {current?.tab&&<><button aria-label={lang==='ru'?'Переместить вкладку влево':'Move server tab left'} disabled={items.filter(p=>p.tab)[0]?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:-1}))}>‹</button><button aria-label={lang==='ru'?'Переместить вкладку вправо':'Move server tab right'} disabled={items.filter(p=>p.tab).at(-1)?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:1}))}>›</button></>}
    </div>
    {workspaces.filter(w=>w.remote.stale&&retained.current.has(w.key)).map(w=><button key={w.key+'-offline'} className="offlineWorkspaceTab" aria-pressed={offlineTab===w.key} onClick={()=>{exit();setSelected(w.profile.id);setOfflineTab(w.key)}}>{lang==='ru'?'Офлайн-файлы':'Offline files'} · {w.profile.name}</button>)}
    {workspaces.map(w=>{
     const r=w.remote,p=w.profile,visible=w.key===activeWorkspace&&!!selected
     const exists=sessions.some(s=>s.sid===r.sid&&s.fingerprint===r.fingerprint)
     return <div key={w.key} hidden={!visible}>
-     <Workspace remote={r} profile={p} active={visible} lang={lang} disconnected={!exists}
+     <Workspace density={density} remote={r} profile={p} active={visible} lang={lang} disconnected={!exists}
       onDocs={has=>{if(has)retained.current.add(w.key);else retained.current.delete(w.key)}}
       disconnect={()=>{if(exists)void perform(()=>api.disconnect(r.sid,{}))}}/>
     </div>

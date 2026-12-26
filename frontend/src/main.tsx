@@ -31,6 +31,8 @@ function App(){
  useEffect(()=>{
   document.documentElement.lang=lang
   document.documentElement.dataset.theme=presentation?.theme??'light'
+  document.documentElement.dataset.density=presentation?.density??'comfortable'
+  document.documentElement.dataset.reducedMotion=String(presentation?.reducedMotion??false)
   document.documentElement.style.fontSize=(presentation?.scale??100)+'%'
  },[lang,presentation])
  function fail(err:unknown){
@@ -99,7 +101,7 @@ function App(){
     <h1>{t[state]}</h1>{state==='auth'&&<p>{t.launch}</p>}
    </section>}
    {data&&settings&&<div className="sshRoot" hidden={page!=='connections'}>
-    <Connections lang={lang} portable={settings.storage==='portable'} notify={item=>setToasts(items=>[...items,item])}/>
+    <Connections density={settings.density??'comfortable'} lang={lang} portable={settings.storage==='portable'} notify={item=>setToasts(items=>[...items,item])}/>
    </div>}
    {data&&settings&&page!=='connections'&&(<div className="workspace">
     <button onClick={()=>setPage('connections')}>← {t.back}</button>
@@ -110,6 +112,8 @@ function App(){
       <label>{t.scale}<select disabled={disabled} value={settings.scale} onChange={e=>save({scale:Number(e.target.value) as 100|125|150})}>
        {[100,125,150].map(n=><option key={n} value={n}>{n}%</option>)}
       </select></label>
+      <label>{lang==='ru'?'Плотность интерфейса':'Interface density'}<select disabled={disabled} value={settings.density} onChange={e=>save({density:e.target.value as 'comfortable'|'compact'})}><option value="comfortable">{lang==='ru'?'Обычная':'Comfortable'}</option><option value="compact">{lang==='ru'?'Компактная':'Compact'}</option></select></label>
+      <label><input type="checkbox" disabled={disabled} checked={settings.reducedMotion} onChange={e=>save({reducedMotion:e.target.checked})}/>{lang==='ru'?'Уменьшить анимацию':'Reduce motion'}</label>
       <p>{t.storage} · {t[settings.storage]}</p>
       <div className="row">
        <button disabled={disabled} onClick={()=>void change(()=>api.logout({}),'auth')}>{t.logout}</button>

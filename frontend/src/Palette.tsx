@@ -3,7 +3,7 @@ export type PaletteAction={id:string,label:string,group:string,run:()=>void,disa
 // Application shortcuts never consume an embedded remote terminal/editor or
 // RFB keystroke. The visible toolbar button is the universal fallback.
 export function allowsPaletteShortcut(e:Pick<KeyboardEvent,'key'|'shiftKey'|'ctrlKey'|'metaKey'|'altKey'|'isComposing'|'defaultPrevented'>,target:Element|null){
- return !e.defaultPrevented&&!e.isComposing&&!e.altKey&&e.shiftKey&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'&&!target?.closest('.xterm,.monaco-editor,.remoteEditor,.browserPane,.remoteBrowser,.rfbScreen,[contenteditable=true],dialog')
+ return !e.defaultPrevented&&!e.isComposing&&!e.altKey&&e.shiftKey&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'&&!target?.closest('.xterm,.monaco-editor,.remoteEditor,.browserPane,.remoteBrowser,.remoteChrome,.rfbScreen,[contenteditable=true],dialog')
 }
 export function Palette({actions,lang,active,owner}:{actions:PaletteAction[],lang:'ru'|'en',active:boolean,owner:RefObject<HTMLDivElement|null>}){
  const l=(ru:string,en:string)=>lang==='ru'?ru:en

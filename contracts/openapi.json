@@ -5687,6 +5687,9 @@
           },
           "active": {
             "type": "boolean"
+          },
+          "position": {
+            "type": "integer"
           }
         },
         "required": [
@@ -5705,7 +5708,8 @@
           "remembered",
           "tab",
           "width",
-          "active"
+          "active",
+          "position"
         ],
         "additionalProperties": false
       },
@@ -6044,6 +6048,9 @@
           },
           "close": {
             "type": "boolean"
+          },
+          "move": {
+            "type": "integer"
           }
         },
         "required": [
@@ -6117,6 +6124,15 @@
               150
             ]
           },
+          "density": {
+            "enum": [
+              "comfortable",
+              "compact"
+            ]
+          },
+          "reducedMotion": {
+            "type": "boolean"
+          },
           "revision": {
             "type": "integer"
           },
@@ -6131,6 +6147,8 @@
           "language",
           "theme",
           "scale",
+          "density",
+          "reducedMotion",
           "revision",
           "storage"
         ],
@@ -6157,6 +6175,15 @@
               125,
               150
             ]
+          },
+          "density": {
+            "enum": [
+              "comfortable",
+              "compact"
+            ]
+          },
+          "reducedMotion": {
+            "type": "boolean"
           },
           "expectedRevision": {
             "type": "integer"
