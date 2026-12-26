@@ -177,6 +177,16 @@ func (s *Server) githubRequest(ctx context.Context, token, method, endpoint stri
 		}
 		return nil, githubUnavailable
 	}
+	// The typed decode normalizes JSON escapes; a malicious or unexpected
+	// escaped credential echo must not reach public fields or replay records.
+	parsed, e := json.Marshal(out)
+	defer clear(parsed)
+	if e != nil || bytes.Contains(parsed, []byte(token)) {
+		if method != "GET" {
+			return nil, githubUncertain
+		}
+		return nil, githubUnavailable
+	}
 	return resp.Header, nil
 }
 func (s *Server) githubCredential(ctx context.Context) (githubAccount, error) {
@@ -193,6 +203,13 @@ func (s *Server) githubCredential(ctx context.Context) (githubAccount, error) {
 		return githubAccount{}, githubUnauthorized
 	}
 	return account, nil
+}
+func (s *Server) githubReplayIdentity(ctx context.Context) (string, error) {
+	a, err := s.githubCredential(ctx)
+	if err == sql.ErrNoRows {
+		return "", nil // unlocked, no linked account
+	}
+	return a.Revision, err
 }
 func githubPublic(a githubAccount) githubState {
 	if a.Scopes == nil {

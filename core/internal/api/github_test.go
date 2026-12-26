@@ -39,6 +39,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	calls := 0
 	failMutation := false
 	malformedMutation := false
+	escapedEcho := false
 	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		authorization := r.Header.Get("Authorization")
@@ -73,6 +74,9 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 			}
 			header.Set("Link", `<https://api.github.com/user/repos?page=3>; rel="next"`)
 			response = `[{"full_name":"fixture-user/demo","private":true,"default_branch":"main"}]`
+			if escapedEcho {
+				response = `[{"full_name":"fixture-user/demo","private":true,"default_branch":"\u0067` + token[1:] + `"}]`
+			}
 		case "POST /user/repos":
 			if body["private"] != true || body["name"] != "new-demo" {
 				t.Fatal("publish not private")
@@ -107,7 +111,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		t.Fatal("auth")
 	}
 	expected := githubExpected{}
-	call := func(method, p, body string, authenticated, csrf bool, status int) map[string]any {
+	call := func(method, p, body string, authenticated, csrf bool, status int, keys ...string) map[string]any {
 		t.Helper()
 		if method == "POST" {
 			var fields map[string]any
@@ -127,7 +131,11 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		if method == "POST" {
 			req.Header.Set("Origin", "http://"+host)
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Idempotency-Key", identity.ID())
+			key := identity.ID()
+			if len(keys) == 1 {
+				key = keys[0]
+			}
+			req.Header.Set("Idempotency-Key", key)
 		}
 		if authenticated {
 			req.AddCookie(&http.Cookie{Name: s.cookieName, Value: cookie})
@@ -155,7 +163,8 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("unauthenticated GitHub network operation")
 	}
-	state := call("POST", "connect", input, true, true, 200)["data"].(map[string]any)
+	connectKey, listKey, uncertainKey := identity.ID(), identity.ID(), identity.ID()
+	state := call("POST", "connect", input, true, true, 200, connectKey)["data"].(map[string]any)
 	if state["login"] != "fixture-user" || state["connected"] != true || len(state["scopes"].([]any)) != 2 || state["revision"] == "" {
 		t.Fatal("identity/scope not verified")
 	}
@@ -165,10 +174,21 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	if calls != before {
 		t.Fatal("local state unexpectedly made a network request")
 	}
-	data := call("POST", "repos", `{"page":2}`, true, true, 200)["data"].(map[string]any)
+	data := call("POST", "repos", `{"page":2}`, true, true, 200, listKey)["data"].(map[string]any)
 	if data["nextPage"] != float64(3) || len(data["items"].([]any)) != 1 {
 		t.Fatal("repo pagination")
 	}
+	before = calls
+	call("POST", "repos", `{"page":2}`, true, true, 200, listKey)
+	if calls != before {
+		t.Fatal("same-account replay unexpectedly made a network request")
+	}
+	escapedEcho = true
+	resultEcho := call("POST", "repos", `{"page":2}`, true, true, 502)["error"].(map[string]any)
+	if resultEcho["code"] != "GITHUB_UNAVAILABLE" || calls != before+1 {
+		t.Fatal("escaped token echo reached typed public result")
+	}
+	escapedEcho = false
 	before = calls
 	call("POST", "publish", `{"name":"new-demo","visibility":"private","confirm":false}`, true, true, 400)
 	call("POST", "publish", `{"name":"new-demo","confirm":true}`, true, true, 400)
@@ -188,11 +208,15 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	}
 	failMutation = true
 	before = calls
-	result := call("POST", "publish", publish, true, true, 502)["error"].(map[string]any)
+	result := call("POST", "publish", publish, true, true, 502, uncertainKey)["error"].(map[string]any)
 	if result["code"] != "GITHUB_UNCERTAIN" || calls != before+1 {
 		t.Fatal("mutation replay or uncertain state lost")
 	}
 	failMutation = false
+	result = call("POST", "publish", publish, true, true, 502, uncertainKey)["error"].(map[string]any)
+	if result["code"] != "GITHUB_UNCERTAIN" || calls != before+1 {
+		t.Fatal("same-key uncertain mutation replayed externally")
+	}
 	malformedMutation = true
 	before = calls
 	result = call("POST", "publish", publish, true, true, 502)["error"].(map[string]any)
@@ -217,6 +241,9 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		raw, _ := json.Marshal(fields)
 		return string(raw)
 	}
+	call("POST", "connect", `{"token":"`+token+`","expectedRevision":"","expectedLogin":""}`, true, true, 409, connectKey)
+	call("POST", "repos", staleBody(`{"page":2}`), true, true, 409, listKey)
+	call("POST", "publish", staleBody(publish), true, true, 409, uncertainKey)
 	call("POST", "publish", staleBody(publish), true, true, 409)
 	call("POST", "repos", staleBody(`{"page":2}`), true, true, 409)
 	call("POST", "pull-create", staleBody(`{"owner":"fixture-user","repo":"demo","head":"feature","base":"main","title":"Synthetic PR","body":"Synthetic preview","confirm":true}`), true, true, 409)

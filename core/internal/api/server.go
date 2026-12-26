@@ -36,9 +36,13 @@ type session struct {
 	revoke       context.CancelFunc
 }
 type record struct {
-	digest [32]byte
-	result any
-	until  time.Time
+	digest             [32]byte
+	result             any
+	until              time.Time
+	failure            error
+	githubBound        bool
+	githubBindingValid bool
+	githubRevision     string
 }
 type Server struct {
 	remote     *remote.Manager
@@ -338,7 +342,14 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			w.fail(409, "STALE_STATE")
 			return
 		}
-		w.ok(previous.result)
+		if previous.githubBound {
+			revision, err := s.githubReplayIdentity(a.ctx)
+			if err != nil || !previous.githubBindingValid || revision != previous.githubRevision {
+				w.fail(409, "STALE_STATE")
+				return
+			}
+		}
+		w.result(previous.result, previous.failure)
 		return
 	}
 	if len(s.replay) >= 2048 {
@@ -396,8 +407,17 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		w.fail(400, "INPUT_INVALID")
 		return
 	}
-	if err == nil {
-		s.replay[key] = record{digest, result, now.Add(5 * time.Minute)}
+	if err == nil || err == githubUncertain {
+		rec := record{digest: digest, result: result, until: now.Add(5 * time.Minute), failure: err}
+		if strings.HasPrefix(path, "/github/") {
+			// Bind even an uncertain external write to the account that made it.
+			// Never repeat it on the same key; after lock/replacement/forget, a
+			// stale record is a tombstone, not an account's former data.
+			rec.githubBound = true
+			revision, bindingErr := s.githubReplayIdentity(a.ctx)
+			rec.githubRevision, rec.githubBindingValid = revision, bindingErr == nil
+		}
+		s.replay[key] = rec
 	}
 	w.result(result, err)
 }
