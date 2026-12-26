@@ -108,7 +108,7 @@ func inspectModel(raw []byte, project, dir string) (composeModel, error) {
 			if labels, ok := spec["labels"]; ok && (!allowedKeys(asMap(labels), "io.distantgaze.scope") || asMap(labels)["io.distantgaze.scope"] == nil) {
 				return plan, indirect
 			}
-			if !dockerName.MatchString(k) || !allowedKeys(spec, "name driver internal attachable labels") || spec["name"] != project+"_"+k {
+			if !dockerName.MatchString(k) || !allowedKeys(spec, "name driver internal attachable labels ipam") || (spec["ipam"] != nil && (kind != "network" || asMap(spec["ipam"]) == nil || len(asMap(spec["ipam"])) != 0)) || spec["name"] != project+"_"+k {
 				return plan, mountsUnsafe
 			}
 			if driver, ok := spec["driver"]; ok && driver != map[string]string{"network": "bridge", "volume": "local"}[kind] {

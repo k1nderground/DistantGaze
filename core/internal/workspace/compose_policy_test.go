@@ -121,3 +121,21 @@ func TestComposeAnonymousAndConflictingProject(t *testing.T) {
 		t.Fatal("mixed project")
 	}
 }
+
+// Docker Compose 2.40 emits an empty IPAM object for its implicit network.
+// This must not admit custom network address management or a volume IPAM.
+func TestComposeImplicitNetworkIPAM(t *testing.T) {
+	for _, c := range []struct {
+		config string
+		ok     bool
+	}{
+		{`{"name":"demo","services":{"app":{"image":"sample","networks":{"default":null}}},"networks":{"default":{"name":"demo_default","ipam":{}}}}`, true},
+		{`{"name":"demo","services":{"app":{"image":"sample","networks":{"default":null}}},"networks":{"default":{"name":"demo_default","ipam":{"driver":"custom"}}}}`, false},
+		{`{"name":"demo","services":{"app":{"image":"sample","networks":{"default":null}}},"networks":{"default":{"name":"demo_default","ipam":{"config":[{"subnet":"192.0.2.0/24"}]}}}}`, false},
+	} {
+		_, err := inspectModel([]byte(c.config), "demo", "/demo")
+		if (err == nil) != c.ok {
+			t.Fatalf("expected acceptance %v, got %v", c.ok, err)
+		}
+	}
+}
