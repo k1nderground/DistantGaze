@@ -238,7 +238,7 @@ func (s *Space) transferAction(ctx context.Context, r Request) (any, error) {
 		}
 		i, e := f.Lstat(g.Path)
 		if errors.Is(e, os.ErrNotExist) {
-			return Object{"exists": false, "entry": nil}, nil
+			return Object{"exists": false}, nil
 		}
 		if e != nil {
 			return nil, e

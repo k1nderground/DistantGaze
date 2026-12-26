@@ -23,7 +23,7 @@ const schemas = {
  TransferRequest:object({op:choice('list','inspect','enqueue','configure','retry','cancel','skip','forget'),id:string,direction:choice('upload','download'),path:string,version:string,size:integer,expected:string,parallel:integer,confirm:boolean},['op']),
  TransferInfo:object({id:string,direction:choice('upload','download'),path:string,version:string,size:integer,state:choice('queued','running','succeeded','failed','cancel_requested','canceled','unknown','paused','skipped'),bytes:integer,sha256:string,code:string,createdAt:integer,updatedAt:integer}),
  TransferList:object({items:array(ref('TransferInfo')),parallel:integer}),
- TransferInspect:object({exists:boolean,entry:{anyOf:[ref('Entry'),{type:'null'}]}}),
+ TransferInspect:object({exists:boolean,entry:ref('Entry')},['exists']),
  TunnelRequest:object({op:choice('list','start','stop'),id:string,host:string,port:integer,localPort:integer,confirm:boolean},['op']),
  TunnelInfo:object({id:string,host:string,port:integer,localPort:integer,bind:{const:'127.0.0.1'},openedAt:string,listening:boolean,active:integer,connections:integer,tx:string,rx:string,problem:string}),
  TunnelList:object({items:array(ref('TunnelInfo'))}),

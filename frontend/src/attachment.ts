@@ -1,8 +1,8 @@
 import {api} from './api.ts'
 import type {Remote,Entry} from './generated.ts'
 
-export async function attachment(remote:Remote,entry:Entry,signal:AbortSignal,progress:(bytes:number)=>void,verify:()=>void){
- const {id}=await api.grant({sid:remote.sid,generation:remote.generation,path:entry.path,version:entry.version,size:Number(entry.size)})
+export async function attachment(remote:Remote,entry:Entry,signal:AbortSignal,progress:(bytes:number)=>void,verify:()=>void,transferId?:string){
+ const {id}=await api.grant({sid:remote.sid,generation:remote.generation,path:entry.path,version:entry.version,size:Number(entry.size),transferId})
  const cancel=()=>{void api.cancelDownload(id,{}).catch(()=>{})}
  signal.addEventListener('abort',cancel)
  try{

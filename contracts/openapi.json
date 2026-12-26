@@ -3412,19 +3412,11 @@
             "type": "boolean"
           },
           "entry": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Entry"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/Entry"
           }
         },
         "required": [
-          "exists",
-          "entry"
+          "exists"
         ],
         "additionalProperties": false
       },
