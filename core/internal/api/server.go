@@ -1,0 +1,385 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/k1nderground/DistantGaze/core/internal/identity"
+	"github.com/k1nderground/DistantGaze/core/internal/jobs"
+	"github.com/k1nderground/DistantGaze/core/internal/store"
+)
+
+type session struct {
+	csrf         string
+	expiry, idle time.Time
+	ctx          context.Context
+	revoke       context.CancelFunc
+}
+type record struct {
+	digest [32]byte
+	result any
+	until  time.Time
+}
+type Server struct {
+	host, mode string
+	root       context.Context
+	stop       context.CancelFunc
+	assets     http.Handler
+	db         *store.Store
+	Jobs       *jobs.Manager
+	events     stream
+	sockets    chan struct{}
+	auth       sync.Mutex
+	tickets    map[string]time.Time
+	sessions   map[string]*session
+	mutations  sync.Mutex
+	replay     map[string]record
+}
+
+func New(root context.Context, stop context.CancelFunc, host, mode string, db *store.Store, assets http.Handler) *Server {
+	s := &Server{root: root, stop: stop, host: host, mode: mode, db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}, sockets: make(chan struct{}, 32)}
+	s.events = stream{epoch: identity.ID(), changed: make(chan struct{})}
+	s.Jobs = jobs.New(root, db, func(j jobs.Job) { s.events.publish("job.updated", j) })
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-root.Done():
+				return
+			case now := <-ticker.C:
+				s.auth.Lock()
+				s.prune(now)
+				s.auth.Unlock()
+			}
+		}
+	}()
+	return s
+}
+func (s *Server) prune(now time.Time) {
+	for id, t := range s.tickets {
+		if !now.Before(t) {
+			delete(s.tickets, id)
+		}
+	}
+	for id, a := range s.sessions {
+		if !now.Before(a.expiry) || !now.Before(a.idle) {
+			a.revoke()
+			delete(s.sessions, id)
+		}
+	}
+}
+func (s *Server) Ticket() string {
+	s.auth.Lock()
+	defer s.auth.Unlock()
+	if len(s.tickets) >= 32 {
+		clear(s.tickets)
+	}
+	ticket := identity.Token()
+	s.tickets[ticket] = time.Now().Add(time.Minute)
+	return ticket
+}
+func (s *Server) authenticate(r *http.Request, ticket string) (string, *session) {
+	s.auth.Lock()
+	defer s.auth.Unlock()
+	now := time.Now()
+	s.prune(now)
+	id := ""
+	if cookie, err := r.Cookie("dg"); err == nil {
+		id = cookie.Value
+	}
+	a := s.sessions[id]
+	if ticket != "" {
+		if _, ok := s.tickets[ticket]; !ok {
+			return "", nil
+		}
+		delete(s.tickets, ticket)
+		if a == nil {
+			if len(s.sessions) >= 64 {
+				return "", nil
+			}
+			id = identity.Token()
+			ctx, cancel := context.WithCancel(s.root)
+			a = &session{csrf: identity.Token(), expiry: now.Add(12 * time.Hour), ctx: ctx, revoke: cancel}
+			s.sessions[id] = a
+		}
+	}
+	if a != nil {
+		a.idle = now.Add(30 * time.Minute)
+	}
+	return id, a
+}
+
+type obj = map[string]any
+type response struct {
+	http.ResponseWriter
+	id string
+}
+
+func (w response) send(status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func (w response) ok(data any) {
+	w.send(200, obj{"data": data, "meta": obj{"requestId": w.id, "version": "1", "observedAt": time.Now().UTC(), "stale": false}})
+}
+func (w response) fail(status int, code string) {
+	w.send(status, obj{"error": obj{"code": code, "messageKey": code, "requestId": w.id, "args": obj{}, "retryable": false, "requiresAction": true}})
+}
+func decode(raw []byte, v any) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	// Reject duplicate top-level keys, including case aliases accepted by
+	// encoding/json, before binding an authenticated command.
+	scan := json.NewDecoder(bytes.NewReader(raw))
+	first, err := scan.Token()
+	if err != nil || first != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for scan.More() {
+		key, err := scan.Token()
+		if err != nil {
+			return false
+		}
+		field, ok := key.(string)
+		if !ok || seen[strings.ToLower(field)] {
+			return false
+		}
+		seen[strings.ToLower(field)] = true
+		var value json.RawMessage
+		if scan.Decode(&value) != nil || string(value) == "null" && field != "sid" {
+			return false
+		}
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return len(raw) > 0 && raw[0] == '{' && d.Decode(v) == nil && d.Decode(new(any)) == io.EOF
+}
+
+var uuid = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	w := response{out, identity.ID()}
+	h := w.Header()
+	h.Set("X-Request-ID", w.id)
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ws://"+s.host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	path := r.URL.Path
+	get := r.Method == "GET"
+	origin := r.Header.Get("Origin")
+	site := r.Header.Get("Sec-Fetch-Site")
+	if r.Host != s.host || len(r.Header.Values("Origin")) > 1 || (origin != "http://"+s.host && (origin != "" || !get || path == "/api/v1/ws")) || (site != "" && site != "same-origin" && site != "none") {
+		w.fail(403, "ACCESS_DENIED")
+		return
+	}
+	if r.URL.RawQuery != "" || r.URL.RawPath != "" {
+		w.fail(400, "INPUT_INVALID")
+		return
+	}
+	if !strings.HasPrefix(path, "/api/") {
+		if get && (path == "/" || strings.HasPrefix(path, "/assets/") && !strings.Contains(path, "..")) {
+			s.assets.ServeHTTP(out, r)
+			return
+		}
+		w.fail(404, "NOT_FOUND")
+		return
+	}
+	if !strings.HasPrefix(path, "/api/v1/") {
+		w.fail(404, "NOT_FOUND")
+		return
+	}
+	path = strings.TrimPrefix(path, "/api/v1")
+	if get && path == "/health" {
+		w.ok(obj{"ready": true})
+		return
+	}
+	var raw []byte
+	var ticket string
+	if !get {
+		if r.Method != "POST" && r.Method != "PATCH" {
+			w.fail(405, "INPUT_INVALID")
+			return
+		}
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" {
+			w.fail(415, "INPUT_INVALID")
+			return
+		}
+		raw, err = io.ReadAll(http.MaxBytesReader(out, r.Body, 16384))
+		if err != nil {
+			w.fail(413, "TOO_LARGE")
+			return
+		}
+		raw = bytes.TrimSpace(raw)
+		if path == "/auth/exchange" && r.Method == "POST" {
+			var input struct {
+				Ticket string `json:"ticket"`
+			}
+			if !decode(raw, &input) || input.Ticket == "" {
+				w.fail(400, "INPUT_INVALID")
+				return
+			}
+			ticket = input.Ticket
+		}
+	}
+	id, a := s.authenticate(r, ticket)
+	if a == nil {
+		w.fail(401, "AUTH_REQUIRED")
+		return
+	}
+	if ticket != "" {
+		http.SetCookie(out, &http.Cookie{Name: "dg", Value: id, Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		w.ok(obj{"csrf": a.csrf})
+		return
+	}
+	if get {
+		switch path {
+		case "/auth/session":
+			w.ok(obj{"csrf": a.csrf})
+		case "/ws":
+			s.socket(out, r, a)
+		case "/settings":
+			p, err := s.db.Settings()
+			w.result(s.settings(p), err)
+		case "/jobs":
+			list, err := s.Jobs.List()
+			w.result(obj{"items": list, "nextCursor": nil}, err)
+		case "/notifications":
+			list, err := s.db.Notices()
+			w.result(obj{"items": list, "nextCursor": nil}, err)
+		default:
+			if job, ok := strings.CutPrefix(path, "/jobs/"); ok && uuid.MatchString(job) {
+				w.result(s.Jobs.Get(job))
+				return
+			}
+			w.fail(404, "NOT_FOUND")
+		}
+		return
+	}
+	if r.Header.Get("X-CSRF-Token") != a.csrf {
+		w.fail(403, "ACCESS_DENIED")
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if !uuid.MatchString(key) {
+		w.fail(400, "INPUT_INVALID")
+		return
+	}
+	key = id + key
+	digest := sha256.Sum256(append([]byte(r.Method+" "+path+"\x00"), raw...))
+	s.mutations.Lock()
+	defer s.mutations.Unlock()
+	if a.ctx.Err() != nil {
+		w.fail(401, "AUTH_REQUIRED")
+		return
+	}
+	now := time.Now()
+	for k, value := range s.replay {
+		if now.After(value.until) {
+			delete(s.replay, k)
+		}
+	}
+	if previous, ok := s.replay[key]; ok {
+		if previous.digest != digest {
+			w.fail(409, "STALE_STATE")
+			return
+		}
+		w.ok(previous.result)
+		return
+	}
+	if len(s.replay) >= 2048 {
+		w.fail(429, "QUOTA_EXCEEDED")
+		return
+	}
+	var result any = obj{}
+	var err error
+	if r.Method == "PATCH" && path == "/settings" {
+		var change store.Patch
+		if !decode(raw, &change) {
+			w.fail(400, "INPUT_INVALID")
+			return
+		}
+		var p store.Settings
+		p, err = s.db.Save(change)
+		result = s.settings(p)
+		if err == nil {
+			s.events.publish("notification.created", obj{"messageKey": "saved"})
+		}
+	} else if r.Method == "POST" && decode(raw, &struct{}{}) {
+		parts := strings.Split(path, "/")
+		switch {
+		case path == "/auth/logout":
+			s.auth.Lock()
+			delete(s.sessions, id)
+			a.revoke()
+			s.auth.Unlock()
+			http.SetCookie(out, &http.Cookie{Name: "dg", Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		case path == "/shutdown":
+			w.ok(result)
+			s.stop()
+			return
+		case len(parts) == 4 && uuid.MatchString(parts[2]) && parts[1] == "jobs" && parts[3] == "cancel":
+			result, err = s.Jobs.Cancel(parts[2])
+		case len(parts) == 4 && uuid.MatchString(parts[2]) && parts[1] == "notifications" && parts[3] == "read":
+			var res sql.Result
+			res, err = s.db.Exec("UPDATE notifications SET state='read' WHERE id=? AND profile_id IS NULL", parts[2])
+			if err == nil {
+				if n, _ := res.RowsAffected(); n == 0 {
+					err = sql.ErrNoRows
+				}
+			}
+		default:
+			w.fail(404, "NOT_FOUND")
+			return
+		}
+	} else {
+		w.fail(400, "INPUT_INVALID")
+		return
+	}
+	if err == nil {
+		s.replay[key] = record{digest, result, now.Add(5 * time.Minute)}
+	}
+	w.result(result, err)
+}
+func (s *Server) settings(p store.Settings) any {
+	return struct {
+		store.Settings
+		Storage string `json:"storage"`
+	}{p, s.mode}
+}
+func (w response) result(v any, err error) {
+	switch err {
+	case nil:
+		w.ok(v)
+	case sql.ErrNoRows:
+		w.fail(404, "NOT_FOUND")
+	case store.ErrConflict, jobs.ErrFinished:
+		w.fail(409, "STALE_STATE")
+	case store.ErrInput:
+		w.fail(400, "INPUT_INVALID")
+	default:
+		if errors.Is(err, context.Canceled) {
+			w.fail(503, "DISCONNECTED")
+		} else {
+			w.fail(500, "STORAGE_ERROR")
+		}
+	}
+}

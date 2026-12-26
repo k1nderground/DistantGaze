@@ -1,0 +1,123 @@
+:root {
+  color-scheme: light;
+  --bg: #F4F7F5;
+  --surface: #FFFFFF;
+  --surface-alt: #EDF2EF;
+  --border: #DCE5DF;
+  --text: #203A31;
+  --text-muted: #52665E;
+  --accent: #258E70;
+  --action: #147356;
+  --on-action: #FFFFFF;
+  --selected: #DAF0E4;
+  --hover: #E9F1EC;
+  --danger: #B42332;
+  --warning: #916100;
+  --success: #196B4F;
+  --info: #236E99;
+  --focus: #197EAC;
+  --wave-teal: #23B6C5;
+  --wave-green: #34A66C;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121C18;
+  --surface: #1E2C25;
+  --surface-alt: #23332B;
+  --border: #34483D;
+  --text: #E1F1E8;
+  --text-muted: #B2C7BC;
+  --accent: #4BC49A;
+  --action: #4BC49A;
+  --on-action: #11271E;
+  --selected: #284A3C;
+  --hover: #2B3D34;
+  --danger: #FF909A;
+  --warning: #FFD185;
+  --success: #6CE0AE;
+  --info: #83C8F3;
+  --focus: #89D4FF;
+  --wave-teal: #159FA9;
+  --wave-green: #4BC49A;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--text); font: .875rem/1.5 system-ui, sans-serif }
+#root { min-height: 100dvh; display: flex; flex-direction: column }
+header, nav, .brand, .row, label, .entry, .toast {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+header {
+  background: var(--surface); min-height: 44px; padding: 6px 20px;
+  justify-content: space-between; border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 680; letter-spacing: -.03em; font-size: 1.125rem }
+.brand svg, .empty svg { color: var(--action) }
+button, select {
+  font: inherit; color: inherit; padding: 4px 10px; min-height: 32px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+  cursor: pointer; transition: background-color .14s;
+}
+button:hover,select:hover { background: var(--hover) }
+:disabled { opacity: .65; cursor: default }
+nav button,.toast button { border-color: transparent; background: transparent }
+button[aria-pressed=true] { background: var(--selected); color: var(--action) }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+.primary,b { background: var(--action); color: var(--on-action); border-color: transparent }
+.primary:hover { background: color-mix(in srgb,var(--action) 90%,var(--text)) }
+b { padding: 1px 5px; border-radius: 4px; font-size: .75rem }
+.danger,[role=alert] { color: var(--danger) }
+main {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  isolation: isolate; position: relative; flex: 1; padding: 32px 16px 12vh; gap: 16px;
+}
+.waves { z-index: -1; position: absolute; width: 100%; height: 34%; bottom: 0; left: 0; opacity: .72 }
+.panel, .split section,dialog,.toast {
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+}
+.panel { width: min(100%, 28rem); margin: auto }
+main>.panel { margin: 0 }
+h1,h2,p { margin: 0 }
+h1 { font-size: 1.2rem; font-weight: 620; padding: 14px 20px; border-bottom: 1px solid var(--border) }
+h2 { font-size: 1rem; font-weight: 620 }
+p,time,code { color: var(--text-muted) }
+.empty { padding: 32px; text-align: center }
+.empty h2 { margin: 12px 0 4px }
+.empty p { margin: 0 auto 20px; max-width: 39ch }
+.workspace { width: min(100%, 72rem); display: grid; gap: 16px; align-self: center }
+.workspace>button { justify-self: start }
+.form { padding: 20px; display: grid; gap: 16px }
+.form label,.row { justify-content: space-between }
+.form .row { padding-top: 16px; border-top: 1px solid var(--border) }
+.split { display: grid; height: 60vh }
+.split section { min-width: 0; overflow: auto }
+.split p,.entry { padding: 12px 20px }
+.entry { border-bottom: 1px solid var(--border); overflow-wrap: anywhere }
+.entry button { margin-left: auto }
+time { font-variant-numeric: tabular-nums; font-size: .8rem }
+[role=separator] { cursor: col-resize; touch-action: none }
+[role=separator]:hover,[role=separator]:focus-visible { background: var(--selected) }
+dialog { width: min(90%,25rem); padding: 24px }
+dialog::backdrop { background: rgb(10 30 25 / .45) }
+dialog h2 { margin-bottom: 20px }
+aside { position: fixed; top: 56px; right: 12px; width: min(22rem,95%); display: grid; gap: 8px }
+.toast { position: relative; padding: 8px 12px; overflow: hidden; box-shadow: 0 4px 20px #0001; transition: transform .16s }
+.toast span { color: var(--success) }
+.toast.error span { color: var(--danger) }
+.toast.warning span { color: var(--warning) }
+.toast.info span { color: var(--info) }
+.toast button:last-of-type { margin-left: auto; font-size: 1.125rem; min-width: 32px }
+.toast.leaving { transform: translateX(115%) }
+progress { position: absolute; inset: auto 0 0; width: 100%; height: 4px; accent-color: var(--action) }
+@media(max-width: 660px) {
+  header { padding: 8px }
+  nav { gap: 4px }
+  main { padding: 16px 10px 8vh }
+  .split { display: flex; flex-direction: column; gap: 12px; height: auto }
+  .split section { max-height: 55vh }
+  [role=separator] { display: none }
+  .empty { padding: 20px }
+}
+@media(prefers-reduced-motion: reduce) {
+  * { transition: none !important }
+  .toast.leaving { transform: none; opacity: 0 }
+}

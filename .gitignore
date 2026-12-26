@@ -40,3 +40,4 @@ coverage/
 /app/data/
 /app/cache/
 /app/logs/
+*.sqlite.*.bak
