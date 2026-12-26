@@ -17,7 +17,7 @@ const schemas = {
   Profiles:object({items:array(ref('Profile')),agent:boolean,unlocked:boolean}),
   Secret:object({password:string,key:string,passphrase:string}),
   SaveProfile:object({...revision,config:ref('Config'),remember:boolean,credential:ref('Secret')}),
-  Remote:object({sid:string,profileId:string,state:string,code:string,jobId:string,challengeId:string,algorithm:string,fingerprint:string,capabilities:{type:'object',additionalProperties:string},stale:boolean,generation:integer}),
+  Remote:object({sid:string,profileId:string,state:string,code:{type:'string',description:'SSH_TIMEOUT for the network budget, CHALLENGE_EXPIRED for a user prompt, CANCELED for cancellation, HOST_KEY_CHANGED for a pin mismatch.'},jobId:string,challengeId:{type:'string',description:'One use, 300 seconds per prompt. Bound to owner, sid, generation, endpoint and SHA-256 host fingerprint. Empty outside a pending prompt.'},algorithm:string,fingerprint:string,capabilities:{type:'object',additionalProperties:string},stale:boolean,generation:integer}),
   Sessions:object({items:array(ref('Remote'))}),
   Revision:object({...revision,action:choice('delete','reset-trust')}), Confirmation:object({confirmationToken:string,fingerprint:string,endpoint:string}),
   Confirm:object({...revision,confirmationToken:string,fingerprint:string}),

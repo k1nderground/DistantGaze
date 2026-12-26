@@ -3,7 +3,7 @@ package remote
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+
 	"errors"
 	"math/rand/v2"
 	"sync"
@@ -41,16 +41,17 @@ type View struct {
 	Generation  int               `json:"generation"`
 }
 type Manager struct {
-	workers  sync.WaitGroup
-	stopped  bool
-	mu       sync.Mutex
-	db       *store.Store
-	Vault    *vault.Local
-	sessions map[string]*session
+	challengeTTL time.Duration
+	workers      sync.WaitGroup
+	stopped      bool
+	mu           sync.Mutex
+	db           *store.Store
+	Vault        *vault.Local
+	sessions     map[string]*session
 }
 
 func New(db *store.Store, mode string) *Manager {
-	return &Manager{db: db, Vault: vault.New(db.DB, mode), sessions: map[string]*session{}}
+	return &Manager{challengeTTL: 5 * time.Minute, db: db, Vault: vault.New(db.DB, mode), sessions: map[string]*session{}}
 }
 
 type session struct {
@@ -60,7 +61,7 @@ type session struct {
 	cancel  context.CancelFunc
 	profile store.Profile
 	view    View
-	answers chan Answer
+	pending *challenge
 	client  *ssh.Client
 	test    bool
 	jobs    *jobs.Manager
@@ -99,28 +100,29 @@ func (m *Manager) Answer(owner, id, action string, a Answer) error {
 		delete(m.sessions, id)
 		return nil
 	}
-	if s.view.Challenge == "" || a.Challenge != s.view.Challenge {
+	c := s.pending
+	if c == nil || s.ctx.Err() != nil || c.ctx.Err() != nil || !time.Now().Before(c.until) ||
+		a.Challenge != s.view.Challenge || c.generation != s.view.Generation ||
+		c.endpoint != s.profile.Endpoint() || c.fingerprint != s.view.Fingerprint {
 		return store.ErrConflict
 	}
 	switch action {
 	case "host-key":
-		if s.view.State != "awaitingHostKey" || s.view.Fingerprint != a.Fingerprint {
+		if s.view.State != "awaitingHostKey" || c.fingerprint != a.Fingerprint || a.Secret != (Secret{}) {
 			return store.ErrConflict
 		}
 	case "credentials":
-		if s.view.State != "awaitingCredentials" {
+		if s.view.State != "awaitingCredentials" || (a.Fingerprint != "" && a.Fingerprint != c.fingerprint) || !hasCredential(s.profile.Auth, a.Secret) {
 			return store.ErrConflict
 		}
 	default:
 		return store.ErrInput
 	}
+	s.pending = nil
 	s.view.Challenge = ""
-	select {
-	case s.answers <- a:
-		return nil
-	default:
-		return store.ErrConflict
-	}
+	c.answer = a
+	close(c.done)
+	return nil
 }
 func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p store.Profile, secret Secret, test, auto bool) (View, error) {
 	if !p.Valid() {
@@ -141,7 +143,7 @@ func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p
 		return View{}, store.ErrConflict
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &session{Manager: m, ctx: ctx, cancel: cancel, owner: owner, jobs: j, profile: p, test: test, answers: make(chan Answer, 1), view: View{ID: identity.ID(), Profile: p.ID, State: "connecting", Caps: map[string]string{}}}
+	s := &session{Manager: m, ctx: ctx, cancel: cancel, owner: owner, jobs: j, profile: p, test: test, view: View{ID: identity.ID(), Profile: p.ID, State: "connecting", Caps: map[string]string{}}}
 	id := s.view.ID
 	m.sessions[id] = s
 	context.AfterFunc(ctx, func() { m.mu.Lock(); defer m.mu.Unlock(); delete(m.sessions, id) })
@@ -153,7 +155,9 @@ func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p
 }
 func (s *session) startJob(secret Secret, auto, retrying bool) error {
 	s.workers.Add(1)
-	j, e := s.jobs.Start("ssh.connect", 3*time.Minute, func(ctx context.Context) error {
+	// The outer job guard covers up to two independent user prompts.
+	// connect still enforces the original cumulative network limit.
+	j, e := s.jobs.Start("ssh.connect", 3*time.Minute+2*s.challengeTTL, func(ctx context.Context) error {
 		defer s.workers.Done()
 		work, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -181,13 +185,8 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 			if retrying {
 				limit = min(limit, time.Until(end))
 			}
-			attemptCtx, done := context.WithTimeout(work, limit)
-			client, caps, errCode := s.dial(attemptCtx, secret, auto)
+			client, caps, errCode, interactive := s.connect(work, limit, secret, auto)
 			secret = Secret{}
-			if attemptCtx.Err() == context.DeadlineExceeded {
-				errCode = "SSH_TIMEOUT"
-			}
-			done()
 			if client != nil && work.Err() == nil && errCode == "" {
 				s.mu.Lock()
 				s.view.Caps = caps
@@ -213,7 +212,8 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 				client.Close()
 			}
 			code = errCode
-			if !retrying || code != "DISCONNECTED" && code != "SSH_TIMEOUT" {
+			// Never replay a credential supplied for a specific interactive attempt.
+			if interactive || !retrying || code != "DISCONNECTED" && code != "SSH_TIMEOUT" {
 				break
 			}
 		}
@@ -241,68 +241,6 @@ func (s *session) fail(code string) {
 	s.view.Code = code
 }
 func (s *session) state(value string) { s.mu.Lock(); defer s.mu.Unlock(); s.view.State = value }
-func (s *session) ask(ctx context.Context, state string) (Answer, error) {
-	s.mu.Lock()
-	s.view.State = state
-	s.view.Challenge = identity.ID()
-	s.mu.Unlock()
-	select {
-	case a := <-s.answers:
-		return a, nil
-	case <-ctx.Done():
-		return Answer{}, ctx.Err()
-	}
-}
-func (s *session) verify(ctx context.Context, key ssh.PublicKey, auto bool) string {
-	fp := ssh.FingerprintSHA256(key)
-	endpoint := s.profile.Endpoint()
-	s.mu.Lock()
-	s.view.Fingerprint = fp
-	s.view.Algorithm = key.Type()
-	s.mu.Unlock()
-	var known string
-	e := s.db.QueryRowContext(ctx, "SELECT fingerprint FROM host_keys WHERE endpoint=?", endpoint).Scan(&known)
-	if e == sql.ErrNoRows && !auto {
-		a, err := s.ask(ctx, "awaitingHostKey")
-		if err != nil || !a.Accept {
-			return "HOST_KEY_UNKNOWN"
-		}
-		if _, err = s.db.ExecContext(ctx, "INSERT OR IGNORE INTO host_keys VALUES(?,?,?)", endpoint, key.Type(), fp); err != nil {
-			return "STORAGE_ERROR"
-		}
-		e = s.db.QueryRowContext(ctx, "SELECT fingerprint FROM host_keys WHERE endpoint=?", endpoint).Scan(&known)
-	}
-	if e != nil {
-		return "HOST_KEY_UNKNOWN"
-	}
-	if known != fp {
-		return "HOST_KEY_CHANGED"
-	}
-	return ""
-}
-func (s *session) credential(ctx context.Context, original Secret, auto bool) (Secret, error) {
-	if original.Password == "" && original.Key == "" && s.profile.Ref != "" {
-		raw, e := s.Vault.Get(ctx, s.profile.Ref)
-		if e == nil {
-			defer clear(raw)
-			if json.Unmarshal(raw, &original) != nil {
-				return Secret{}, vault.Locked
-			}
-		}
-	}
-	if original.Password == "" && original.Key == "" {
-		if auto {
-			return Secret{}, vault.Locked
-		}
-		a, e := s.ask(ctx, "awaitingCredentials")
-		if e != nil {
-			return Secret{}, e
-		}
-		original = a.Secret
-	}
-	s.state("authorizing")
-	return original, nil
-}
 func (s *session) monitor(client *ssh.Client) {
 	defer s.workers.Done()
 	stop := context.AfterFunc(s.ctx, func() { client.Close() })

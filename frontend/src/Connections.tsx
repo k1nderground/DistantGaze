@@ -116,7 +116,7 @@ export function Connections({lang,portable,notify}:Props){
   }}})
  }
  function status(v:Remote,method:Config['authMode']){
-  const reasons:Record<string,string>={SSH_AUTH_FAILED:t.failed,HOST_KEY_CHANGED:t.changed,SSH_TIMEOUT:t.timeout,DISCONNECTED:t.network,CANCELED:t.disconnected,INVALID_KEY:t.key,AGENT_UNAVAILABLE:t.unavailable}
+  const reasons:Record<string,string>={SSH_AUTH_FAILED:t.failed,HOST_KEY_CHANGED:t.changed,SSH_TIMEOUT:t.timeout,DISCONNECTED:t.network,CHALLENGE_EXPIRED:t.challengeExpired,CANCELED:t.canceled,VAULT_LOCKED:t.locked,INVALID_KEY:t.key,AGENT_UNAVAILABLE:t.unavailable}
   return <section className="remote" key={v.sid}>
    <strong role="status">{t[v.state as Label]??v.state} {v.stale&&' · '+t.stale}</strong>
    {v.code&&<p role="alert">{reasons[v.code]??t.invalid} · {v.code}</p>}

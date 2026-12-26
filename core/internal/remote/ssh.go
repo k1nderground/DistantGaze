@@ -28,12 +28,8 @@ func connectionFailure(ctx context.Context, err error, fallback string) string {
 	return fallback
 }
 
-func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Client, map[string]string, string) {
+func (s *session) dial(ctx context.Context, secret Secret, trusted string, inspect bool) (*ssh.Client, map[string]string, string) {
 	p := s.profile
-	s.mu.Lock()
-	s.view.Generation++
-	s.view.State = "connecting"
-	s.mu.Unlock()
 	var d net.Dialer
 	conn, e := d.DialContext(ctx, "tcp", p.Endpoint())
 	if e != nil {
@@ -43,17 +39,22 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 	defer abort()
 	deadline, _ := ctx.Deadline()
 	conn.SetDeadline(deadline)
-	code := "DISCONNECTED"
+	// The SSH transport retains this callback for rekeying. Keep the pin
+	// immutable and never wait for UI input on the transport goroutine.
+	type observation struct{ algorithm, fp string }
+	observed := make(chan observation, 1)
 	config := ssh.ClientConfig{User: p.Username, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		reason := s.verify(ctx, key, auto)
-		if reason != "" {
-			code = reason
-			return errors.New(reason)
+		fp := ssh.FingerprintSHA256(key)
+		select {
+		case observed <- observation{key.Type(), fp}:
+		default:
 		}
-		code = "SSH_AUTH_FAILED"
-		s.state("authorizing")
+		if inspect || fp != trusted {
+			return errors.New("host verification required")
+		}
 		return nil
 	}}
+	code := "SSH_AUTH_FAILED"
 	var sock net.Conn
 	defer func() {
 		if sock != nil {
@@ -62,11 +63,12 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 	}()
 	if p.Auth == "password" {
 		config.Auth = []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
-			c, e := s.credential(ctx, secret, auto)
-			return c.Password, e
+			s.state("authorizing")
+			return secret.Password, ctx.Err()
 		})}
 	} else {
 		config.Auth = []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			s.state("authorizing")
 			if p.Auth == "agent" {
 				sock, e = dialAgent(ctx)
 				if e != nil {
@@ -78,10 +80,8 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 				context.AfterFunc(ctx, func() { agentConn.Close() })
 				return agent.NewClient(sock).Signers()
 			}
-			c, err := s.credential(ctx, secret, auto)
-			if err != nil {
-				return nil, err
-			}
+			c := secret
+			var err error
 			var signer ssh.Signer
 			if c.Passphrase != "" {
 				signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(c.Key), []byte(c.Passphrase))
@@ -96,6 +96,24 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 		})}
 	}
 	transport, chans, requests, e := ssh.NewClientConn(conn, p.Endpoint(), &config)
+	secret = Secret{}
+	select {
+	case seen := <-observed:
+		s.mu.Lock()
+		s.view.Fingerprint = seen.fp
+		s.view.Algorithm = seen.algorithm
+		s.mu.Unlock()
+		switch {
+		case trusted != "" && seen.fp != trusted:
+			code = "HOST_KEY_CHANGED"
+		case trusted == "":
+			code = "HOST_KEY_UNKNOWN"
+		case inspect:
+			code = "NEED_CREDENTIALS"
+		}
+	default:
+		code = "DISCONNECTED"
+	}
 	if e != nil {
 		conn.Close()
 		return nil, nil, connectionFailure(ctx, e, code)

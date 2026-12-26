@@ -2400,13 +2400,15 @@
             "type": "string"
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "SSH_TIMEOUT for the network budget, CHALLENGE_EXPIRED for a user prompt, CANCELED for cancellation, HOST_KEY_CHANGED for a pin mismatch."
           },
           "jobId": {
             "type": "string"
           },
           "challengeId": {
-            "type": "string"
+            "type": "string",
+            "description": "One use, 300 seconds per prompt. Bound to owner, sid, generation, endpoint and SHA-256 host fingerprint. Empty outside a pending prompt."
           },
           "algorithm": {
             "type": "string"

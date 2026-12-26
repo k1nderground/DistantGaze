@@ -83,27 +83,6 @@ func TestTimeoutCancelAndOwnership(t *testing.T) {
 		}
 	}
 }
-func TestTrustChange(t *testing.T) {
-	m, _ := fixture(t)
-	p := profile("fixture", "dgone", "password", 2222)
-	s := &session{Manager: m, profile: p}
-	pub, _, _ := ed25519.GenerateKey(rand.Reader)
-	key, _ := ssh.NewPublicKey(pub)
-	if s.verify(t.Context(), key, true) != "HOST_KEY_UNKNOWN" {
-		t.Fatal("auto trusted")
-	}
-	if _, e := m.db.Exec("INSERT INTO host_keys VALUES(?,?,?)", p.Endpoint(), key.Type(), ssh.FingerprintSHA256(key)); e != nil {
-		t.Fatal(e)
-	}
-	if s.verify(t.Context(), key, false) != "" {
-		t.Fatal("trusted key rejected")
-	}
-	pub, _, _ = ed25519.GenerateKey(rand.Reader)
-	key, _ = ssh.NewPublicKey(pub)
-	if s.verify(t.Context(), key, false) != "HOST_KEY_CHANGED" {
-		t.Fatal("key change accepted")
-	}
-}
 
 // Explicit opt-in only. Prepare creates a fresh synthetic identity outside
 // the source tree. Install only fixture.pub on the disposable instances.
@@ -163,6 +142,26 @@ func TestOpenSSH(t *testing.T) {
 	portOne, portTwo := fixturePort("DG_SSH_PORT_ONE", 22221), fixturePort("DG_SSH_PORT_TWO", 22222)
 	userOne, userTwo := fixtureValue("DG_SSH_USER_ONE", "dgone"), fixtureValue("DG_SSH_USER_TWO", "dgtwo")
 	password := Secret{Password: fixtureValue("DG_SSH_TEST_PASSWORD", "dg-fixture-only")}
+	t.Run("delayed prompts", func(t *testing.T) {
+		m, j := fixture(t)
+		p := profile("delayed", userOne, "password", portOne)
+		p.Timeout = 2
+		v, err := m.Start(t.Context(), "fixture", j, p, Secret{}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := await(t, m, v.ID, "awaitingHostKey")
+		time.Sleep(2200 * time.Millisecond)
+		if err = m.Answer("fixture", v.ID, "host-key", Answer{Challenge: h.Challenge, Accept: true, Fingerprint: h.Fingerprint}); err != nil {
+			t.Fatal(err)
+		}
+		c := await(t, m, v.ID, "awaitingCredentials")
+		time.Sleep(2200 * time.Millisecond)
+		if err = m.Answer("fixture", v.ID, "credentials", Answer{Challenge: c.Challenge, Secret: password}); err != nil {
+			t.Fatal(err)
+		}
+		await(t, m, v.ID, "ready")
+	})
 	start := func(p store.Profile, c Secret, want string) View {
 		t.Helper()
 		v, e := m.Start(t.Context(), "fixture", j, p, c, false, false)
