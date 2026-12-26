@@ -13,6 +13,7 @@ const initial=navigator.language.startsWith('ru')?'ru':'en'
 
 function App(){
  const [data,setData]=useState<Snapshot>()
+ const [lastPreferences,setLastPreferences]=useState<Snapshot['settings']>()
  const [page,setPage]=useState<'connections'|'settings'|'notices'>('connections')
  const [state,setState]=useState<'load'|'auth'|'ready'|'stopped'|'failed'|'stale'>('load')
  const [offline,setOffline]=useState(false)
@@ -21,15 +22,16 @@ function App(){
  const dialog=useRef<HTMLDialogElement>(null)
  const version=useRef(0)
  const settings=data?.settings
- const lang=settings?.language??initial
+ const presentation=settings??lastPreferences
+ const lang=presentation?.language??initial
  const t=messages[lang]
  const active=state==='ready'
  const disabled=busy||!active||offline
  useEffect(()=>{
   document.documentElement.lang=lang
-  document.documentElement.dataset.theme=settings?.theme??'light'
-  document.documentElement.style.fontSize=(settings?.scale??100)+'%'
- },[lang,settings])
+  document.documentElement.dataset.theme=presentation?.theme??'light'
+  document.documentElement.style.fontSize=(presentation?.scale??100)+'%'
+ },[lang,presentation])
  function fail(err:unknown){
   version.current++
   if(err instanceof Error&&err.message==='AUTH_REQUIRED'){setData(undefined);setState('auth')}
@@ -39,7 +41,7 @@ function App(){
   const current=++version.current
   try{
    const next=await snapshot()
-   if(version.current===current){setData(next);setState('ready');setOffline(false)}
+   if(version.current===current){setLastPreferences(next.settings);setData(next);setState('ready');setOffline(false)}
   }catch(err){if(current===version.current)fail(err)}
  }
  useEffect(()=>{

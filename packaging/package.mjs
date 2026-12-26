@@ -41,7 +41,7 @@ const flags=os==='windows'?['-ldflags=-H=windowsgui']:[]
 execFileSync('go',['build','-trimpath',...flags,'-o',launcher,'./core/cmd/distantgaze'],{stdio:'inherit',env:{...process.env,CGO_ENABLED:'0'}})
 const archive=name+(os==='linux'?'.tar.gz':'.zip')
 if(os==='linux')execFileSync('tar',['-czf','../'+archive,'Start','app'],{cwd:dir})
-else if(os==='darwin')execFileSync('ditto',['-c','-k',dir,join('dist',archive)])
+else if(os==='darwin')execFileSync('/usr/bin/zip',['-q','-r','-X','../'+archive,'Start.app','app','-x','*.DS_Store','*/._*','._*'],{cwd:dir})
 else execFileSync('tar.exe',['-a','-cf','../'+archive,'Start.exe','app'],{cwd:dir})
 const sum=createHash('sha256').update(readFileSync(join('dist',archive))).digest('hex')
 writeFileSync(join('dist',archive+'.sha256'),sum+'  '+archive+'\n')
