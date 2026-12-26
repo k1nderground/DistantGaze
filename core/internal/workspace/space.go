@@ -134,7 +134,7 @@ var (
 )
 
 func Code(e error) string {
-	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing} {
+	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing, GitNestedUnknown} {
 		if errors.Is(e, v) {
 			return v.Error()
 		}
@@ -411,6 +411,7 @@ func (s *Space) layout(r Request) (any, error) {
 			Path        string   `json:"path"`
 			Favorites   []string `json:"favorites"`
 			BashConsent bool     `json:"bashConsent"`
+			GitPinned   string   `json:"gitPinned"`
 			Hidden      bool     `json:"hidden"`
 			View        string   `json:"view"`
 			Sort        string   `json:"sort"`
@@ -418,7 +419,7 @@ func (s *Space) layout(r Request) (any, error) {
 			Height      int      `json:"height"`
 			Reverse     bool     `json:"reverse"`
 		}
-		if json.Unmarshal(r.Layout, &l) != nil || len(l.Favorites) > 100 || !valid(l.Path) {
+		if json.Unmarshal(r.Layout, &l) != nil || len(l.Favorites) > 100 || !valid(l.Path) || l.GitPinned != "" && !valid(l.GitPinned) {
 			return nil, Invalid
 		}
 		for _, p := range l.Favorites {

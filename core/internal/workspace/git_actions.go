@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 
@@ -54,8 +55,13 @@ func (s *Space) gitNetworkSafe(ctx context.Context, f *sftp.Client, repo GitRepo
 	if !validGitRemote(remote) {
 		return Invalid
 	}
-	keys := s.gitCommand(ctx, repo.Root, false, nil, "config", "--includes", "--name-only", "--null", "--get-regexp", `^(url\.|credential\.|http\..*(extraheader|proxy|sslverify)|core\.gitproxy|remote\..*\.(uploadpack|receivepack|vcs|proxy))`)
+	keys := s.gitCommand(ctx, repo.Root, false, nil, "config", "--includes", "--name-only", "--null", "--get-regexp", `^(url\.|credential\.|http\..*(extraheader|proxy|sslverify)|core\.gitproxy|remote\..*\.(uploadpack|receivepack|vcs|proxy|mirror|push))`)
 	if keys.exit != 1 || len(keys.stdout) != 0 {
+		return GitUnsafe
+	}
+	mapping := s.gitCommand(ctx, repo.Root, false, nil, "config", "--includes", "--get-all", "remote."+remote+".fetch")
+	want := "+refs/heads/*:refs/remotes/" + remote + "/*"
+	if mapping.exit != 1 && (mapping.err != nil || strings.TrimSuffix(string(mapping.stdout), "\n") != want) {
 		return GitUnsafe
 	}
 	args := []string{"remote", "get-url", "--all"}
@@ -71,13 +77,7 @@ func (s *Space) gitNetworkSafe(ctx context.Context, f *sftp.Client, repo GitRepo
 	if len(urls) != 1 || !safeGitURL(urls[0]) {
 		return GitUnsafe
 	}
-	if valid(urls[0]) {
-		real, e := f.RealPath(urls[0])
-		if e != nil || real != urls[0] {
-			return Unsafe
-		}
-	}
-	return nil
+	return checkedLocalGitURL(f, urls[0])
 }
 func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequest) (any, error) {
 	if !g.Trust || !g.Confirm || !s.reserve(r.ID) || !valid(r.Path) || s.protected(r.Path) || r.Path == "/" {
@@ -90,7 +90,7 @@ func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequ
 	if g.Operation == "init" {
 		if _, e = s.gitRepo(ctx, f, r.Path); e == nil {
 			return nil, Conflict
-		} else if e != Missing {
+		} else if !os.IsNotExist(e) {
 			return nil, e
 		}
 		result := s.gitCommand(ctx, r.Path, true, nil, "init", "--initial-branch=main", "--template=")
@@ -110,6 +110,9 @@ func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequ
 	}
 	if g.Operation != "clone" || !safeGitURL(g.URL) || !valid(g.Dest) || path.Dir(g.Dest) != r.Path || s.protected(g.Dest) {
 		return nil, Invalid
+	}
+	if e = checkedLocalGitURL(f, g.URL); e != nil {
+		return nil, e
 	}
 	if e = absent(f, g.Dest); e != nil {
 		return nil, e
@@ -136,7 +139,7 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 	if !g.Trust || !s.reserve(id) {
 		return nil, Denied
 	}
-	digest := sha256.Sum256([]byte(s.gitHost + "\x00" + repo.GitDir))
+	digest := sha256.Sum256([]byte(s.gitHost + "\x00" + repo.CommonDir))
 	lock := &gitLocks[digest[0]]
 	lock.Lock()
 	defer lock.Unlock()
@@ -151,10 +154,16 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 	if !state.MutationReady || g.Expected == "" || g.Expected != state.Revision {
 		return nil, Conflict
 	}
+	if state.NestedUnknown {
+		switch g.Operation {
+		case "checkout", "reset", "merge", "rebase", "cherryPick", "revert", "pull", "restorePath", "stashCreate", "stashApply", "stashPop", "resolveConflict", "continue", "abort":
+			return nil, GitNestedUnknown
+		}
+	}
 	var args []string
 	var input []byte
 	needsIdentity := false
-	rel := func() (string, error) { return gitRelative(repo.Root, g.Path) }
+	rel := func() (string, error) { return gitSafePath(f, repo.Root, g.Path) }
 	ref := func() (string, error) {
 		if g.Ref == "" || !validGitRef(g.Ref) {
 			return "", Invalid
@@ -348,7 +357,7 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 		}
 		switch g.Operation {
 		case "fetch":
-			args = []string{"fetch", "--no-recurse-submodules", g.Remote}
+			args = []string{"fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--refmap=", g.Remote, "+refs/heads/*:refs/remotes/" + g.Remote + "/*"}
 		case "pull":
 			if !clean() {
 				return nil, Conflict
@@ -366,13 +375,13 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 			} else if g.Mode != "" && g.Mode != "ff-only" {
 				return nil, Invalid
 			}
-			args = []string{"pull", strategy, "--no-recurse-submodules", g.Remote, g.Ref}
+			args = []string{"pull", strategy, "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", g.Remote, g.Ref}
 		case "push":
 			if state.Unborn || state.Detached || !validGitRef(g.Ref) || strings.HasPrefix(g.Ref, "refs/") {
 				return nil, Invalid
 			}
 			target := "refs/heads/" + g.Ref
-			args = []string{"push", "--porcelain"}
+			args = []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no"}
 			if g.Mode == "force-with-lease" {
 				if !gitOID.MatchString(g.ExpectedRemote) {
 					return nil, Invalid
@@ -391,7 +400,7 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 				return nil, Invalid
 			}
 			tag := "refs/tags/" + g.Ref
-			args = []string{"push", "--porcelain", g.Remote, tag + ":" + tag}
+			args = []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", g.Remote, tag + ":" + tag}
 		}
 	case "merge", "rebase", "cherryPick", "revert":
 		if !confirmed() || !clean() {
@@ -486,3 +495,4 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 }
 
 var GitIdentityMissing = fmt.Errorf("GIT_IDENTITY_MISSING")
+var GitNestedUnknown = fmt.Errorf("GIT_NESTED_UNKNOWN")

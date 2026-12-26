@@ -32,6 +32,7 @@ type GitStatus struct {
 	Operation     string     `json:"operation"`
 	Entries       []GitEntry `json:"entries"`
 	Revision      string     `json:"revision"`
+	NestedUnknown bool       `json:"nestedUnknown"`
 	MutationReady bool       `json:"mutationReady"`
 	Author        string     `json:"author"`
 }
@@ -178,7 +179,7 @@ func (s *Space) gitStatus(ctx context.Context, f *sftp.Client, repo GitRepo) (Gi
 	if e != nil {
 		return state, nil
 	}
-	cfg := s.gitCommand(ctx, repo.Root, false, nil, "config", "--local", "--null", "--list")
+	cfg := s.gitCommand(ctx, repo.Root, false, nil, "config", "--includes", "--null", "--list")
 	if cfg.err != nil {
 		return state, nil
 	}
@@ -199,7 +200,10 @@ func (s *Space) gitStatus(ctx context.Context, f *sftp.Client, repo GitRepo) (Gi
 		if record == "" {
 			continue
 		}
-		_, rel, ok := strings.Cut(record, "\t")
+		meta, rel, ok := strings.Cut(record, "\t")
+		if strings.HasPrefix(meta, "160000 ") {
+			state.NestedUnknown = true
+		}
 		if !ok {
 			return state, nil
 		}

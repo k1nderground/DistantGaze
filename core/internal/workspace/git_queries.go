@@ -87,6 +87,29 @@ func safeGitURL(value string) bool {
 	// helper protocols, and credentials; the username is not a password.
 	return regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9._/~-]+$`).MatchString(value)
 }
+func checkedLocalGitURL(f *sftp.Client, value string) error {
+	p := ""
+	if valid(value) {
+		p = value
+	} else if strings.HasPrefix(value, "file://") {
+		u, e := url.Parse(value)
+		if e != nil {
+			return Invalid
+		}
+		p = u.Path
+	}
+	if p == "" {
+		return nil
+	}
+	if !valid(p) || (&Space{}).protected(p) {
+		return Unsafe
+	}
+	real, e := f.RealPath(p)
+	if e != nil || real != p {
+		return Unsafe
+	}
+	return nil
+}
 func sanitizeGitURL(raw string) string {
 	raw = strings.TrimSuffix(raw, "\n")
 	if safeGitURL(raw) {
@@ -156,7 +179,7 @@ func (s *Space) gitHistory(ctx context.Context, repo GitRepo, g GitRequest) (any
 	if limit < 1 || limit > 100 {
 		return nil, Limit
 	}
-	args := []string{"log", "-z", "--topo-order", "--date-order", "--max-count=" + strconv.Itoa(limit+1), "--skip=" + strconv.Itoa(g.Offset), "--format=tformat:%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b"}
+	args := []string{"log", "--no-show-signature", "-z", "--topo-order", "--date-order", "--max-count=" + strconv.Itoa(limit+1), "--skip=" + strconv.Itoa(g.Offset), "--format=tformat:%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b"}
 	if g.Ref != "" {
 		if !validGitRef(g.Ref) {
 			return nil, Invalid
@@ -238,7 +261,7 @@ func (s *Space) gitDiff(ctx context.Context, f *sftp.Client, repo GitRepo, g Git
 			args = append(args, g.Parent, g.Ref)
 		} else {
 			// Explicit root-commit / per-parent detail.
-			args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-renames", g.Ref}
+			args = []string{"show", "--no-show-signature", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-renames", g.Ref}
 		}
 	} else {
 		if repo.Bare {
@@ -254,7 +277,7 @@ func (s *Space) gitDiff(ctx context.Context, f *sftp.Client, repo GitRepo, g Git
 	}
 	args = append(args, "--")
 	if g.Path != "" {
-		rel, e := gitRelative(repo.Root, g.Path)
+		rel, e := gitSafePath(f, repo.Root, g.Path)
 		if e != nil {
 			return diff, e
 		}
@@ -337,7 +360,7 @@ func (s *Space) gitConflict(ctx context.Context, f *sftp.Client, repo GitRepo, g
 	if repo.Bare {
 		return nil, Unsupported
 	}
-	rel, e := gitRelative(repo.Root, g.Path)
+	rel, e := gitSafePath(f, repo.Root, g.Path)
 	if e != nil {
 		return nil, e
 	}

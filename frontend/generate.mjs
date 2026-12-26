@@ -11,8 +11,24 @@ const prefs = {language:choice('ru','en'),theme:choice('light','dark'),scale:cho
 const config={name:string,host:string,port:integer,username:string,authMode:choice('password','agent','key'),startingPath:string,keepAliveSec:integer,connectTimeoutSec:integer,autoConnect:boolean,autoReconnect:boolean}
 const array=items=>({type:'array',items})
 const revision={expectedRevision:integer}
-const streamActions=["draft-grant","lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
+const streamActions=['git-discover','git-status','git-diff','git-history','git-refs','git-conflict','git-action',"draft-grant","lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
+const gitOperations=choice('init','clone','stage','unstage','applyHunk','commit','amend','checkout','createBranch','renameBranch','deleteBranch','stashCreate','stashApply','stashPop','stashDrop','tagCreate','tagDelete','tagPush','remoteAdd','remoteEdit','remoteRemove','fetch','pull','push','merge','rebase','cherryPick','revert','reset','restorePath','resolveConflict','continue','abort')
 const schemas = {
+ GitRequest:object({repo:string,operation:gitOperations,path:string,expected:string,ref:string,remote:string,name:string,message:string,description:string,url:string,dest:string,mode:string,hunk:string,line:integer,offset:integer,limit:integer,parent:string,expectedRemote:string,confirm:boolean,trust:boolean},[]),
+ GitRepo:object({id:string,root:string,gitDir:string,commonDir:string,bare:boolean}),
+ GitDiscovery:object({items:array(ref('GitRepo')),partial:boolean}),
+ GitEntry:object({path:string,oldPath:string,index:string,worktree:string,kind:choice('tracked','rename','conflict','untracked','ignored'),submodule:string}),
+ GitStatus:object({repo:ref('GitRepo'),head:string,branch:string,upstream:string,ahead:integer,behind:integer,unborn:boolean,detached:boolean,operation:string,entries:array(ref('GitEntry')),revision:string,mutationReady:boolean,nestedUnknown:boolean,author:string}),
+ GitHunk:object({id:string,text:string}),
+ GitDiff:object({text:string,binary:boolean,hunks:array(ref('GitHunk')),revision:string}),
+ GitCommit:object({sha:string,parents:array(string),author:string,email:string,date:string,subject:string,body:string}),
+ GitHistory:object({items:array(ref('GitCommit')),offset:integer,more:boolean}),
+ GitRef:object({name:string,sha:string,upstream:string,track:string,current:boolean}),
+ GitRemote:object({name:string,url:string,pushURL:string,safe:boolean}),
+ GitStash:object({name:string,sha:string,subject:string}),
+ GitReferences:object({refs:array(ref('GitRef')),remotes:array(ref('GitRemote')),stashes:array(ref('GitStash'))}),
+ GitConflict:object({operation:string,base:{type:['string','null']},ours:{type:['string','null']},theirs:{type:['string','null']}}),
+ GitActionResult:object({code:string,exit:integer,status:ref('GitStatus'),repo:ref('GitRepo')},['code','exit']),
  EditorRead:object({sha256:string,version:string,readonly:boolean}), EditorSave:object({sha256:string,version:string}),
   DownloadInput:object({sid:string,generation:integer,path:string,version:string,size:integer}),
   Grant:object({id:string}),DownloadState:object({state:string,bytes:integer,sha256:string}),
@@ -20,8 +36,8 @@ const schemas = {
   FileHistory:object({undo:integer,redo:integer,trash:array(ref('TrashEntry'))}),
   FileConfirmation:object({token:string}),
   Entry:object({name:string,path:string,type:choice('directory','file','link','special'),size:string,mode:string,uid:integer,gid:integer,modified:integer,access:integer,version:string,target:string},['name','path','type','size','mode','uid','gid','modified','access','version']),
-  Layout:object({bashConsent:boolean,path:string,favorites:array(string),hidden:boolean,view:choice('table','list','grid'),sort:choice('name','size','modified','extension'),reverse:boolean,width:integer,height:integer}),
-  StreamRequest:object({id:string,action:choice(...streamActions),path:string,dest:string,version:string,token:string,query:string,mode:string,size:integer,offset:integer,cols:integer,rows:integer,layout:ref('Layout')},['action','id']),
+  Layout:object({bashConsent:boolean,path:string,gitPinned:string,favorites:array(string),hidden:boolean,view:choice('table','list','grid'),sort:choice('name','size','modified','extension'),reverse:boolean,width:integer,height:integer}),
+  StreamRequest:object({id:string,action:choice(...streamActions),path:string,dest:string,version:string,token:string,query:string,mode:string,size:integer,offset:integer,cols:integer,rows:integer,layout:ref('Layout'),git:ref('GitRequest')},['action','id']),
   StreamHello:object({csrf:string,generation:integer,request:ref('StreamRequest')}),
   Directory:object({items:array(ref('Entry')),path:string,cursor:string,home:string}),
   Config:object(config),
@@ -96,7 +112,7 @@ paths['/ws']={get:{operationId:'events',security:[{cookie:[]}],
 paths['/connections/{sid}/streams/{id}']={get:{operationId:'workspaceStream',security:[{cookie:[]}],
  parameters:['sid','id'].map(name=>({name,in:'path',required:true,schema:{type:'string',format:'uuid'}})),
  description:'Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel. Cookie, Origin, CSRF, owner and live SSH generation required. Absolute POSIX path and source version for existing entries. copy/move use dest, upload uses path and size. overwrite with query copy/move/upload and identical parameters issues a single-use token bound to the current target for 60 seconds. confirm with query delete/chmod binds version and mode. Restore uses trash id as token and requires absolute dest for unknown origins. ZIP only.',
- 'x-hello':ref('StreamHello'),'x-data':{history:ref('FileHistory'),confirm:ref('FileConfirmation'),overwrite:ref('FileConfirmation')},responses:{101:{description:'Workspace socket'},default:{description:'Rejected'}}}}
+ 'x-hello':ref('StreamHello'),'x-data':{history:ref('FileHistory'),confirm:ref('FileConfirmation'),overwrite:ref('FileConfirmation'),'git-discover':ref('GitDiscovery'),'git-status':ref('GitStatus'),'git-diff':ref('GitDiff'),'git-history':ref('GitHistory'),'git-refs':ref('GitReferences'),'git-conflict':ref('GitConflict'),'git-action':ref('GitActionResult')},responses:{101:{description:'Workspace socket'},default:{description:'Rejected'}}}}
 const spec = {openapi:'3.1.0',info:{title:'DistantGaze Local Core',version:'1.0.0'},servers:[{url:'/api/v1'}],paths,
  components:{schemas,securitySchemes:{cookie:{type:'apiKey',in:'cookie',name:'dg'},csrf:{type:'apiKey',in:'header',name:'X-CSRF-Token'}}}}
 writeFileSync('../contracts/openapi.json',JSON.stringify(spec,null,2)+'\n')

@@ -2484,6 +2484,27 @@
           },
           "overwrite": {
             "$ref": "#/components/schemas/FileConfirmation"
+          },
+          "git-discover": {
+            "$ref": "#/components/schemas/GitDiscovery"
+          },
+          "git-status": {
+            "$ref": "#/components/schemas/GitStatus"
+          },
+          "git-diff": {
+            "$ref": "#/components/schemas/GitDiff"
+          },
+          "git-history": {
+            "$ref": "#/components/schemas/GitHistory"
+          },
+          "git-refs": {
+            "$ref": "#/components/schemas/GitReferences"
+          },
+          "git-conflict": {
+            "$ref": "#/components/schemas/GitConflict"
+          },
+          "git-action": {
+            "$ref": "#/components/schemas/GitActionResult"
           }
         },
         "responses": {
@@ -2499,6 +2520,520 @@
   },
   "components": {
     "schemas": {
+      "GitRequest": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "operation": {
+            "enum": [
+              "init",
+              "clone",
+              "stage",
+              "unstage",
+              "applyHunk",
+              "commit",
+              "amend",
+              "checkout",
+              "createBranch",
+              "renameBranch",
+              "deleteBranch",
+              "stashCreate",
+              "stashApply",
+              "stashPop",
+              "stashDrop",
+              "tagCreate",
+              "tagDelete",
+              "tagPush",
+              "remoteAdd",
+              "remoteEdit",
+              "remoteRemove",
+              "fetch",
+              "pull",
+              "push",
+              "merge",
+              "rebase",
+              "cherryPick",
+              "revert",
+              "reset",
+              "restorePath",
+              "resolveConflict",
+              "continue",
+              "abort"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "dest": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "hunk": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "expectedRemote": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "trust": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "GitRepo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "gitDir": {
+            "type": "string"
+          },
+          "commonDir": {
+            "type": "string"
+          },
+          "bare": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "root",
+          "gitDir",
+          "commonDir",
+          "bare"
+        ],
+        "additionalProperties": false
+      },
+      "GitDiscovery": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitRepo"
+            }
+          },
+          "partial": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "partial"
+        ],
+        "additionalProperties": false
+      },
+      "GitEntry": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "oldPath": {
+            "type": "string"
+          },
+          "index": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "tracked",
+              "rename",
+              "conflict",
+              "untracked",
+              "ignored"
+            ]
+          },
+          "submodule": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "oldPath",
+          "index",
+          "worktree",
+          "kind",
+          "submodule"
+        ],
+        "additionalProperties": false
+      },
+      "GitStatus": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "$ref": "#/components/schemas/GitRepo"
+          },
+          "head": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "ahead": {
+            "type": "integer"
+          },
+          "behind": {
+            "type": "integer"
+          },
+          "unborn": {
+            "type": "boolean"
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitEntry"
+            }
+          },
+          "revision": {
+            "type": "string"
+          },
+          "mutationReady": {
+            "type": "boolean"
+          },
+          "nestedUnknown": {
+            "type": "boolean"
+          },
+          "author": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "head",
+          "branch",
+          "upstream",
+          "ahead",
+          "behind",
+          "unborn",
+          "detached",
+          "operation",
+          "entries",
+          "revision",
+          "mutationReady",
+          "nestedUnknown",
+          "author"
+        ],
+        "additionalProperties": false
+      },
+      "GitHunk": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "GitDiff": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "binary": {
+            "type": "boolean"
+          },
+          "hunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHunk"
+            }
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "binary",
+          "hunks",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "GitCommit": {
+        "type": "object",
+        "properties": {
+          "sha": {
+            "type": "string"
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "author": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "parents",
+          "author",
+          "email",
+          "date",
+          "subject",
+          "body"
+        ],
+        "additionalProperties": false
+      },
+      "GitHistory": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitCommit"
+            }
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "offset",
+          "more"
+        ],
+        "additionalProperties": false
+      },
+      "GitRef": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "track": {
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "sha",
+          "upstream",
+          "track",
+          "current"
+        ],
+        "additionalProperties": false
+      },
+      "GitRemote": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "pushURL": {
+            "type": "string"
+          },
+          "safe": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "pushURL",
+          "safe"
+        ],
+        "additionalProperties": false
+      },
+      "GitStash": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "sha",
+          "subject"
+        ],
+        "additionalProperties": false
+      },
+      "GitReferences": {
+        "type": "object",
+        "properties": {
+          "refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitRef"
+            }
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitRemote"
+            }
+          },
+          "stashes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitStash"
+            }
+          }
+        },
+        "required": [
+          "refs",
+          "remotes",
+          "stashes"
+        ],
+        "additionalProperties": false
+      },
+      "GitConflict": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ours": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "theirs": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "operation",
+          "base",
+          "ours",
+          "theirs"
+        ],
+        "additionalProperties": false
+      },
+      "GitActionResult": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "exit": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GitStatus"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/GitRepo"
+          }
+        },
+        "required": [
+          "code",
+          "exit"
+        ],
+        "additionalProperties": false
+      },
       "EditorRead": {
         "type": "object",
         "properties": {
@@ -2719,6 +3254,9 @@
           "path": {
             "type": "string"
           },
+          "gitPinned": {
+            "type": "string"
+          },
           "favorites": {
             "type": "array",
             "items": {
@@ -2756,6 +3294,7 @@
         "required": [
           "bashConsent",
           "path",
+          "gitPinned",
           "favorites",
           "hidden",
           "view",
@@ -2774,6 +3313,13 @@
           },
           "action": {
             "enum": [
+              "git-discover",
+              "git-status",
+              "git-diff",
+              "git-history",
+              "git-refs",
+              "git-conflict",
+              "git-action",
               "draft-grant",
               "lsp",
               "draft-list",
@@ -2844,6 +3390,9 @@
           },
           "layout": {
             "$ref": "#/components/schemas/Layout"
+          },
+          "git": {
+            "$ref": "#/components/schemas/GitRequest"
           }
         },
         "required": [

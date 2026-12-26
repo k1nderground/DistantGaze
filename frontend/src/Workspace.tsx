@@ -11,7 +11,7 @@ import {Navigation,type Direction} from './navigation.ts'
 import type {FileHistory as History} from './generated.ts'
 import './workspace.css'
 
-const initial:Layout={bashConsent:false,path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+const initial:Layout={bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
 type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'

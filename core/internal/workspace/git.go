@@ -44,10 +44,11 @@ type GitRequest struct {
 	Trust          bool   `json:"trust"`
 }
 type GitRepo struct {
-	ID     string `json:"id"`
-	Root   string `json:"root"`
-	GitDir string `json:"gitDir"`
-	Bare   bool   `json:"bare"`
+	ID        string `json:"id"`
+	Root      string `json:"root"`
+	GitDir    string `json:"gitDir"`
+	CommonDir string `json:"commonDir"`
+	Bare      bool   `json:"bare"`
 }
 type gitOutput struct {
 	stdout, stderr []byte
@@ -107,6 +108,34 @@ func gitRelative(root, p string) (string, error) {
 	}
 	return rel, nil
 }
+func gitSafePath(f *sftp.Client, root, p string) (string, error) {
+	rel, e := gitRelative(root, p)
+	if e != nil {
+		return "", e
+	}
+	parent := path.Dir(p)
+	for {
+		if parent != root && !strings.HasPrefix(parent, root+"/") {
+			return "", Unsafe
+		}
+		info, e := f.Lstat(parent)
+		if os.IsNotExist(e) && parent != root {
+			parent = path.Dir(parent)
+			continue
+		}
+		if e != nil {
+			return "", e
+		}
+		if !info.IsDir() {
+			return "", Unsafe
+		}
+		real, e := f.RealPath(parent)
+		if e != nil || real != parent {
+			return "", Unsafe
+		}
+		return rel, nil
+	}
+}
 func (s *Space) gitCommand(ctx context.Context, root string, write bool, input []byte, args ...string) gitOutput {
 	if !valid(root) || s.protected(root) || len(args) == 0 || len(args) > 64 {
 		return gitOutput{exit: -1, err: Invalid}
@@ -148,7 +177,7 @@ func (s *Space) gitCommand(ctx context.Context, root string, write bool, input [
 	if !write {
 		env = append(env, "GIT_OPTIONAL_LOCKS=0")
 	}
-	argv := append(env, "/usr/bin/git", "-C", root, "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentityAgent=none -o ClearAllForwardings=yes", "-c", "protocol.ext.allow=never", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "core.pager=cat")
+	argv := append(env, "/usr/bin/git", "-C", root, "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentityAgent=none -o ClearAllForwardings=yes", "-c", "protocol.ext.allow=never", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "-c", "fetch.prune=false", "-c", "fetch.pruneTags=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false")
 	if !write {
 		argv = append(argv, "-c", "core.hooksPath=/dev/null")
 	}
@@ -180,7 +209,7 @@ func (s *Space) gitCommand(ctx context.Context, root string, write bool, input [
 		if strings.Contains(raw, "dubious ownership") || strings.Contains(raw, "Permission denied") {
 			result.err = Denied
 		} else if strings.Contains(raw, "not a git repository") || strings.Contains(raw, "No such file or directory") {
-			result.err = Missing
+			result.err = os.ErrNotExist
 		} else {
 			result.err = GitFailed
 		}
@@ -260,7 +289,19 @@ func (s *Space) gitRepo(ctx context.Context, f *sftp.Client, cwd string) (GitRep
 			return empty, Unsafe
 		}
 	}
-	return GitRepo{hash(s.editorSubject + "\x00" + root + "\x00" + dir), root, dir, bare}, nil
+	raw, e = s.gitRun(ctx, cwd, false, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if e != nil {
+		return empty, e
+	}
+	common, e := gitLine(raw)
+	if e != nil || !valid(common) || s.protected(common) {
+		return empty, Unsafe
+	}
+	canonical, e = f.RealPath(common)
+	if e != nil || canonical != common {
+		return empty, Unsafe
+	}
+	return GitRepo{hash(s.editorSubject + "\x00" + root + "\x00" + dir + "\x00" + common), root, dir, common, bare}, nil
 }
 func (s *Space) gitDiscover(ctx context.Context, f *sftp.Client, r Request) (any, error) {
 	if !valid(r.Path) || s.protected(r.Path) || r.Path == "/" && r.Mode != "confirmed" {
@@ -270,7 +311,7 @@ func (s *Space) gitDiscover(ctx context.Context, f *sftp.Client, r Request) (any
 	if e == nil {
 		return Object{"items": []GitRepo{first}, "partial": false}, nil
 	}
-	if e != Missing {
+	if !os.IsNotExist(e) {
 		return nil, e
 	}
 	type candidate struct {
