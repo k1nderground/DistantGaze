@@ -30,3 +30,5 @@ dictionary-en 4.0.0 (MIT AND BSD) and dictionary-ru 3.0.0 (BSD-3-Clause)
 Hunspell data. English SCOWL contributors and Russian Alexander I. Lebedev
 copyright/license texts are collected into the package alongside the code
 licenses. The dictionaries are loaded from bundled assets, never from a service.
+
+- gopkg.in/yaml.v3 v3.0.1 — MIT / Apache-2.0, YAML preflight before Compose normalization.

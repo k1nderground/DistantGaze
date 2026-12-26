@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/url"
-	"path"
+
 	"regexp"
 	"strconv"
 	"strings"
@@ -284,65 +284,6 @@ func (d *engine) verifyPath(p string, dir bool) error {
 	}
 	return Unsafe
 }
-func (d *engine) compose(q *DockerRequest) (any, error) {
-	if !regexp.MustCompile("^[a-z0-9][a-z0-9_-]*$").MatchString(q.Project) || !q.Confirm {
-		return nil, Invalid
-	}
-	if path.Ext(q.File) != ".yml" && path.Ext(q.File) != ".yaml" {
-		return nil, Invalid
-	}
-	if e := d.verifyPath(q.File, false); e != nil {
-		return nil, e
-	}
-	// Only a user-selected, canonical file can supply the Compose invocation.
-	// A label can cause refusal, never select a path or supply CLI arguments.
-	var rows []dockerContainer
-	if e := d.json("GET", "/containers/json?all=1", nil, &rows); e != nil {
-		return nil, e
-	}
-	for _, c := range rows {
-		label := c.Labels
-		if label["com.docker.compose.project"] == q.Project && (label["com.docker.compose.project.working_dir"] != path.Dir(q.File) || label["com.docker.compose.project.config_files"] != q.File) {
-			return nil, Unsafe
-		}
-	}
-	if _, e := d.cli("compose", "version", "--short"); e != nil {
-		return nil, dockerCompose
-	}
-	base := []string{"compose", "--project-directory", path.Dir(q.File), "-p", q.Project, "-f", q.File}
-	b, e := d.cli(append(base, "config", "--format", "json")...)
-	if e != nil {
-		return nil, e
-	}
-	var plan struct{ Services, Volumes, Networks map[string]json.RawMessage }
-	if json.Unmarshal(b, &plan) != nil {
-		return nil, Invalid
-	}
-	keys := func(m map[string]json.RawMessage) []string {
-		names := []string{}
-		for k := range m {
-			names = append(names, k)
-		}
-		return names
-	}
-	digest := hash(strings.Join([]string{d.identity, q.Project, q.File, string(b)}, "\x00"))
-	if q.Op == "services" {
-		return Object{"services": keys(plan.Services), "volumes": keys(plan.Volumes), "networks": keys(plan.Networks), "digest": digest}, nil
-	}
-	if q.Target != digest {
-		return nil, Conflict
-	}
-	args := map[string][]string{"compose-up": {"up", "-d", "--no-build", "--pull", "never"}, "compose-down": {"down"}, "compose-volumes": {"down", "--volumes"}, "compose-orphans": {"down", "--remove-orphans"}, "compose-build": {"build"}, "compose-pull": {"pull"}, "compose-start": {"start"}, "compose-stop": {"stop"}, "compose-restart": {"restart"}}[q.Op]
-	if args == nil {
-		return nil, Invalid
-	}
-	_, e = d.cli(append(base, args...)...)
-	if d.ctx.Err() != nil {
-		return nil, dockerUnknown
-	}
-	return Object{}, e
-}
-
 func (s *Space) dockerExec(ctx context.Context, r Request) (*Terminal, error) {
 	q := r.Docker
 	if q == nil || !dockerID.MatchString(q.Resource) || (q.Target != "/bin/sh" && q.Target != "/bin/bash") || !dimensions(r) || !s.reserve(r.ID) {

@@ -212,8 +212,20 @@ func exerciseDocker(t *testing.T, m *Manager, first, second, third View) {
 	}
 	write("compose.yaml", "services:\n  demo:\n    image: dg-e06:local\n    command: ['sleep','600']\n    volumes: ['data:/data']\nvolumes:\n  data: {}\n")
 	q := Q{Op: "services", Project: name, File: path.Join(root, "compose.yaml"), Daemon: daemon, Confirm: true}
-	q.Target = call(q)["digest"].(string)
-	q.Op = "compose-up"
+	prepare := func(op string) {
+		q.Op = "services"
+		q.Name = op
+		q.Version = snapshot()["version"].(string)
+		q.Target = call(q)["digest"].(string)
+		q.Op = op
+	}
+	prepare("compose-up")
+	write("compose.yaml", "services: {demo: {image: dg-e06:local}}\n")
+	if _, e := run(s, q); e != workspace.Conflict {
+		t.Fatal("changed YAML accepted", e)
+	}
+	write("compose.yaml", "services:\n  demo:\n    image: dg-e06:local\n    command: ['sleep','600']\n    volumes: ['data:/data']\nvolumes:\n  data: {}\n")
+	prepare("compose-up")
 	mutate(q)
 	found := false
 	for _, row := range snapshot()["containers"].([]workspace.Object) {
@@ -224,7 +236,7 @@ func exerciseDocker(t *testing.T, m *Manager, first, second, third View) {
 	if !found {
 		t.Fatal("compose discovery")
 	}
-	q.Op = "compose-down"
+	prepare("compose-down")
 	mutate(q)
 	volumes, _ := json.Marshal(snapshot()["volumes"])
 	if !strings.Contains(string(volumes), name+"_data") {

@@ -46,6 +46,9 @@ type engine struct {
 
 func (d *engine) command(args ...string) string {
 	cmd := "cd / && exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=" + quote(d.s.home) + " LANG=C.UTF-8"
+	if args[0] != "context" {
+		cmd += " DOCKER_CONFIG=/usr/share/distantgaze-empty"
+	}
 	if args[0] == "compose" {
 		cmd += " DOCKER_HOST=" + quote(d.socket) + " COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_ANSI=never BUILDKIT_PROGRESS=plain " + quote(d.plugin)
 		args = args[1:]

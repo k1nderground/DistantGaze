@@ -47,6 +47,7 @@ type Activity struct {
 	Exit      *int      `json:"exit"`
 }
 type Space struct {
+	previews                       map[string]*composePreview
 	ctx                            context.Context
 	Close                          context.CancelFunc
 	ssh                            *ssh.Client
@@ -135,6 +136,9 @@ var (
 )
 
 func Code(e error) string {
+	if p, ok := e.(policyError); ok {
+		return string(p)
+	}
 	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing, GitNestedUnknown, dockerMissing, dockerFailure, dockerUnknown, dockerCompose} {
 		if errors.Is(e, v) {
 			return v.Error()

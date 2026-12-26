@@ -3,6 +3,7 @@ module github.com/k1nderground/DistantGaze
 go 1.27.5
 
 require (
+	gopkg.in/yaml.v3 v3.0.1
 	github.com/Microsoft/go-winio v0.6.2
 	github.com/gofrs/flock v0.12.1
 	github.com/gorilla/websocket v1.5.3
