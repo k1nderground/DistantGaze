@@ -6,7 +6,7 @@ import type {Remote,Profile,BrowserState,BrowserPlan} from './generated.ts'
 import './browser.css'
 
 type Binding={generation:number,uid:string,session:string,profile:string}
-type BrowserDialog={kind:'create'|'close'}|{kind:'paste'|'copy'|'stop',scope:Binding}|{kind:'delete',scope:Binding,plan:BrowserPlan}
+type BrowserDialog={kind:'close'}|{kind:'create'|'paste'|'copy'|'stop',scope:Binding}|{kind:'delete',scope:Binding,plan:BrowserPlan}
 type Props={remote:Remote,profile:Profile,lang:'ru'|'en',show:boolean,go:(dir:string)=>void,close:()=>void}
 export function BrowserPane({remote,profile,lang,show,go,close}:Props){
  const l=(ru:string,en:string)=>lang==='ru'?ru:en
@@ -85,7 +85,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
  }
  function matches(scope:Binding){
   const r=latest.current,v=r.state
-  return r.show&&!r.stale&&r.generation===scope.generation&&v?.uid===scope.uid&&v.session===scope.session&&(scope.session?v.profile===scope.profile:v.profiles.includes(scope.profile))
+  return r.show&&!r.stale&&r.generation===scope.generation&&v?.uid===scope.uid&&v.session===scope.session&&(scope.session?v.profile===scope.profile:!scope.profile||v.profiles.includes(scope.profile))
  }
  function openDialog(value:BrowserDialog,text=''){
   if(modalRef.current||!latest.current.show)return
@@ -147,7 +147,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
   const current=modalRef.current;if(!current||!canSubmit)return
   if('scope' in current&&!matches(current.scope)){closeDialog();error('CONFLICT');return}
   switch(current.kind){
-   case 'create':{const name=dialogValue;closeDialog();void apply('create',name);break}
+   case 'create':{const name=dialogValue;closeDialog();void apply('create',name,current.scope);break}
    case 'stop':closeDialog();void apply('stop','',current.scope);break
    case 'delete':closeDialog();void apply('delete','',current.scope,current.plan);break
    case 'close':closeDialog();close();break
@@ -178,7 +178,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
     <span role="status">{state.remaining<=120?'⚠ ':''}{l('До остановки','Idle timeout')} {Math.ceil(state.remaining/60)} {l('мин','min')}</span>
    </>:<>
     <select aria-label={l('Профиль','Profile')} value={selected} onChange={e=>choose(e.target.value)}>{state.profiles.map(p=><option key={p}>{p}</option>)}</select>
-    <button onClick={()=>openDialog({kind:'create'})}>＋ {l('Профиль','Profile')}</button>
+    <button onClick={()=>{const scope=binding('');if(scope)openDialog({kind:'create',scope})}}>＋ {l('Профиль','Profile')}</button>
     <select aria-label="RAM" value={memory} onChange={e=>ram(+e.target.value)}>{[512,1024,1536,2048].map(n=><option key={n} value={n}>{n} MiB</option>)}</select>
     <select aria-label="CPU" value={cpus} onChange={e=>cpu(+e.target.value)}><option value="1">1 CPU</option><option value="2">2 CPU</option></select>
     <button disabled={!selected||!!state.problem} onClick={()=>void apply('start')}>{l('Запустить','Start')}</button>
@@ -197,7 +197,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
   <dialog ref={dialog} className="browserDialog" aria-labelledby={dialogId+'-title'} aria-describedby={dialogId+'-description'} onCancel={e=>{e.preventDefault();closeDialog()}}>
    {modal&&<form onSubmit={e=>{e.preventDefault();void submitDialog()}}>
     <h2 id={dialogId+'-title'}>{modalTitle}</h2>
-    {'scope' in modal&&<div className="browserDialogScope">{owner} · {modal.scope.profile}</div>}
+    {'scope' in modal&&<div className="browserDialogScope">{owner}{modal.scope.profile?' · '+modal.scope.profile:''}</div>}
     <p id={dialogId+'-description'}>{modalDescription}</p>
     {modal.kind==='create'&&<input data-browser-input aria-label={l('Имя нового профиля','New profile name')} maxLength={40} value={dialogValue} onChange={e=>setDialogValue(e.target.value)}/>}
     {(modal.kind==='paste'||modal.kind==='copy')&&<textarea data-browser-input aria-label={l('Текст буфера','Clipboard text')} rows={6} value={dialogValue} readOnly={modal.kind==='copy'} onChange={e=>setDialogValue(e.target.value)}/>}
