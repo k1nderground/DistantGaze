@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -182,6 +184,59 @@ func exerciseEditor(t *testing.T, m *Manager, first, third View, port int, user 
 	if e = save(s1, link, "", "new", old); e == nil {
 		t.Fatal("clobbered symlink")
 	}
+	uri := func(p string) string { return (&url.URL{Scheme: "file", Path: p}).String() }
+	if s1.CheckLSPPaths(t.Context(), root, map[string]any{"uri": uri(link)}) {
+		t.Fatal("LSP canonical scope accepted symlink")
+	}
+	if !s1.CheckLSPPaths(t.Context(), root, map[string]any{"uri": uri(name)}) {
+		t.Fatal("canonical ordinary file refused")
+	}
+	if os.Getenv("DG_SSH_METADATA") == "1" {
+		hard := path.Join(root, "hardlink-source")
+		write(hard, old)
+		alias := path.Join(root, "hardlink-other")
+		if e = fs.Link(hard, alias); e != nil {
+			t.Fatal(e)
+		}
+		meta, _, e := open(s1, hard)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = save(s1, hard, meta.Version, "", changed); workspace.Code(e) != "METADATA_UNSAFE" {
+			t.Fatal("hardlink overwrite", e)
+		}
+		_, content, e := open(s1, alias)
+		if e != nil || !bytes.Equal(content, old) {
+			t.Fatal("linked bytes changed", e)
+		}
+		attr := path.Join(root, "metadata-file")
+		write(attr, old)
+		quote := func(x string) string { return "'" + strings.ReplaceAll(x, "'", "'\\''") + "'" }
+		probe, e := conn.NewSession()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = probe.Run("/usr/bin/python3 -I -S -c " + quote("import os,sys; os.setxattr(sys.argv[1],b'user.dg_test',b'must survive')") + " " + quote(attr)); e != nil {
+			t.Fatal(e)
+		}
+		probe.Close()
+		meta, _, e = open(s1, attr)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = save(s1, attr, meta.Version, "", changed); workspace.Code(e) != "METADATA_UNSAFE" {
+			t.Fatal("extended attribute overwrite", e)
+		}
+		probe, e = conn.NewSession()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = probe.Run("/usr/bin/python3 -I -S -c " + quote("import os,sys; assert os.getxattr(sys.argv[1],b'user.dg_test')==b'must survive'") + " " + quote(attr)); e != nil {
+			t.Fatal("attribute lost", e)
+		}
+		probe.Close()
+	}
+
 	copy := path.Join(root, "Save As.txt")
 	if e = save(s1, copy, "", "new", old); e != nil {
 		t.Fatal(e)
@@ -202,5 +257,52 @@ func exerciseEditor(t *testing.T, m *Manager, first, third View, port int, user 
 	}
 	if e = save(s1, name, stale.Version, "", old); !os.IsNotExist(e) {
 		t.Fatal("deleted file silently recreated", e)
+	}
+}
+
+// This negative case intentionally runs only on the separately labelled Debian
+// demo lacking /usr/bin/python3. It proves safe Save As without replacing an
+// existing file when metadata preservation cannot be established.
+func exerciseNoMetadataProbe(t *testing.T, m *Manager, second View) {
+	t.Helper()
+	space := m.Space("fixture", second.ID, second.Generation)
+	m.mu.Lock()
+	conn := m.sessions[second.ID].client
+	m.mu.Unlock()
+	fs, e := sftp.NewClient(conn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer fs.Close()
+	root := path.Join(second.Caps["home"], "dg-no-probe-"+identity.ID())
+	if e = fs.Mkdir(root); e != nil {
+		t.Fatal(e)
+	}
+	defer fs.RemoveAll(root)
+	src := path.Join(root, "original.txt")
+	f, e := fs.Create(src)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.Write([]byte("original")); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.Close(); e != nil {
+		t.Fatal(e)
+	}
+	raw, e := space.Run(t.Context(), workspace.Request{Action: "editor-open", Path: src, ID: identity.ID()}, &editorStream{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var meta struct{ Version string }
+	decodeResult(t, raw, &meta)
+	data := []byte("changed")
+	_, e = space.Run(t.Context(), workspace.Request{Action: "editor-save", Path: src, ID: identity.ID(), Version: meta.Version, Size: int64(len(data))}, &editorStream{read: data})
+	if workspace.Code(e) != "METADATA_UNAVAILABLE" {
+		t.Fatal("missing probe overwrite must refuse", e)
+	}
+	_, e = space.Run(t.Context(), workspace.Request{Action: "editor-save", Mode: "new", Path: path.Join(root, "copy.txt"), ID: identity.ID(), Size: int64(len(data))}, &editorStream{read: data})
+	if e != nil {
+		t.Fatal("Save As without probe", e)
 	}
 }

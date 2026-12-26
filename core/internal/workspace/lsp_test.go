@@ -22,7 +22,7 @@ func TestT19LSPFrameBoundaries(t *testing.T) {
 	}
 }
 func TestT19LSPWorkspaceScope(t *testing.T) {
-	for _, bad := range []string{"file:///home/dev/pkg-other/x.py", "file:///home/dev/pkg/../other/x.py", "file:///home/dev/pkg/%2e%2e/other/x.py", "file://remote/home/dev/pkg/x.py", "https://example.org/x", "file:///home/dev/pkg/x.py?x=3", "file:///home/dev/pkg/x.py#abc"} {
+	for _, bad := range []string{"file:///home/dev/pkg/.distantgaze-trash/private.py", "file:///home/dev/pkg/.dg-stage-x/private.py", "file:///home/dev/pkg/.dg-shell-x/private.py", "file:///home/dev/pkg-other/x.py", "file:///home/dev/pkg/../other/x.py", "file:///home/dev/pkg/%2e%2e/other/x.py", "file://remote/home/dev/pkg/x.py", "https://example.org/x", "file:///home/dev/pkg/x.py?x=3", "file:///home/dev/pkg/x.py#abc"} {
 		if LSPURI("/home/dev/pkg", bad) {
 			t.Error("allowed cross-scope path", bad)
 		}

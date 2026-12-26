@@ -235,6 +235,10 @@ func TestOpenSSH(t *testing.T) {
 		t.Run("lsp", func(t *testing.T) { exerciseLSP(t, m, first, second) })
 	}
 
+	if os.Getenv("DG_SSH_METADATA") == "1" {
+		t.Run("metadata-unavailable", func(t *testing.T) { exerciseNoMetadataProbe(t, m, second) })
+	}
+
 	bad := start(profile("bad", userOne, "password", portOne), Secret{Password: "incorrect-fixture"}, "error")
 	if bad.Code != "SSH_AUTH_FAILED" {
 		t.Fatal(bad.Code)

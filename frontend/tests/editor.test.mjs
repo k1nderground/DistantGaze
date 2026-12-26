@@ -43,5 +43,5 @@ test('T19 language mappings and local Russian/English spelling',()=>{
 test('T17-19 generated stream contract lists editor, draft and LSP actions',()=>{
  const spec=JSON.parse(readFileSync(new URL('../../contracts/openapi.json',import.meta.url)))
  const actions=spec.components.schemas.StreamRequest.properties.action.enum
- for(const op of ['editor-open','editor-save','draft-list','draft-open','draft-put','draft-delete','lsp'])assert.ok(actions.includes(op))
+ for(const op of ['editor-open','editor-save','draft-grant','draft-list','draft-open','draft-put','draft-delete','lsp'])assert.ok(actions.includes(op))
 })
