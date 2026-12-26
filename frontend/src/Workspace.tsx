@@ -4,6 +4,8 @@ import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
 import {BrowserPane} from './BrowserPane.tsx'
+import {MonitorPane} from './MonitorPane.tsx'
+import {TunnelsPane} from './TunnelsPane.tsx'
 import {DockerPane} from './DockerPane.tsx'
 import {GitPane} from "./GitPane.tsx"
 import {Console} from './Console.tsx'
@@ -45,7 +47,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const [gitStatus,setGitStatus]=useState<GitStatus>()
  const [browsers,tabs]=useState<string[]>([])
  const [dockers,setDockers]=useState<string[]>([])
- const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|`browser-${string}`|`docker-${string}`>('properties')
+ const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`>('properties')
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
@@ -344,17 +346,21 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
      <div className="bar">{(['properties','preview','transfers','bin','editor','git'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):k==='git'?'Git':t[k]}</button>)}
+      <button aria-pressed={tool==='monitor'} onClick={()=>setTool('monitor')}>{lang==='ru'?'Монитор':'Monitor'}</button>
+      <button aria-pressed={tool==='tunnels'} onClick={()=>setTool('tunnels')}>{lang==='ru'?'Туннели':'Tunnels'}</button>
       <button aria-pressed={tool==='logs'} onClick={()=>setTool('logs')}>{lang==='ru'?'Журналы':'Logs'}</button>
       <button aria-pressed={tool==='agent'} onClick={()=>setTool('agent')}>{lang==='ru'?'Агент':'Agent'} · {watching?'●':'SSH'}</button>
       {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker {i+1}</button><button aria-label={t.close+' Docker '+(i+1)} onClick={()=>{setDockers(old=>old.filter(x=>x!==id));if(tool==='docker-'+id)setTool('properties')}}>×</button></span>)}
       <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>＋ Docker</button>
       {browsers.map((id,i)=><button key={id} aria-pressed={tool==='browser-'+id} onClick={()=>setTool(`browser-${id}`)}>Chrome {i+1}</button>)}
       <button disabled={!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>＋ Chrome</button></div>
+     <MonitorPane remote={remote} lang={lang} show={tool==='monitor'} active={active}/>
+     <TunnelsPane remote={remote} profile={profile} lang={lang} show={tool==='tunnels'} active={active}/>
      {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} show={active&&tool==='browser-'+id} close={()=>{tabs(old=>old.filter(x=>x!==id));setTool('properties')}}/>)}
      {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} show={tool==='docker-'+id} active={active}/>)}
      <GitPane remote={remote} path={path} lang={lang} show={tool==='git'} active={active} pinned={layout.gitPinned} onPin={p=>update({gitPinned:p})} onStatus={setGitStatus} edit={edit}/>
      <Editor track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs}/>
-     {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool==='git'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+     {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool==='git'||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
       }}>{t.restore}</button></div>)}</div>:
