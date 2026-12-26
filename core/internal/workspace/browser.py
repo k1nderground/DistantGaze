@@ -209,7 +209,7 @@ def no_listener(pid):
                     return False
     return True
 
-def fit_browser_window(v, resolution):
+def fit_browser_window(v, resolution, settle=5):
     # Xvnc has no window manager. Changing RandR alone leaves Chromium's
     # top-level window at its old geometry. Access only the private display
     # and a mapped, large Chromium window whose PID/executable/cgroup match.
@@ -271,10 +271,14 @@ def fit_browser_window(v, resolution):
     try:
         root=root_window(d,screen(d))
         target=tuple(map(int,resolution.split('x')))
-        rootattr=Attr()
-        if not attributes(d,root,c.byref(rootattr)) or (rootattr.width,rootattr.height)!=target:
-            return False
-        for _ in range(20):
+        until=time.monotonic()+settle
+        while time.monotonic()<until:
+            # RandR and Chromium map/configure notifications may settle
+            # asynchronously. Wait for the actual root/window, not guesses.
+            rootattr=Attr()
+            if not attributes(d,root,c.byref(rootattr)) or (rootattr.width,rootattr.height)!=target:
+                time.sleep(.1)
+                continue
             pidatom=atom(d,b'_NET_WM_PID',1)
             cardinal=atom(d,b'CARDINAL',1)
             if not pidatom or not cardinal:
@@ -404,7 +408,7 @@ def worker():
             time.sleep(.1)
         else:
             fail('SANDBOX_REQUIRED')
-        if not fit_browser_window({'display':display,'group':group},'1440x900'):
+        if not fit_browser_window({'display':display,'group':group},'1440x900',8):
             fail('DISPLAY_MISSING')
         deadline=time.monotonic()+12
         unsafe_since=None
@@ -498,7 +502,7 @@ def main():
             if command(*args).returncode:
                 fail('RUNTIME_MISSING')
             error=live/(sid+'.error')
-            for _ in range(250):
+            for _ in range(340):
                 if error.exists():
                     reason=error.read_text()
                     error.unlink()
