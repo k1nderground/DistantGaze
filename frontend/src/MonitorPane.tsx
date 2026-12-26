@@ -28,24 +28,25 @@ export function MonitorPane({remote,lang,show,active}:Props){
   void poll();const tick=window.setInterval(()=>setNow(Date.now()),1000)
   return ()=>{abort.abort();clearTimeout(timer);clearInterval(tick);setPending(false)}
  },[show,active,ready,identity,revision])
- const s=samples.at(-1),stale=!ready||!!error||!!s&&now-Date.parse(s.sampledAt)>10000
+ const scoped=previous.current===identity?samples:[],s=scoped.at(-1),stale=!ready||!!error||!!s&&now-Date.parse(s.sampledAt)>10000
  const reason=(r:string)=>({FIRST_SAMPLE:l('Нужны два замера','Two samples needed'),COUNTER_RESET:l('Счётчик сброшен','Counter reset'),NO_INTERVAL:l('Нет интервала','No sample interval'),MEMAVAILABLE_UNAVAILABLE:l('MemAvailable не доступен','MemAvailable unavailable'),STATVFS_UNAVAILABLE:l('SFTP statvfs не поддерживается','SFTP statvfs unsupported'),DENIED:l('Доступ не подтверждён','Access not verified'),UNAVAILABLE:l('Нет данных','Unavailable')} as Record<string,string>)[r]||r
  const percent=(v:number|null)=>v===null?'—':v.toLocaleString(lang,{maximumFractionDigits:1})+' %'
  const uptime=(v:number|null)=>v===null?'—':`${Math.floor(v/86400)} ${l('д','d')} ${Math.floor(v%86400/3600)} ${l('ч','h')} ${Math.floor(v%3600/60)} ${l('м','min')}`
  const aggregate=(sample:MonitorSample)=>{const rates=sample.network.map(n=>n.rxRate===null||n.txRate===null?null:n.rxRate+n.txRate);return rates.length&&rates.every(r=>r!==null)?rates.reduce<number>((sum,r)=>sum+(r??0),0):null}
- const networkValues=samples.map(aggregate),networkMax=Math.max(1,...networkValues.filter((v):v is number=>v!==null))
+ const networkValues=scoped.map(aggregate),networkMax=Math.max(1,...networkValues.filter((v):v is number=>v!==null))
  return <div className="extrasPane" hidden={!show}>
   <div className="bar extrasHead"><strong>{l('Монитор сервера','Server monitor')}</strong><span role="status">{stale?l('Устарело / нет связи','Stale / offline'):pending?l('Замер','Sampling'):l('Актуально','Live')}</span><button disabled={!ready||pending} onClick={()=>refresh(n=>n+1)}>↻ {l('Обновить','Refresh')}</button></div>
-  {s&&<small className="extrasHint">{l('Источник','Source')}: {s.source} · {new Date(s.sampledAt).toLocaleString(lang)} · {samples.length}/300</small>}
+  {s&&<small className="extrasHint">{l('Источник','Source')}: {s.source} · {new Date(s.sampledAt).toLocaleString(lang)} · {scoped.length}/300</small>}
   {error&&<div role="alert" className="extrasHint">{l('Замер недоступен','Sample unavailable')}: {error}</div>}
   {!s?<p className="extrasHint">{pending?l('Получаем измерения сервера…','Reading server metrics…'):l('Нет доступных измерений.','No available samples.')}</p>:<>
    <div className="monitorCards">
-    <div><small>CPU</small><strong>{percent(s.cpu)}</strong><Spark values={samples.map(v=>v.cpu)} max={100} label={'CPU '+percent(s.cpu)}/>{s.cpuReason&&<small>{reason(s.cpuReason)}</small>}</div>
-    <div><small>RAM</small><strong>{percent(memoryPercent(s))}</strong><Spark values={samples.map(memoryPercent)} max={100} label={'RAM '+percent(memoryPercent(s))}/><small>{metricBytes(s.memory.used,lang)} / {metricBytes(s.memory.total,lang)} · {l('Доступно','Available')} {metricBytes(s.memory.available,lang)}</small>{s.memory.reason&&<small>{reason(s.memory.reason)}</small>}</div>
+    <div><small>CPU</small><strong>{percent(s.cpu)}</strong><Spark values={scoped.map(v=>v.cpu)} max={100} label={'CPU '+percent(s.cpu)}/>{s.cpuReason&&<small>{reason(s.cpuReason)}</small>}</div>
+    <div><small>RAM</small><strong>{percent(memoryPercent(s))}</strong><Spark values={scoped.map(memoryPercent)} max={100} label={'RAM '+percent(memoryPercent(s))}/><small>{metricBytes(s.memory.used,lang)} / {metricBytes(s.memory.total,lang)} · {l('Доступно','Available')} {metricBytes(s.memory.available,lang)}</small>{s.memory.reason&&<small>{reason(s.memory.reason)}</small>}</div>
     <div><small>{l('Сеть · RX + TX','Network · RX + TX')}</small><strong>{speed(aggregate(s),lang)}</strong><Spark values={networkValues} max={networkMax} label={l('Общий сетевой трафик','Aggregate network rate')+' '+speed(aggregate(s),lang)}/><small>{l('Шкала','Scale')} {speed(networkMax,lang)}</small></div>
     <div><small>{l('Время работы','Uptime')}</small><strong>{uptime(s.uptime)}</strong>{s.uptimeReason&&<small>{reason(s.uptimeReason)}</small>}<small>{l('Температура','Temperature')}</small>{s.temperatures.length?s.temperatures.map(v=><span key={v.sensor}>{v.sensor}: {v.celsius.toLocaleString(lang,{maximumFractionDigits:1})} °C</span>):<small>— · {reason(s.temperatureReason)}</small>}</div>
    </div>
    <h3>{l('Файловые системы','Filesystems')}</h3>{s.diskReason&&<small className="extrasHint">{reason(s.diskReason)}</small>}
+   <small className="extrasHint">{l('Показаны только локальные файловые системы; доступ через одни лишь группы/ACL консервативно не предполагается.','Local filesystems only; group-only/ACL access is conservatively not assumed.')}</small>
    <div className="extrasTableScroll"><table className="extrasTable"><thead><tr><th>{l('Точка / тип','Mount / type')}</th><th>{l('Занято','Used')}</th><th>{l('Всего','Total')}</th><th>{l('Доступно','Available')}</th></tr></thead><tbody>{s.disks.map(d=><tr key={d.mount}><td title={d.mount}>{d.mount}<small>{d.fs}{d.reason?' · '+reason(d.reason):''}</small></td><td>{metricBytes(d.used,lang)}</td><td>{metricBytes(d.total,lang)}</td><td>{metricBytes(d.available,lang)}</td></tr>)}</tbody></table></div>
    <h3>{l('Сетевые интерфейсы','Network interfaces')}</h3>{s.networkReason&&<small className="extrasHint">{reason(s.networkReason)}</small>}
    <div className="extrasTableScroll"><table className="extrasTable"><thead><tr><th>{l('Интерфейс','Interface')}</th><th>RX</th><th>TX</th><th>RX/s</th><th>TX/s</th></tr></thead><tbody>{s.network.map(n=><tr key={n.name}><td>{n.name}{n.reason&&<small>{reason(n.reason)}</small>}</td><td title={n.rx+' B'}>{metricBytes(n.rx,lang)}</td><td title={n.tx+' B'}>{metricBytes(n.tx,lang)}</td><td>{speed(n.rxRate,lang)}</td><td>{speed(n.txRate,lang)}</td></tr>)}</tbody></table></div>
