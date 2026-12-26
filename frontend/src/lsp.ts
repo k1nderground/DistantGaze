@@ -1,6 +1,7 @@
 import monaco from './monaco.ts'
 import {workspaceSocket} from './api.ts'
 import {modelAuthority} from './editorIdentity.ts'
+import {lspInitialize} from './lspInitialize.ts'
 export {modelAuthority} from './editorIdentity.ts'
 import type {Remote} from './generated.ts'
 import type {editor,languages,Position,CancellationToken,IDisposable,IRange} from 'monaco-editor'
@@ -87,12 +88,7 @@ export class LspSession {
   try{
    this.version=String(data.version??'unknown').slice(0,100)
    const rootUri=fileUri(this.root)
-   const result=await this.request('initialize',{
-    processId:null,rootUri,rootPath:this.root,workspaceFolders:[{uri:rootUri,name:this.root.split('/').at(-1)??'workspace'}],
-    clientInfo:{name:'DistantGaze'},
-    capabilities:{general:{positionEncodings:['utf-16']},workspace:{applyEdit:false,workspaceEdit:{documentChanges:true,resourceOperations:[]},workspaceFolders:true,configuration:true},
-    textDocument:{synchronization:{didSave:true,dynamicRegistration:false},completion:{completionItem:{snippetSupport:false,documentationFormat:['plaintext','markdown'],resolveSupport:{properties:['documentation','detail','additionalTextEdits']}}},hover:{contentFormat:['plaintext','markdown']},publishDiagnostics:{versionSupport:true},definition:{linkSupport:true},signatureHelp:{signatureInformation:{parameterInformation:{labelOffsetSupport:true}}},rename:{prepareSupport:false}}}
-   })
+   const result=await this.request('initialize',lspInitialize(this.root,rootUri))
    if(!result?.capabilities||result.capabilities.positionEncoding&&result.capabilities.positionEncoding!=='utf-16')throw Error('UNSUPPORTED')
    this.capabilities=result.capabilities
    this.version=String(result.serverInfo?.version??this.version).slice(0,100)

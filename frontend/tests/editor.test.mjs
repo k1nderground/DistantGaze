@@ -55,3 +55,17 @@ test('LSP virtual model authority is lowercase round-trip safe without losing fi
  assert.match(first,/^[a-z0-9-]+$/)
  assert.notEqual(modelAuthority({sid:'b123',fingerprint:'SHA256:AbC+/X'}),first)
 })
+
+import {lspInitialize} from '../src/lspInitialize.ts'
+test('LSP initializes fixed workspace without unsupported dynamic folder requests',()=>{
+ const init=lspInitialize('/home/dev/pkg','file:///home/dev/pkg')
+ assert.equal(init.rootUri,'file:///home/dev/pkg')
+ assert.equal(init.rootPath,'/home/dev/pkg')
+ assert.deepEqual(init.workspaceFolders,[{uri:init.rootUri,name:'pkg'}])
+ assert.equal(Object.hasOwn(init.capabilities.workspace,'workspaceFolders'),false)
+ assert.equal(init.capabilities.workspace.configuration,true)
+ assert.equal(init.capabilities.workspace.applyEdit,false)
+ assert.deepEqual(init.capabilities.workspace.workspaceEdit.resourceOperations,[])
+ assert.deepEqual(init.capabilities.general.positionEncodings,['utf-16'])
+ assert.deepEqual(init.capabilities.textDocument.completion.completionItem.resolveSupport.properties,['documentation','detail'])
+})
