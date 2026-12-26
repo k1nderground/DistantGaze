@@ -19,3 +19,5 @@ Windows OpenSSH agent pipe access uses Microsoft go-winio (MIT).
 Interactive terminals use @xterm/xterm 6.0.0, addon-fit 0.11.0 and addon-search
 0.16.0 (MIT). The build adds CSP nonces to xterm style elements.
 Streaming SHA-256 verification uses @noble/hashes 2.0.1 (MIT).
+
+Monaco Editor 0.58.0 (MIT), bundled browser editor and local language workers.

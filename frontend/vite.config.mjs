@@ -2,6 +2,11 @@
 // adaptation local to this pinned module and fail closed on upstream changes.
 export default {
  plugins:[{
+ name:'monaco-style-nonce', enforce:'pre', transform(code,id){
+  if(!id.includes('/monaco-editor/esm/vs/')||!/(domStylesheets|contextview)\.js$/.test(id))return
+  return code.replace(/(?:document|owner\.ownerDocument)\.createElement\('style'\)/g,expr=>`Object.assign(${expr},{nonce:document.querySelector('meta[name=dg-style]').content})`)
+ }
+ },{
   name:'terminal-style-nonce',
   enforce:'pre',
   transform(code,id){

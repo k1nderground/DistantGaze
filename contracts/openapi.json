@@ -2774,6 +2774,10 @@
           },
           "action": {
             "enum": [
+              "draft-list",
+              "draft-put",
+              "draft-open",
+              "draft-delete",
               "editor-open",
               "editor-save",
               "list",

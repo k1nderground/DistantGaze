@@ -126,6 +126,10 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 			}
 		}
 	}()
+	if strings.HasPrefix(req.Action, "draft-") {
+		s.editorDraft(c, space, req)
+		return
+	}
 	data, e := space.Run(ctx, req, c)
 	if e != nil {
 		c.send(obj{"error": workspace.Code(e)})

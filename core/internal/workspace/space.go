@@ -80,6 +80,7 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	}
 	return &Space{ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
 }
+func (s *Space) DraftScope() string       { return s.scope }
 func (s *Space) Context() context.Context { return s.ctx }
 func (s *Space) Acquire() bool {
 	select {

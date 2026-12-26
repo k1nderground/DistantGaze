@@ -2,6 +2,7 @@ import {useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type Po
 import {type Remote,type Entry,type Layout,type Profile} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
+import {Editor} from "./Editor.tsx"
 import {Console} from './Console.tsx'
 import {Preview,visual,type Cache} from './Preview.tsx'
 import {useTransfers} from './Transfers.tsx'
@@ -32,7 +33,11 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  const [results,setResults]=useState<Entry[]>()
  const [history,setHistory]=useState<History>({undo:0,redo:0,trash:[]})
  const [menu,setMenu]=useState<{x:number,y:number}>()
- const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'>('properties')
+ const editorDirty=useRef(false)
+ const [editorRequest,setEditorRequest]=useState<{path:string,id:number}>()
+ const editSeq=useRef(0)
+ const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});setFocus("");collapse("")}
+ const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'>('properties')
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
@@ -193,7 +198,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
   }else return
   e.preventDefault()
  }
- function open(e:Entry){if(e.type==='directory')go(e.path);else{setSelected([e.path]);setTool(e.type==='file'?'preview':'properties')}}
+ function open(e:Entry){if(e.type==='directory')go(e.path);else if(e.type==='file'&&!visual(e.name)){edit(e.path)}else{setSelected([e.path]);setTool(e.type==='file'?'preview':'properties')}}
  function resize(e:PointerEvent,vertical:boolean){
   if(!e.currentTarget.hasPointerCapture(e.pointerId))return
   const rect=root.current!.getBoundingClientRect()
@@ -219,7 +224,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
    {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
    <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
-   <button className="danger" onClick={disconnect}>{t.close} SSH</button>
+   <button className="danger" onClick={()=>{if(!editorDirty.current||confirm(lang==='ru'?'Есть несохранённый код. Завершить соединение?':'Unsaved files. Disconnect?'))disconnect()}}>{t.close} SSH</button>
   </div>
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
   <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
@@ -286,6 +291,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
      {menuAction(t.paste,()=>paste(target),!clipboard?.items.length)}
      {one&&<>
       {menuAction(t.properties,()=>setTool('properties'))}
+      {menuAction(lang==='ru'?'Редактировать':'Edit',()=>edit(one.path),one.type!=='file')}
       {menuAction(t.preview,()=>setTool('preview'),one.type!=='file')}
       {menuAction(t.download,()=>{setTool('transfers');void transfers.download(one)},one.type!=='file')}
       {menuAction(t.move,()=>create('move'))}
@@ -302,8 +308,9 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    {divider(false)}
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
-     <div className="bar">{(['properties','preview','transfers','bin'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{t[k]}</button>)}</div>
-     {tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+     <div className="bar">{(['properties','preview','transfers','bin','editor'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):t[k]}</button>)}</div>
+     <Editor remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path}/>
+     {tool==='editor'?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
       }}>{t.restore}</button></div>)}</div>:
