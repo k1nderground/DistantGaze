@@ -11,6 +11,7 @@ import {GitPane} from "./GitPane.tsx"
 import {Console} from './Console.tsx'
 import {Preview,visual,type Cache} from './Preview.tsx'
 import {useTransfers} from './Transfers.tsx'
+import {Palette,type PaletteAction} from './Palette.tsx'
 import {resolveConflict} from './conflicts.ts'
 import {Navigation,type Direction} from './navigation.ts'
 import type {FileHistory as History} from './generated.ts'
@@ -59,7 +60,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const [scroll,setScroll]=useState(0)
  const [bounds,setBounds]=useState([420,480])
  const [summary,setSummary]=useState('')
- const root=useRef<HTMLDivElement>(null),viewport=useRef<HTMLDivElement>(null),picker=useRef<HTMLInputElement>(null)
+ const workspaceRoot=useRef<HTMLDivElement>(null),root=useRef<HTMLDivElement>(null),viewport=useRef<HTMLDivElement>(null),picker=useRef<HTMLInputElement>(null)
  const nav=useRef(new Navigation()),anchor=useRef(0)
  const timer=useRef(0)
  const cache=useRef<Cache>(new Map())
@@ -294,10 +295,48 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const menuAction=(label:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={()=>{setMenu(undefined);fn()}}>{label}</button>
  function drop(files:FileList,dir:string,source?:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(source===remote.sid&&picked.length)batch('move',picked,dir)}
  const target=one?.type==='directory'?one.path:path
+ const L=(ru:string,en:string)=>lang==='ru'?ru:en
+ const unavailable=!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
+ const needsSelection=unavailable||(!picked.length?t.select:undefined),needsFile=unavailable||(!one||one.type!=='file'||picked.length!==1?t.select:undefined)
+ const showTool=(value:Tool)=>{setTool(value);setFocus('');collapse('')}
+ const paletteActions:PaletteAction[]=[
+  {id:'refresh',group:t.explorer,label:t.reload,run:()=>void refresh(),disabled:unavailable},
+  {id:'back',group:t.explorer,label:t.back,run:()=>travel(true),disabled:unavailable||(!nav.current.back.length?t.none:undefined)},
+  {id:'forward',group:t.explorer,label:t.forward,run:()=>travel(false),disabled:unavailable||(!nav.current.forward.length?t.none:undefined)},
+  {id:'home',group:t.explorer,label:t.home,run:()=>go(home),disabled:unavailable||(!home?t.select:undefined)},
+  {id:'up',group:t.explorer,label:t.up,run:()=>go(parent(path)),disabled:unavailable||(path==='/'?t.none:undefined)},
+  {id:'new',group:t.files,label:t.newFile,run:()=>create('create'),disabled:unavailable},
+  {id:'mkdir',group:t.files,label:t.mkdir,run:()=>create('mkdir'),disabled:unavailable},
+  {id:'upload',group:t.transfers,label:t.upload,run:()=>picker.current?.click(),disabled:unavailable},
+  {id:'download',group:t.transfers,label:t.download,run:()=>{showTool('transfers');void transfers.download(one)},disabled:needsFile},
+  {id:'open',group:t.files,label:L('Открыть выбранное','Open selected'),run:()=>open(one),disabled:needsSelection||(picked.length!==1?t.select:undefined)},
+  {id:'edit',group:t.files,label:L('Открыть в редакторе','Open in editor'),run:()=>edit(one.path),disabled:needsFile},
+  {id:'preview',group:t.files,label:t.preview,run:()=>showTool('preview'),disabled:needsFile},
+  {id:'rename',group:t.files,label:t.move,run:()=>create('move'),disabled:needsSelection||(picked.length!==1?t.select:undefined)},
+  {id:'copy',group:t.files,label:t.copy,run:()=>setClipboard({items:picked,cut:false}),disabled:needsSelection},
+  {id:'cut',group:t.files,label:t.cut,run:()=>setClipboard({items:picked,cut:true}),disabled:needsSelection},
+  {id:'paste',group:t.files,label:t.paste,run:()=>paste(),disabled:unavailable||(!clipboard?.items.length?t.none:undefined)},
+  {id:'trash',group:t.files,label:t.trash,run:()=>batch('trash',picked),disabled:needsSelection},
+  {id:'delete',group:t.files,label:t.delete,run:()=>batch('delete',picked),disabled:needsSelection},
+  {id:'chmod',group:t.files,label:t.chmod,run:()=>batch('chmod',picked),disabled:needsSelection},
+  {id:'zip',group:t.files,label:t.archive,run:()=>create('archive'),disabled:needsSelection||(picked.length!==1?t.select:undefined)},
+  {id:'unzip',group:t.files,label:t.extract,run:()=>create('extract'),disabled:needsFile||(one&&ext(one.name)!=='zip'?t.zipOnly:undefined)},
+  {id:'undo',group:t.files,label:t.undo,run:()=>simple('undo'),disabled:unavailable||(!history.undo?t.none:undefined)},
+  {id:'redo',group:t.files,label:t.redo,run:()=>simple('redo'),disabled:unavailable||(!history.redo?t.none:undefined)},
+  {id:'terminal',group:t.terminal,label:t.here,run:()=>terminal(target),disabled:unavailable},
+  {id:'save-workspace',group:L('Пространство','Workspace'),label:L('Сохранить пространство','Save workspace'),run:()=>void persistSnapshot(),disabled:unavailable||(snapshotConflict?t.CONFLICT:undefined)},
+  {id:'normal',group:L('Пространство','Workspace'),label:t.normal,run:()=>{setFocus('');collapse('')}},
+  {id:'maximize-explorer',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.explorer,run:()=>{setFocus('explorer');collapse('')}},
+  {id:'maximize-terminal',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.terminal,run:()=>{setFocus('terminal');collapse('')}},
+  ...([['editor',L('Редактор','Editor')],['git','Git'],['monitor',L('Мониторинг','Monitor')],['tunnels',L('Туннели','Tunnels')],['transfers',t.transfers],['bin',t.bin],['logs',L('Журналы','Logs')],['agent',L('Агент','Agent')]] as [Tool,string][]).map(([v,label])=>({id:'tool-'+v,group:L('Инструменты','Tools'),label,run:()=>showTool(v)})),
+  {id:'docker',group:L('Инструменты','Tools'),label:L('Новая вкладка Docker','New Docker tab'),disabled:unavailable||(dockers.length>=6?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);showTool(`docker-${id}`)}},
+  {id:'chrome',group:L('Инструменты','Tools'),label:L('Новая вкладка Chrome','New Chrome tab'),disabled:unavailable||(browsers.length>=4?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);showTool(`browser-${id}`)}}
+ ]
  const icon=(e:Entry)=>visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
- return <div className="work" onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
+ return <div ref={workspaceRoot} className="work" onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
   <div className="bar workHead">
    <strong>{profile.username}@{profile.host}</strong>
+   <Palette actions={paletteActions} lang={lang} active={active} owner={workspaceRoot}/>
    {!ready&&<span role="alert">{t.stale}</span>}
    {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}

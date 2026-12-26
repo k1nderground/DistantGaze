@@ -13,3 +13,17 @@
 .snapshotBanner small { display:block; overflow-wrap:anywhere; }
 .pendingTerminals span { display:inline-flex; max-width:100%; align-items:center; }
 .pendingTerminals span button:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:24rem; }
+.commandPalette { width:min(580px,calc(100vw - 32px)); max-height:80vh; border:1px solid var(--border); border-radius:12px; background:var(--surface); color:var(--text); padding:16px; }
+.commandPalette::backdrop { background:#0007; }
+.paletteHead { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.paletteHead h2 { margin:0; font-size:1.15rem; }
+.commandPalette>input { width:100%; margin:.7rem 0; }
+.paletteList { max-height:min(50vh,420px); overflow:auto; display:grid; gap:3px; }
+.paletteList button { display:flex; justify-content:space-between; align-items:center; text-align:left; width:100%; padding:8px 12px; background:var(--surface); color:var(--text); border-color:transparent; }
+.paletteList button span { display:grid; gap:1px; min-width:0; }
+.paletteList button small,.paletteHelp { color:var(--text-muted); }
+.paletteList button.paletteSelected { background:var(--selected); border-color:var(--focus); }
+.paletteList button[aria-disabled=true] strong { color:var(--text-muted); }
+.paletteList button[aria-disabled=true] { cursor:not-allowed; }
+.paletteHelp { display:block; margin-top:.7rem; }
+.snapshotBanner { background:var(--surface-alt); }
