@@ -684,6 +684,54 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 			}
 		}
 	}
+	// Opt-in with the tracked testdata/e08_site.py guest loopback fixture.
+	// The browser, not the test process, presents its cookie and JS storage
+	// to a nonce-bound proof endpoint after genuine same-profile restart.
+	// No browser-profile bytes or real website credentials leave the guest.
+	if os.Getenv("DG_SSH_BROWSER_PERSISTENCE") == "1" {
+		for i, old := range states {
+			v := must(spaces[i], workspace.Request{Mode: "start", Query: old.Profile, Size: 1024, Offset: 1})
+			if v.Session == old.Session || v.Profile != old.Profile {
+				t.Fatal("profile restart identity")
+			}
+			c := fixtureRFB(t, spaces[i], v.Profile, v.Session)
+			rfbInit(t, c)
+			marker := []string{"alice-e08", "bob-e08"}[i]
+			nonce := identity.ID()
+			query := "?expect=" + marker + "&nonce=" + nonce
+			rfbNavigate(t, c, "http://127.0.0.1:18480/proof"+query)
+			m.mu.Lock()
+			conn := m.sessions[views[i].ID].client
+			m.mu.Unlock()
+			for until := time.Now().Add(20 * time.Second); ; time.Sleep(300 * time.Millisecond) {
+				ch, e := conn.NewSession()
+				if e != nil {
+					t.Fatal(e)
+				}
+				// Marker and nonce are fixed synthetic names/UUIDs. The
+				// probe excludes proxy configuration and reaches guest
+				// loopback only; response contains just booleans.
+				cmd := "/usr/bin/python3 -I -c 'import sys,urllib.request; print(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1],timeout=2).read().decode())' 'http://127.0.0.1:18480/proof-status" + query + "'"
+				b, e := ch.Output(cmd)
+				ch.Close()
+				var proof struct{ Seen, OK bool }
+				if e != nil || json.Unmarshal(b, &proof) != nil {
+					t.Fatal("tracked guest proof fixture required")
+				}
+				if proof.Seen {
+					if !proof.OK {
+						t.Fatal("same-profile cookie/localStorage missing or crossed UID")
+					}
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("real Chromium did not visit nonce proof endpoint")
+				}
+			}
+			c.Close()
+			must(spaces[i], workspace.Request{Mode: "stop", Query: v.Profile, Dest: v.Session})
+		}
+	}
 	// Cancellation before acceptance cannot leave an accepted session. The
 	// bounded remote worker also cleans unaccepted start if the SSH dies.
 	ctx, cancel := context.WithCancel(t.Context())
