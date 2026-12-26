@@ -14,3 +14,4 @@ SSH, agent and Argon2id use golang.org/x/crypto (BSD-3-Clause). SFTP uses
 github.com/pkg/sftp (BSD-2-Clause) and github.com/kr/fs (BSD-3-Clause).
 System vault integration uses github.com/zalando/go-keyring (MIT), wincred,
 godbus/dbus and shellescape. See bundled module license files.
+Windows OpenSSH agent pipe access uses Microsoft go-winio (MIT).

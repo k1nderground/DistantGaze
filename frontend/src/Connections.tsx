@@ -59,7 +59,7 @@ export function Connections({lang,portable,notify}:Props){
   let stopped=false,timer=0
   async function poll(){
    await refresh()
-   if(!stopped)timer=window.setTimeout(poll,1200)
+   if(!stopped)timer=window.setTimeout(poll,document.hidden?15000:1200)
   }
   api.resume({}).catch(()=>setError('invalid')).finally(poll)
   return ()=>{stopped=true;clearTimeout(timer);sequence.current++}
@@ -101,7 +101,7 @@ export function Connections({lang,portable,notify}:Props){
  }
  async function remove(p:Profile,reset:boolean){
   const expectedRevision=p.revision
-  const proof=await api.confirm(p.id,{expectedRevision})
+  const proof=await api.confirm(p.id,{expectedRevision,action:reset?'reset-trust':'delete'})
   const subject=p.name+' · '+p.username+'@'+proof.endpoint
   if(reset){
    if(!proof.fingerprint){setError('unknown');return}
@@ -128,6 +128,7 @@ export function Connections({lang,portable,notify}:Props){
    <dl>{Object.entries(v.capabilities).map(([k,value])=><div key={k}>
     <dt>{t[k as Label]??k}</dt><dd>{['unknown','available','unavailable','degraded'].includes(value)?t[value as Label]:value}</dd>
    </div>)}</dl>
+   {v.state==='error'&&v.profileId&&v.code!=='HOST_KEY_CHANGED'&&<button onClick={()=>void perform(()=>api.reconnect(v.sid,{}))}>{t.retry}</button>}
    <button onClick={()=>void perform(()=>api.disconnect(v.sid,{}))}>{v.state.startsWith('ready')?t.disconnect:v.state==='tested'||v.state==='error'?t.close:t.cancel}</button>
   </section>
  }

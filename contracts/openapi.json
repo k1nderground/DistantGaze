@@ -1062,6 +1062,81 @@
         }
       }
     },
+    "/connections/{id}/reconnect": {
+      "post": {
+        "operationId": "reconnect",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookie": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Remote"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/connections/{id}/disconnect": {
       "post": {
         "operationId": "disconnect",
@@ -2387,10 +2462,17 @@
         "properties": {
           "expectedRevision": {
             "type": "integer"
+          },
+          "action": {
+            "enum": [
+              "delete",
+              "reset-trust"
+            ]
           }
         },
         "required": [
-          "expectedRevision"
+          "expectedRevision",
+          "action"
         ],
         "additionalProperties": false
       },

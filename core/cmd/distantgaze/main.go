@@ -85,7 +85,7 @@ func launch(root, mode string, browser func(context.Context, string) error) erro
 		if server.Shutdown(timeout) != nil {
 			server.Close()
 		}
-		handler.Jobs.Wait()
+		handler.Wait()
 	}()
 	base := "http://" + host
 	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 15 * time.Second}

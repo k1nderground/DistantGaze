@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -16,7 +15,6 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-func AgentAvailable() bool { return os.Getenv("SSH_AUTH_SOCK") != "" }
 func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Client, map[string]string, string) {
 	p := s.profile
 	s.mu.Lock()
@@ -57,14 +55,14 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 	} else {
 		config.Auth = []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 			if p.Auth == "agent" {
-				sock, e = d.DialContext(ctx, "unix", os.Getenv("SSH_AUTH_SOCK"))
+				sock, e = dialAgent(ctx)
 				if e != nil {
 					code = "AGENT_UNAVAILABLE"
 					return nil, e
 				}
 				sock.SetDeadline(deadline)
-				closeAgent := context.AfterFunc(ctx, func() { sock.Close() })
-				_ = closeAgent
+				agentConn := sock
+				context.AfterFunc(ctx, func() { agentConn.Close() })
 				return agent.NewClient(sock).Signers()
 			}
 			c, err := s.credential(ctx, secret, auto)
@@ -107,13 +105,13 @@ for tool in git docker tmux; do if command -v "$tool" >/dev/null 2>&1; then echo
 if docker compose version >/dev/null 2>&1; then echo available; else echo unavailable; fi
 if test -r /etc/os-release; then sed -n 's/^PRETTY_NAME=//p' /etc/os-release; fi`
 
-type bounded struct{ bytes.Buffer }
+type bounded struct{ data bytes.Buffer }
 
 func (b *bounded) Write(p []byte) (int, error) {
-	if len(p)+b.Len() > 8192 {
+	if len(p)+b.data.Len() > 8192 {
 		return 0, io.ErrShortWrite
 	}
-	return b.Buffer.Write(p)
+	return b.data.Write(p)
 }
 func probe(client *ssh.Client) map[string]string {
 	result := map[string]string{"sftp": "unavailable"}
@@ -126,7 +124,7 @@ func probe(client *ssh.Client) map[string]string {
 		session.Stdout = &out
 		session.Stderr = io.Discard
 		if session.Run(infoCommand) == nil {
-			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			lines := strings.Split(strings.TrimSpace(out.data.String()), "\n")
 			for i, k := range keys {
 				if i >= len(lines) {
 					break

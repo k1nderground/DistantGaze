@@ -10,8 +10,16 @@ Licensed under the [Apache License 2.0](LICENSE).
 
 [Русский](README.ru.md)
 
-The local app stores display preferences and notifications. SSH and server tools
-are unavailable at this stage. No server, account, agent or telemetry is required.
+Create a profile or select an SSH config file to preview explicit Host entries.
+Test the connection and verify the SHA-256 fingerprint independently before
+trusting a server. A changed key blocks login. Disconnect before resetting
+trust. A connection probes SFTP and basic system capabilities. There is no
+file manager or terminal yet. No server agent is required.
+
+Unlock the vault before choosing to remember credentials. System mode uses
+the OS credential store. In portable mode the first unlock creates a master
+password. Losing it prevents recovery. Leave storage disabled to enter
+credentials on demand. Only enable automatic login on a trusted device.
 
 Extract a fresh unsigned development bundle. Launch Start.exe on Windows,
 Start.app on macOS, or Start on Linux (executable permission and xdg-open
@@ -38,3 +46,13 @@ Use `make lint test` or run `go vet ./...`, `go test ./...`,
 `npm --prefix frontend run typecheck` and `npm --prefix frontend test`.
 Run `node packaging/package.mjs` after the UI build for a native bundle,
 archive and SHA-256 file under dist/. Never redistribute a used portable directory.
+
+### Offline storage switch
+
+Stop Core, then run the packaged executable with `-migrate-to portable` or
+`-migrate-to system` and confirm. On macOS use `app/DistantGazeCore`.
+Use a writable bundle with an existing app/storage selection and a fresh
+destination. The old database remains the backup. The destination requires
+fresh credentials. If the switch fails the original selection remains in
+effect. Reopen with `-storage system` or `-storage portable` to access the
+retained original explicitly. Both copies contain private profile information.

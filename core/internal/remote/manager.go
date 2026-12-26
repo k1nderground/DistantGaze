@@ -41,6 +41,8 @@ type View struct {
 	Generation  int               `json:"generation"`
 }
 type Manager struct {
+	workers  sync.WaitGroup
+	stopped  bool
 	mu       sync.Mutex
 	db       *store.Store
 	Vault    *vault.Local
@@ -135,7 +137,7 @@ func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p
 			delete(m.sessions, id)
 		}
 	}
-	if len(m.sessions) >= 32 {
+	if m.stopped || len(m.sessions) >= 32 {
 		return View{}, store.ErrConflict
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -150,7 +152,9 @@ func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p
 	return s.view, nil
 }
 func (s *session) startJob(secret Secret, auto, retrying bool) error {
+	s.workers.Add(1)
 	j, e := s.jobs.Start("ssh.connect", 3*time.Minute, func(ctx context.Context) error {
+		defer s.workers.Done()
 		work, cancel := context.WithCancel(ctx)
 		defer cancel()
 		detach := context.AfterFunc(s.ctx, cancel)
@@ -201,6 +205,7 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 					s.view.State = "readyLimited"
 				}
 				s.mu.Unlock()
+				s.workers.Add(1)
 				go s.monitor(client)
 				return nil
 			}
@@ -223,6 +228,8 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 	})
 	if e == nil {
 		s.view.Job = j.ID
+	} else {
+		s.workers.Done()
 	}
 	return e
 }
@@ -297,6 +304,7 @@ func (s *session) credential(ctx context.Context, original Secret, auto bool) (S
 	return original, nil
 }
 func (s *session) monitor(client *ssh.Client) {
+	defer s.workers.Done()
 	stop := context.AfterFunc(s.ctx, func() { client.Close() })
 	defer stop()
 	done := make(chan struct{})
@@ -337,4 +345,15 @@ func (s *session) monitor(client *ssh.Client) {
 	}
 	s.view.State = "error"
 	s.view.Code = "DISCONNECTED"
+}
+
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	m.stopped = true
+	for _, s := range m.sessions {
+		s.cancel()
+	}
+	m.mu.Unlock()
+	m.workers.Wait()
+	m.Vault.Lock()
 }

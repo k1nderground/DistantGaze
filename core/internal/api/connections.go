@@ -149,7 +149,9 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 				}
 				if _, err := s.remote.Start(a.ctx, a.owner, a.jobs, p, remote.Secret{}, false, true); err == nil {
 					a.started[p.ID] = true
-					s.db.Workspace(p.ID, p.Width, false)
+					if !p.Tab {
+						s.db.Workspace(p.ID, p.Width, false)
+					}
 				}
 			}
 			return obj{}, nil
@@ -160,6 +162,25 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 	}
 	id := parts[2]
 	if parts[1] == "connections" && method == "POST" && len(parts) == 4 {
+		if parts[3] == "reconnect" {
+			if !decode(raw, &struct{}{}) {
+				return nil, invalid
+			}
+			for _, view := range s.remote.List(a.owner) {
+				if view.ID != id {
+					continue
+				}
+				if view.State != "error" || view.Profile == "" {
+					return nil, store.ErrConflict
+				}
+				p, e := s.db.Profile(view.Profile)
+				if e != nil {
+					return nil, e
+				}
+				return s.remote.Start(a.ctx, a.owner, a.jobs, p, remote.Secret{}, false, false)
+			}
+			return nil, sql.ErrNoRows
+		}
 		var answer remote.Answer
 		if !decode(raw, &answer) {
 			return nil, invalid
@@ -206,6 +227,7 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 		return nil, e
 	}
 	var v struct {
+		Action            string
 		ExpectedRevision  int
 		Credential        remote.Secret
 		ConfirmationToken string
@@ -226,11 +248,14 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 			}
 			return view, err
 		case "confirm":
+			if v.Action != "delete" && v.Action != "reset-trust" {
+				return nil, invalid
+			}
 			var fp string
 			if err := s.db.QueryRow("SELECT fingerprint FROM host_keys WHERE endpoint=?", p.Endpoint()).Scan(&fp); err != nil && err != sql.ErrNoRows {
 				return nil, err
 			}
-			a.confirm = confirmation{id, p.Revision, identity.Token(), fp, time.Now().Add(time.Minute)}
+			a.confirm = confirmation{v.Action, id, p.Revision, identity.Token(), fp, time.Now().Add(time.Minute)}
 			return obj{"confirmationToken": a.confirm.token, "fingerprint": fp, "endpoint": p.Endpoint()}, nil
 		}
 	}
@@ -239,14 +264,14 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 	if c.id != id || c.rev != p.Revision || c.token != v.ConfirmationToken || time.Now().After(c.until) {
 		return nil, store.ErrConflict
 	}
-	if len(parts) == 3 && method == "DELETE" {
+	if c.action == "delete" && len(parts) == 3 && method == "DELETE" {
 		if s.remote.Busy(id) {
 			return nil, store.ErrConflict
 		}
 		token, expires, err := s.db.Remove(id, p.Revision)
 		return obj{"undoId": token, "expires": expires}, err
 	}
-	if len(parts) == 4 && method == "POST" && parts[3] == "reset-trust" && v.Fingerprint == c.fp && c.fp != "" {
+	if c.action == "reset-trust" && len(parts) == 4 && method == "POST" && parts[3] == "reset-trust" && v.Fingerprint == c.fp && c.fp != "" {
 		if s.remote.Busy("") {
 			return nil, store.ErrConflict
 		}
@@ -263,6 +288,7 @@ func (s *Server) remoteMutation(a *session, method, path string, raw []byte) (an
 }
 
 type confirmation struct {
+	action    string
 	id        string
 	rev       int
 	token, fp string

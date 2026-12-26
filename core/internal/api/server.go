@@ -409,3 +409,14 @@ func (w response) result(v any, err error) {
 		}
 	}
 }
+
+// Wait after the HTTP listener has drained and the root context is canceled.
+func (s *Server) Wait() {
+	s.remote.Stop()
+	s.auth.Lock()
+	defer s.auth.Unlock()
+	for _, a := range s.sessions {
+		a.jobs.Wait()
+	}
+	s.Jobs.Wait()
+}
