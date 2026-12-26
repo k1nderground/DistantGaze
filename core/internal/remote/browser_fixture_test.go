@@ -308,13 +308,34 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 			}
 			return b
 		}
-		var worker struct{ Group string }
+		var worker struct {
+			Group      string
+			BrowserPID int `json:"browser_pid"`
+			XPID       int `json:"x_pid"`
+		}
 		if e = json.Unmarshal(read(path.Join(live, "state")), &worker); e != nil {
 			t.Fatal(e)
 		}
 		group := path.Join("/sys/fs/cgroup", strings.TrimSpace(strings.TrimPrefix(worker.Group, "0::")))
 		if !strings.HasSuffix(group, "/distantgaze-browser.service") {
 			t.Fatal("wrong cgroup")
+		}
+		for pid, want := range map[int]string{worker.BrowserPID: "/usr/lib/chromium/chromium", worker.XPID: "/usr/bin/Xtigervnc"} {
+			if pid <= 0 {
+				t.Fatal("missing actual process identity")
+			}
+			proc := path.Join("/proc", strconv.Itoa(pid))
+			exe, err := files[i].ReadLink(path.Join(proc, "exe"))
+			if err != nil || exe != want || string(read(path.Join(proc, "cgroup"))) != worker.Group {
+				t.Fatal("actual browser/Xvnc escaped capped service", err)
+			}
+		}
+		clipPath := path.Join(live, v.Session+".clip")
+		if st, e := files[i].Lstat(clipPath); e != nil || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 {
+			t.Fatal("clipboard control socket not private")
+		}
+		if _, e = files[other].Lstat(clipPath); e == nil {
+			t.Fatal("foreign clipboard socket visible")
 		}
 		if strings.TrimSpace(string(read(path.Join(group, "memory.max")))) != "1073741824" {
 			t.Fatal("actual memory quota")
@@ -395,12 +416,46 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 	// Explicit clipboard is actual X11 UTF-8 selection, never an RFB
 	// broadcast or a shell argument. Foreign UID/session must not get a
 	// payload acknowledgement or modify the owner's selection.
+	clipPIDs := make([]string, 2)
 	for i, v := range states {
 		marker := []string{"Синтетический буфер Alice 🚀", "Синтетический буфер Bob 🌙"}[i]
 		write := workspace.Request{Action: "browser", Mode: "clipboard-write", Query: v.Profile, Dest: v.Session, Clipboard: marker, ID: identity.ID()}
 		r, e := spaces[i].Run(t.Context(), write, nil)
 		if e != nil || r.(workspace.Object)["written"] != true {
 			t.Fatal("UTF-8 remote clipboard write", e)
+		}
+		// Confirm the actual selection-owner xclip process lives within the
+		// same verified browser service, not an uncapped SSH/app scope.
+		readSmall := func(name string) []byte {
+			t.Helper()
+			f, e := files[i].Open(name)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer f.Close()
+			b, e := io.ReadAll(io.LimitReader(f, 65536))
+			if e != nil {
+				t.Fatal(e)
+			}
+			return b
+		}
+		var scope struct{ Group string }
+		if e = json.Unmarshal(readSmall(path.Join("/run/user", v.UID, "dg-browser", "state")), &scope); e != nil {
+			t.Fatal(e)
+		}
+		cg := path.Join("/sys/fs/cgroup", strings.TrimSpace(strings.TrimPrefix(scope.Group, "0::")))
+		for _, pid := range strings.Fields(string(readSmall(path.Join(cg, "cgroup.procs")))) {
+			exe, e := files[i].ReadLink(path.Join("/proc", pid, "exe"))
+			if e == nil && exe == "/usr/bin/xclip" {
+				clipPIDs[i] = pid
+				if string(readSmall(path.Join("/proc", pid, "cgroup"))) != scope.Group {
+					t.Fatal("clipboard process outside capped service")
+				}
+				break
+			}
+		}
+		if clipPIDs[i] == "" {
+			t.Fatal("no actual capped clipboard owner process")
 		}
 		read := workspace.Request{Action: "browser", Mode: "clipboard", Query: v.Profile, Dest: v.Session, ID: identity.ID()}
 		r, e = spaces[i].Run(t.Context(), read, nil)
@@ -618,8 +673,15 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 		if i == 0 && status(spaces[1]).Session != states[1].Session {
 			t.Fatal("stopping Alice affected Bob")
 		}
-		if _, e = files[i].Lstat("/run/user/" + v.UID + "/dg-browser/" + v.Session + ".rfb"); e == nil {
-			t.Fatal("socket left after stop")
+		for _, suffix := range []string{".rfb", ".clip", ".auth", ".desktop", ".accepted", ".stop"} {
+			if _, e = files[i].Lstat("/run/user/" + v.UID + "/dg-browser/" + v.Session + suffix); e == nil {
+				t.Fatal("session resource left after stop", suffix)
+			}
+		}
+		if clipPIDs[i] != "" {
+			if exe, e := files[i].ReadLink(path.Join("/proc", clipPIDs[i], "exe")); e == nil && exe == "/usr/bin/xclip" {
+				t.Fatal("clipboard owner process remained after stop")
+			}
 		}
 	}
 	// Cancellation before acceptance cannot leave an accepted session. The

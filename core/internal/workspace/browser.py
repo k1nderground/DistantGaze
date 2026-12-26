@@ -101,8 +101,10 @@ def process_member(pid, group, executable):
         return False
     p=Path('/proc')/str(pid)
     try:
-        return (p.stat().st_uid==uid and os.readlink(p/'exe')==str(Path(executable).resolve())
-                and (p/'cgroup').read_text()==group)
+        fields=dict(line.split(':',1) for line in (p/'status').read_text().splitlines() if ':' in line)
+        owners=fields.get('Uid','').split()
+        return (len(owners)==4 and all(owner==str(uid) for owner in owners)
+                and os.readlink(p/'exe')==str(Path(executable).resolve()) and (p/'cgroup').read_text()==group)
     except (FileNotFoundError,ProcessLookupError,PermissionError):
         return False
 
@@ -574,10 +576,13 @@ def worker():
                 try:
                     p.wait(timeout=4)
                 except sp.TimeoutExpired:
-                    if p is browser and os.getpgid(p.pid)==p.pid:
-                        os.killpg(p.pid,signal.SIGKILL)
-                    else:
-                        p.kill()
+                    try:
+                        if p is browser and os.getpgid(p.pid)==p.pid:
+                            os.killpg(p.pid,signal.SIGKILL)
+                        else:
+                            p.kill()
+                    except ProcessLookupError:
+                        pass
                     p.wait()
         for p in (live/'state',live/'state.new',auth,sock,clip,stop,accepted):
             p.unlink(missing_ok=True)
@@ -604,7 +609,17 @@ def main():
         try:
             worker()
         except BaseException as e:
-            (live/(sid+'.error')).write_text(getattr(e,'reason','SANDBOX_REQUIRED'))
+            # The launcher polls this bounded private failure marker. If its
+            # SSH channel is already gone, remove it rather than leave state.
+            error=live/(sid+'.error')
+            try:
+                with error.open('x') as out:
+                    out.write(getattr(e,'reason','SANDBOX_REQUIRED'))
+                until=time.monotonic()+8
+                while error.exists() and time.monotonic()<until:
+                    time.sleep(.1)
+            finally:
+                error.unlink(missing_ok=True)
             raise
         return
     if action=='status':
@@ -644,6 +659,8 @@ def main():
             error=live/(sid+'.error')
             for _ in range(340):
                 if error.exists():
+                    if private_file(error).st_size>100:
+                        fail('UNSAFE')
                     reason=error.read_text()
                     error.unlink()
                     fail(reason)
@@ -691,8 +708,14 @@ def main():
                 fail('DISPLAY_MISSING')
         elif action=='stop':
             stop.touch()
-            for _ in range(120):
-                if not sock.exists() and not state():
+            group=Path('/sys/fs/cgroup')/v['group'].strip().split('::')[-1].lstrip('/')
+            for _ in range(220):
+                try:
+                    occupied=bool((group/'cgroup.procs').read_text().strip())
+                except FileNotFoundError:
+                    occupied=False
+                if not occupied and not state() and not any(os.path.lexists(p) for p in
+                        (sock,clip,accepted,stop,live/(sid+'.auth'),live/(sid+'.desktop'))):
                     break
                 time.sleep(.1)
             else:
