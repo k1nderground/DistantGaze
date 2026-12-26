@@ -47,7 +47,8 @@ func (d *engine) details(q *DockerRequest) (any, error) {
 		k, _, _ := strings.Cut(s, "=")
 		v.Config.Env[i] = k + "=••••"
 	}
-	return v, nil
+	raw, _ := json.Marshal(v)
+	return Object{"config": v, "digest": hash(d.identity + string(raw))}, nil
 }
 
 func limits(q *DockerRequest) (Object, error) {
@@ -128,6 +129,15 @@ func createSpec(q *DockerRequest) (Object, error) {
 
 func (d *engine) change(q *DockerRequest) error {
 	id := q.Resource
+	if q.Op == "update" || q.Op == "recreate" {
+		current, e := d.details(&DockerRequest{Op: "inspect", Resource: id})
+		if e != nil {
+			return e
+		}
+		if current.(Object)["digest"] != q.Target {
+			return Conflict
+		}
+	}
 	post := func(p string, v any) error { return d.json("POST", p, v, nil) }
 	del := func(p string) error { return d.json("DELETE", p, nil, nil) }
 	switch q.Op {

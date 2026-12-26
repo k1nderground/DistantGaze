@@ -3,6 +3,7 @@ import {Emulator} from './Console.tsx'
 import {run} from './files.ts'
 import type {Remote,DockerInventory as Inventory,DockerRequest as Q,DockerContainer as Container} from './generated.ts'
 import {words,message} from './words.ts'
+import {dockerScope,watchDocker,invalidateDocker} from './dockerScope.ts'
 import './docker.css'
 
 type Props={remote:Remote,show:boolean,active:boolean,lang:'ru'|'en',edit:(p:string)=>void}
@@ -10,7 +11,7 @@ type Plan={digest:string,services:string[],volumes:string[],networks:string[]}
 const sections=[['Контейнеры','Containers'],['Образы','Images'],['Тома','Volumes'],['Сети','Networks'],['Compose','Compose']]
 const split=(s:string)=>s.split('\n').filter(Boolean)
 const call=<T,>(remote:Remote,docker:Q,signal:AbortSignal)=>run<T>(remote,{action:'docker',docker},{signal})
-const notify=new EventTarget()
+
 export function DockerPane({remote,show,active,lang,edit}:Props){
  const t=words(lang),l=(ru:string,en:string)=>lang==='ru'?ru:en
  const [context,choose]=useState('default'),[contexts,setContexts]=useState<string[]>([])
@@ -21,7 +22,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  const [shell,pick]=useState('/bin/sh')
  const [term,attach]=useState<{id:number,path:string,mode:string,docker:Q}>()
  const jobRef=useRef<AbortController|undefined>(undefined)
- const scope=remote.sid+':'+remote.generation+':'+context
+ const scope=dockerScope(remote,context,data?.daemon??'')
  const visible=active&&show&&!remote.stale
  const refresh=()=>reload(i=>i+1)
  function error(e:unknown){
@@ -43,14 +44,15 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  useEffect(()=>{
   if(!visible){mark(true);return}
   const ctrl=new AbortController(),signal=ctrl.signal
-  let timer=0,again=0,loading=false
-  const load=async()=>{
-   if(loading||signal.aborted)return
+  let timer=0,again=0,loading=false,pending=false
+  const load=async():Promise<void>=>{
+   if(signal.aborted)return
+   if(loading){pending=true;return}
    loading=true
    try{
     const v=await call<Inventory>(remote,{op:'inventory',context},signal)
     if(!signal.aborted){if(data&&data.daemon!==v.daemon){open(undefined);attach(undefined);preview(undefined);select('');path('');title('')}set(v);mark(false)}
-   }catch(e){if(!signal.aborted){mark(true);error(e)}}finally{loading=false}
+   }catch(e){if(!signal.aborted){mark(true);error(e)}}finally{loading=false;if(pending){pending=false;void load()}}
   }
   const listen=async(daemon:string)=>{
    try{
@@ -63,8 +65,8 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
   void load()
   timer=window.setInterval(()=>void load(),15000)
   if(data?.daemon)void listen(data.daemon)
-  notify.addEventListener(scope,load)
-  return ()=>{ctrl.abort();clearTimeout(again);clearInterval(timer);notify.removeEventListener(scope,load)}
+  const unsubscribe=watchDocker(scope,load)
+  return ()=>{ctrl.abort();clearTimeout(again);clearInterval(timer);unsubscribe()}
  },[scope,visible,revision,data?.daemon])
  const disabled=stale||remote.stale||!!job||!data
  const rows=data?.containers??[]
@@ -73,6 +75,16 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  const base={context,daemon:data?.daemon,version:data?.version}
  async function act(q:Q,summary:string){
   if(disabled||jobRef.current)return
+  if(q.op==='update'||q.op==='recreate'){
+   const read=new AbortController()
+   busy(read);jobRef.current=read
+   try{
+    const current=await call<{digest:string,config:unknown}>(remote,{...base,op:'inspect',resource:q.resource},read.signal)
+    if(read.signal.aborted)return
+    q.target=current.digest
+    summary+='\n'+JSON.stringify(current.config,null,2).slice(0,2000)
+   }catch(e){error(e);return}finally{busy(undefined);jobRef.current=undefined}
+  }
   if(!confirm([context+' · '+data?.daemon.slice(0,12),q.op,summary,l('Продолжить?','Continue?')].join('\n')))return
   const ctrl=new AbortController();busy(ctrl);jobRef.current=ctrl;report('')
   try{
@@ -80,7 +92,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    if(q.op==='services')preview(result)
    else{open(undefined);preview(undefined);report(t.OK)}
   }catch(e){error(ctrl.signal.aborted?Error('DOCKER_UNKNOWN'):e)}
-  finally{busy(undefined);jobRef.current=undefined;notify.dispatchEvent(new Event(scope))}
+  finally{busy(undefined);jobRef.current=undefined;invalidateDocker(scope)}
  }
  const create=(op:Q['op'])=>{
   const name=prompt(t.name)

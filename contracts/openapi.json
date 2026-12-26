@@ -2991,7 +2991,7 @@
           "$ref": "#/components/schemas/StreamHello"
         },
         "x-docker": {
-          "description": "docker + docker.op. contexts lists remote context names. inventory binds context to daemon and returns the version. Mutations require confirm and current inventory version, unique stream id, live generation and daemon. services validates explicit project/file and returns target digest for compose operations. events waits for invalidation. logs sends binary chunks with byte 1 ACK, last 500 lines then optional follow. Close to cancel and reconcile unknown writes. docker-exec uses PTY frames with docker.resource ID and target shell.",
+          "description": "docker + docker.op. contexts lists remote context names. inventory binds context to daemon and returns the version. Mutations require confirm and current inventory version, unique stream id, live generation and daemon. inspect returns a masked config and digest required as target for update/recreate. services validates explicit project/file and returns target digest for compose operations. events waits for invalidation. logs sends binary chunks with byte 1 ACK, last 500 lines then optional follow. Close to cancel and reconcile unknown writes. docker-exec uses PTY frames with docker.resource ID and target shell.",
           "inventory": {
             "$ref": "#/components/schemas/DockerInventory"
           }

@@ -146,6 +146,13 @@ func exerciseDocker(t *testing.T, m *Manager, first, second, third View) {
 	for _, op := range []string{"restart", "stop"} {
 		mutate(Q{Op: op, Resource: id})
 	}
+	inspect := func() string { return call(Q{Op: "inspect", Resource: id, Daemon: daemon})["digest"].(string) }
+	old := inspect()
+	mutate(Q{Op: "update", Resource: id, Target: old, Restart: "on-failure"})
+	if _, e := run(s, Q{Op: "update", Resource: id, Target: old, Daemon: daemon, Restart: "always", Confirm: true, Version: snapshot()["version"].(string)}); e != workspace.Conflict {
+		t.Fatal("stale config", e)
+	}
+	create.Target = inspect()
 	create.Op = "recreate"
 	create.Resource = id
 	mutate(create)
