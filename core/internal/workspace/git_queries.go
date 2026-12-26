@@ -75,7 +75,7 @@ func safeGitURL(value string) bool {
 		if u.Scheme == "ssh" {
 			if u.User != nil {
 				_, has := u.User.Password()
-				if has {
+				if has || !regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`).MatchString(u.User.Username()) {
 					return false
 				}
 			}
@@ -117,7 +117,14 @@ func sanitizeGitURL(raw string) string {
 	}
 	return "[restricted URL]"
 }
-func (s *Space) gitRefs(ctx context.Context, repo GitRepo) (any, error) {
+func (s *Space) gitRefs(ctx context.Context, f *sftp.Client, repo GitRepo, g GitRequest) (any, error) {
+	before, e := s.gitStatus(ctx, f, repo)
+	if e != nil {
+		return nil, e
+	}
+	if g.Expected != "" && before.Revision != g.Expected {
+		return nil, Conflict
+	}
 	raw, e := s.gitRun(ctx, repo.Root, false, nil, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00")
 	if e != nil {
 		return nil, e
@@ -166,7 +173,13 @@ func (s *Space) gitRefs(ctx context.Context, repo GitRepo) (any, error) {
 			}
 		}
 	}
-	return Object{"refs": refs, "remotes": remotes, "stashes": stashes}, nil
+	if before.Revision != "" {
+		after, e := s.gitStatus(ctx, f, repo)
+		if e != nil || after.Revision != before.Revision {
+			return nil, Conflict
+		}
+	}
+	return Object{"refs": refs, "remotes": remotes, "stashes": stashes, "revision": before.Revision}, nil
 }
 func (s *Space) gitHistory(ctx context.Context, repo GitRepo, g GitRequest) (any, error) {
 	if g.Offset < 0 || g.Offset > 50000 {
@@ -201,6 +214,14 @@ func (s *Space) gitHistory(ctx context.Context, repo GitRepo, g GitRequest) (any
 	raw, e := s.gitRun(ctx, repo.Root, false, nil, args...)
 	if e != nil {
 		return nil, e
+	}
+	afterRefs, e := s.gitRun(ctx, repo.Root, false, nil, "for-each-ref", "--format=%(refname)%00%(objectname)%00")
+	if e != nil {
+		return nil, e
+	}
+	afterHead := s.gitCommand(ctx, repo.Root, false, nil, "rev-parse", "--verify", "HEAD")
+	if hash(string(afterRefs)+string(afterHead.stdout)+"\x00"+g.Ref) != revision {
+		return nil, Conflict
 	}
 	parts := strings.Split(string(raw), "\x00")
 	if len(parts) > 0 && parts[len(parts)-1] == "" {
@@ -376,7 +397,14 @@ func (s *Space) gitConflict(ctx context.Context, f *sftp.Client, repo GitRepo, g
 	if e != nil {
 		return nil, e
 	}
-	result := Object{"operation": s.gitOperation(ctx, f, repo)}
+	before, e := s.gitStatus(ctx, f, repo)
+	if e != nil {
+		return nil, e
+	}
+	if g.Expected != "" && g.Expected != before.Revision {
+		return nil, Conflict
+	}
+	result := Object{"operation": before.Operation, "revision": before.Revision}
 	for i, key := range []string{"base", "ours", "theirs"} {
 		raw, e := s.gitRun(ctx, repo.Root, false, nil, "show", fmt.Sprintf(":%d:%s", i+1, rel))
 		if e != nil {
@@ -388,6 +416,12 @@ func (s *Space) gitConflict(ctx context.Context, f *sftp.Client, repo GitRepo, g
 			continue
 		}
 		result[key] = string(raw)
+	}
+	if before.Revision != "" {
+		after, e := s.gitStatus(ctx, f, repo)
+		if e != nil || after.Revision != before.Revision {
+			return nil, Conflict
+		}
 	}
 	return result, nil
 }

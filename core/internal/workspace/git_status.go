@@ -223,6 +223,14 @@ func (s *Space) gitStatus(ctx context.Context, f *sftp.Client, repo GitRepo) (Gi
 			return state, nil
 		}
 		paths[rel] = true
+		if row.Kind == "untracked" {
+			if i, e := f.Lstat(row.Path); e == nil && i.IsDir() {
+				if _, e = f.Lstat(row.Path + "/.git"); e == nil {
+					state.NestedUnknown = true
+					state.Gitlinks = append(state.Gitlinks, row.Path)
+				}
+			}
+		}
 	}
 	if len(paths) > 2048 {
 		return state, nil

@@ -39,3 +39,7 @@
 .gitConflictView pre{overflow:auto;white-space:pre-wrap}
 .gitDecoration{font:bold .68rem monospace;color:var(--action);margin-left:5px}
 @media(max-width:850px){.gitChanges,.gitHistory{grid-template-columns:minmax(0,1fr);height:auto}.gitFiles,.gitHistoryList{max-height:230px;border-right:0;border-bottom:1px solid var(--border)}.gitDetail{min-height:160px}.gitListRow{flex-wrap:wrap}}
+/* Global <b> is an action badge; Git's semantic labels need contrasting ink. */
+.gitPane b{background:transparent;color:var(--text);padding:0}
+.gitSummary b,.gitDecoration{background:var(--selected);color:var(--text);border:1px solid var(--border);padding:1px 5px;border-radius:4px}
+.gitSummary b{flex-shrink:0}

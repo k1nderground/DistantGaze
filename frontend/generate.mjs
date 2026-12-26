@@ -14,7 +14,7 @@ const revision={expectedRevision:integer}
 const streamActions=['git-discover','git-status','git-diff','git-history','git-refs','git-conflict','git-action',"draft-grant","lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
 const gitOperations=choice('init','clone','stage','unstage','applyHunk','commit','amend','checkout','createBranch','renameBranch','deleteBranch','stashCreate','stashApply','stashPop','stashDrop','tagCreate','tagDelete','tagPush','remoteAdd','remoteEdit','remoteRemove','fetch','pull','push','merge','rebase','cherryPick','revert','reset','restorePath','resolveConflict','continue','abort')
 const schemas = {
- GitRequest:object({repo:string,operation:gitOperations,path:string,expected:string,ref:string,remote:string,name:string,message:string,description:string,url:string,dest:string,mode:string,hunk:string,line:integer,offset:integer,limit:integer,parent:string,expectedRemote:string,confirm:boolean,trust:boolean},[]),
+ GitRequest:object({repo:string,operation:gitOperations,path:string,expected:string,ref:string,remote:string,name:string,message:string,description:string,url:string,dest:string,mode:string,hunk:string,line:integer,offset:integer,limit:integer,parent:string,expectedRemote:string,expectedRef:string,confirm:boolean,trust:boolean},[]),
  GitRepo:object({id:string,root:string,gitDir:string,commonDir:string,bare:boolean}),
  GitDiscovery:object({items:array(ref('GitRepo')),partial:boolean}),
  GitEntry:object({path:string,oldPath:string,index:string,worktree:string,kind:choice('tracked','rename','conflict','untracked','ignored'),submodule:string}),
@@ -26,8 +26,8 @@ const schemas = {
  GitRef:object({name:string,sha:string,upstream:string,track:string,current:boolean}),
  GitRemote:object({name:string,url:string,pushURL:string,safe:boolean}),
  GitStash:object({name:string,sha:string,subject:string}),
- GitReferences:object({refs:array(ref('GitRef')),remotes:array(ref('GitRemote')),stashes:array(ref('GitStash'))}),
- GitConflict:object({operation:string,base:{type:['string','null']},ours:{type:['string','null']},theirs:{type:['string','null']}}),
+ GitReferences:object({refs:array(ref('GitRef')),remotes:array(ref('GitRemote')),stashes:array(ref('GitStash')),revision:string}),
+ GitConflict:object({operation:string,revision:string,base:{type:['string','null']},ours:{type:['string','null']},theirs:{type:['string','null']}}),
  GitActionResult:object({code:string,exit:integer,status:ref('GitStatus'),repo:ref('GitRepo')},['code','exit']),
  EditorRead:object({sha256:string,version:string,readonly:boolean}), EditorSave:object({sha256:string,version:string}),
   DownloadInput:object({sid:string,generation:integer,path:string,version:string,size:integer}),

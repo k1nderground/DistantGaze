@@ -140,6 +140,47 @@ func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequ
 	}
 	return GitActionResult{"OK", 0, &status, &repo}, nil
 }
+func (s *Space) gitExpectedRef(ctx context.Context, repo GitRepo, g GitRequest) error {
+	var target string
+	switch g.Operation {
+	case "stashApply", "stashPop", "stashDrop":
+		if !stashRef.MatchString(g.Ref) {
+			return Invalid
+		}
+		target = g.Ref
+	case "renameBranch", "deleteBranch", "checkout":
+		if g.Operation == "checkout" && g.Mode == "detached" && gitOID.MatchString(g.Ref) {
+			return nil
+		}
+		if !validGitRef(g.Ref) || strings.HasPrefix(g.Ref, "refs/") {
+			return Invalid
+		}
+		target = "refs/heads/" + g.Ref
+	case "tagDelete", "tagPush":
+		if !validGitRef(g.Ref) || strings.HasPrefix(g.Ref, "refs/") {
+			return Invalid
+		}
+		target = "refs/tags/" + g.Ref
+	case "merge", "rebase", "cherryPick", "revert", "reset":
+		if gitOID.MatchString(g.Ref) {
+			return nil
+		}
+		if !validGitRef(g.Ref) || !strings.HasPrefix(g.Ref, "refs/") {
+			return Invalid
+		}
+		target = g.Ref
+	default:
+		return nil
+	}
+	if !gitOID.MatchString(g.ExpectedRef) {
+		return Conflict
+	}
+	raw, e := s.gitRun(ctx, repo.Root, false, nil, "rev-parse", "--verify", target)
+	if e != nil || strings.TrimSpace(string(raw)) != g.ExpectedRef {
+		return Conflict
+	}
+	return nil
+}
 func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id string, g GitRequest) (any, error) {
 	if repo.Bare {
 		return nil, Unsupported
@@ -161,6 +202,9 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 	}
 	if !state.MutationReady || g.Expected == "" || g.Expected != state.Revision {
 		return nil, Conflict
+	}
+	if e = s.gitExpectedRef(ctx, repo, g); e != nil {
+		return nil, e
 	}
 	if state.NestedUnknown {
 		if g.Operation == "stage" || g.Operation == "unstage" || g.Operation == "applyHunk" {
@@ -192,6 +236,9 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 	case "stage":
 		p, e := rel()
 		if e != nil {
+			return nil, e
+		}
+		if e = gitNestedInDirectory(ctx, f, g.Path); e != nil {
 			return nil, e
 		}
 		args = []string{"add", "--", p}

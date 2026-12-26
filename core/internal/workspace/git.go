@@ -40,6 +40,7 @@ type GitRequest struct {
 	Limit          int    `json:"limit"`
 	Parent         string `json:"parent"`
 	ExpectedRemote string `json:"expectedRemote"`
+	ExpectedRef    string `json:"expectedRef"`
 	Confirm        bool   `json:"confirm"`
 	Trust          bool   `json:"trust"`
 }
@@ -108,6 +109,55 @@ func gitRelative(root, p string) (string, error) {
 	}
 	return rel, nil
 }
+
+// Bulk add must never turn an embedded repository into a gitlink
+// implicitly. Walk a bounded directory tree without following symlinks.
+func gitNestedInDirectory(ctx context.Context, f *sftp.Client, p string) error {
+	info, e := f.Lstat(p)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	type item struct {
+		p     string
+		depth int
+	}
+	queue := []item{{p, 0}}
+	visited := 0
+	for len(queue) > 0 {
+		i := queue[0]
+		queue = queue[1:]
+		visited++
+		if visited > 1024 || i.depth > 12 {
+			return Limit
+		}
+		entries, e := f.ReadDirContext(ctx, i.p)
+		if e != nil {
+			return e
+		}
+		if len(entries) > 10000 {
+			return Limit
+		}
+		for _, x := range entries {
+			if x.Name() == ".git" {
+				return GitNestedUnknown
+			}
+			if x.IsDir() && leaf(x.Name()) {
+				q := path.Join(i.p, x.Name())
+				if len(queue) > 1024 {
+					return Limit
+				}
+				queue = append(queue, item{q, i.depth + 1})
+			}
+		}
+	}
+	return nil
+}
 func gitSafePath(f *sftp.Client, root, p string) (string, error) {
 	rel, e := gitRelative(root, p)
 	if e != nil {
@@ -169,7 +219,7 @@ func (s *Space) gitCommand(ctx context.Context, root string, write bool, input [
 	if !valid(home) {
 		home = "/"
 	}
-	env := []string{"/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/usr/local/bin", "HOME=" + home, "LANG=C", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file:https:ssh", "GIT_LITERAL_PATHSPECS=1", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_PAGER=cat"}
+	env := []string{"/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/usr/local/bin", "HOME=" + home, "LANG=C", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file:https:ssh", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_PAGER=cat"}
 	identityProbe := !write && len(args) == 3 && args[0] == "config" && args[1] == "--get" && (args[2] == "user.name" || args[2] == "user.email")
 	if !identityProbe {
 		env = append(env, "GIT_CONFIG_GLOBAL=/dev/null")
@@ -177,7 +227,33 @@ func (s *Space) gitCommand(ctx context.Context, root string, write bool, input [
 	if !write {
 		env = append(env, "GIT_OPTIONAL_LOCKS=0")
 	}
-	argv := append(env, "/usr/bin/git", "-C", root, "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentityAgent=none -o ClearAllForwardings=yes", "-c", "protocol.ext.allow=never", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "-c", "fetch.prune=false", "-c", "fetch.pruneTags=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false")
+	// Limit literal pathspec mode to operations that actually consume a
+	// validated user path after --. Stash and other internal Git workflows
+	// construct their own magic pathspecs and must not inherit literal mode.
+	command := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++
+			continue
+		}
+		command = args[i]
+		break
+	}
+	literal := false
+	switch command {
+	case "add", "rm", "restore", "diff", "show", "checkout":
+		for i, arg := range args {
+			if arg == "--" && i < len(args)-1 {
+				literal = true
+				break
+			}
+		}
+	}
+	argv := append(env, "/usr/bin/git", "-C", root)
+	if literal {
+		argv = append(argv, "--literal-pathspecs")
+	}
+	argv = append(argv, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentityAgent=none -o ClearAllForwardings=yes", "-c", "protocol.ext.allow=never", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "-c", "fetch.prune=false", "-c", "fetch.pruneTags=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false")
 	if !write {
 		argv = append(argv, "-c", "core.hooksPath=/dev/null")
 	}
@@ -436,7 +512,7 @@ func (s *Space) gitDispatch(ctx context.Context, r Request) (result any, err err
 	case "git-history":
 		return s.gitHistory(ctx, repo, *g)
 	case "git-refs":
-		return s.gitRefs(ctx, repo)
+		return s.gitRefs(ctx, f, repo, *g)
 	case "git-conflict":
 		return s.gitConflict(ctx, f, repo, *g)
 	case "git-action":

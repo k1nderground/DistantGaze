@@ -2611,6 +2611,9 @@
           "expectedRemote": {
             "type": "string"
           },
+          "expectedRef": {
+            "type": "string"
+          },
           "confirm": {
             "type": "boolean"
           },
@@ -2981,12 +2984,16 @@
             "items": {
               "$ref": "#/components/schemas/GitStash"
             }
+          },
+          "revision": {
+            "type": "string"
           }
         },
         "required": [
           "refs",
           "remotes",
-          "stashes"
+          "stashes",
+          "revision"
         ],
         "additionalProperties": false
       },
@@ -2994,6 +3001,9 @@
         "type": "object",
         "properties": {
           "operation": {
+            "type": "string"
+          },
+          "revision": {
             "type": "string"
           },
           "base": {
@@ -3017,6 +3027,7 @@
         },
         "required": [
           "operation",
+          "revision",
           "base",
           "ours",
           "theirs"
