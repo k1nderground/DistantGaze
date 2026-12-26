@@ -31,9 +31,9 @@ in the remote home, Bash and readable Linux procfs. If the shell cannot be
 confirmed idle, a new terminal opens. Closing a tab or losing the SSH link
 ends its PTY. Choose tmux explicitly for persistent remote processes.
 Activity records protocol operations and opaque path references, not terminal
-input. FFmpeg is optional for thumbnails. Previews and downloads without a
-writable browser file picker are limited to 25 MiB. Use a browser with
-showSaveFilePicker support for larger downloads.
+input. FFmpeg is optional for thumbnails. Previews are limited to 25 MiB. Large downloads stream to a browser file picker
+when available, or through an authenticated, single-use native browser
+attachment (including Safari).
 
 ## Editor and Git
 
@@ -159,3 +159,45 @@ effect. Reopen with `-storage system` or `-storage portable` to access the
 retained original explicitly. Both copies contain private profile information.
 
 [Optional Linux agent, manual installation and scoped audit](AGENT.md)
+
+## Monitoring, forwards and workspace continuity
+
+Monitor uses actual Linux `/proc`, filesystem `statvfs` and readable thermal
+sensors under the connected SSH identity. CPU/network rates need two samples;
+unavailable or inaccessible counters are not shown as zero. Group/ACL-only
+mount access is conservatively unavailable when permission is not established.
+The chart is a bounded session history, not a remote monitoring daemon.
+
+Tunnels bind only IPv4 `127.0.0.1`; select an explicit remote host and port,
+confirm, then open the optional HTTP(S) link using **localhost**. Do not
+substitute the Core's `127.0.0.1` hostname in the same browser: cookies are not
+port-scoped. The forwarded raw socket is accessible to local processes and
+uses the remote service's own authentication (the service may receive its
+localhost cookies). Nothing opens automatically, no credentials are forwarded,
+and no public/reverse/SOCKS listener is created. Stopping closes the local
+listener and clients, not the remote service process. Disconnect never restores
+forwards automatically.
+
+Transfers are queued per verified connection account; 1–4 streams can be
+admitted (default 2), FIFO by actual request admission. Upload writes remain
+serialized to protect collision/history state. Progress counts acknowledged
+or written bytes and records SHA-256. A native download receipt confirms bytes
+delivered, not the browser's final on-disk save. Retry is explicit, checks the
+current source version/destination, and requires separate overwrite confirmation.
+The version describes metadata, not a guarantee of unchanged same-size,
+same-timestamp content; a retry recalculates SHA-256. Byte-position resume and
+automatic cross-server transfers are unavailable. Unknown outcomes need
+reconciliation; restart pauses queued tasks and never replays active transfers.
+The local source must be selected again when it is not retained by the browser.
+Remote OpenSSH channel limits may reject concurrent requests; use fewer streams.
+
+The command palette (Ctrl/Command+Shift+P or Commands) invokes the same typed
+workspace actions and confirmations; terminal, editor and remote-browser
+shortcuts remain their own. Density and reduced motion are in Settings.
+The saved workspace remembers ordered server tabs, view/split, selected tools,
+editor paths/cursors, encrypted-draft references and inert terminal descriptors.
+Restore after verified reconnection is explicit. No saved shell command, browser
+session grant, password or document content is included; terminal/browser starts
+require their normal explicit actions. Declining restoration retains the previous
+snapshot until Save workspace is explicitly selected. Protected drafts remain
+in the vault and are recovered separately, without replacing an open buffer.
