@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:distantgaze:events:v1",
+  "title": "DistantGaze Core to UI event, v1",
+  "description": "Authenticated scoped event envelope. Payload is typed by event kind; additive optional payload fields may be introduced in v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "epoch", "seq", "subscriptionId", "sid", "type", "observedAt", "resource", "payload"],
+  "properties": {
+    "v": {"const": 1},
+    "epoch": {"type": "string", "minLength": 1, "maxLength": 128},
+    "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "subscriptionId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "sid": {"type": ["string", "null"], "minLength": 1, "maxLength": 128},
+    "type": {"enum": ["connection.state", "capabilities.changed", "resource.invalidate", "resource.snapshot", "job.updated", "notification.created", "audit.appended", "resync.required", "heartbeat"]},
+    "observedAt": {"type": "string", "format": "date-time"},
+    "resource": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["kind", "id", "revision"],
+      "properties": {
+        "kind": {"enum": ["connection", "directory", "file", "gitRepo", "dockerContext", "dockerProject", "container", "browserSession", "job", "auditLog", "monitor", "tunnel", "transfer", "notification"]},
+        "id": {"type": "string", "minLength": 1, "maxLength": 512},
+        "revision": {"type": ["string", "null"], "maxLength": 128}
+      }
+    },
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"type": {"const": "connection.state"}}},
+      "then": {"properties": {"payload": {"type": "object", "required": ["state", "generation"], "properties": {"state": {"enum": ["connecting", "awaitingHostKey", "awaitingCredentials", "ready", "readyLimited", "reconnecting", "disconnected", "error"]}, "generation": {"type": "integer", "minimum": 1}, "reasonCode": {"type": ["string", "null"]}}}}}
+    },
+    {
+      "if": {"properties": {"type": {"const": "resource.invalidate"}}},
+      "then": {"properties": {"resource": {"type": "object"}, "payload": {"required": ["reason"], "properties": {"reason": {"enum": ["mutation", "externalChange", "poll", "overflow", "reconnect"]}}}}}
+    },
+    {
+      "if": {"properties": {"type": {"const": "resource.snapshot"}}},
+      "then": {"properties": {"resource": {"type": "object"}, "payload": {"required": ["stale", "data"], "properties": {"stale": {"type": "boolean"}, "data": {"type": ["object", "array"]}}}}}
+    },
+    {
+      "if": {"properties": {"type": {"const": "job.updated"}}},
+      "then": {"properties": {"payload": {"required": ["jobId", "status"], "properties": {"jobId": {"type": "string", "minLength": 1}, "status": {"enum": ["queued", "running", "succeeded", "failed", "cancel_requested", "canceled", "unknown"]}, "progress": {"type": ["object", "null"], "properties": {"current": {"type": ["string", "null"], "pattern": "^[0-9]+$"}, "total": {"type": ["string", "null"], "pattern": "^[0-9]+$"}, "unit": {"type": "string"}}}}}}}
+    },
+    {
+      "if": {"properties": {"type": {"const": "resync.required"}}},
+      "then": {"properties": {"payload": {"required": ["reason"], "properties": {"reason": {"enum": ["gap", "overflow", "epochChanged", "cursorExpired", "subscriptionChanged"]}}}}}
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "note": "Synthetic examples only. Do not use as production data or secrets.",
+  "profileInput": {
+    "name": "Development",
+    "host": "server.example.invalid",
+    "port": 22,
+    "username": "dev",
+    "authMode": "agent",
+    "startingPath": "/home/dev",
+    "keepAliveSec": 30,
+    "connectTimeoutSec": 15,
+    "autoReconnect": true,
+    "autoConnect": false
+  },
+  "fileListResponse": {
+    "data": {
+      "path": "/home/dev/project",
+      "version": "snapshot-v7",
+      "items": [
+        {
+          "path": "/home/dev/project/main.py",
+          "name": "main.py",
+          "type": "file",
+          "extension": "py",
+          "mime": "text/plain",
+          "sizeBytes": "182",
+          "mtime": "2026-12-26T14:01:00Z",
+          "atime": null,
+          "ctime": null,
+          "uid": 1000,
+          "gid": 1000,
+          "mode": "0644",
+          "target": null,
+          "version": "file-version-1",
+          "permissions": {"read": true, "write": true, "execute": false}
+        }
+      ],
+      "nextCursor": null
+    },
+    "meta": {"requestId": "00000000-0000-4000-8000-000000000001", "version": "1", "resourceRevision": "7", "observedAt": "2026-12-26T14:01:01Z", "stale": false}
+  },
+  "saveRequest": {
+    "path": "/home/dev/project/main.py",
+    "encoding": "utf-8",
+    "content": "print('DistantGaze test')\n",
+    "expectedVersion": "file-version-1",
+    "createOnly": false
+  },
+  "conflictResponse": {
+    "error": {
+      "code": "FILE_CONFLICT",
+      "messageKey": "fs.conflict",
+      "args": {"path": "/home/dev/project/main.py"},
+      "retryable": false,
+      "requiresAction": true,
+      "requestId": "00000000-0000-4000-8000-000000000002",
+      "details": {"expectedVersion": "file-version-1", "currentVersion": "file-version-2"}
+    }
+  },
+  "events": [
+    {"v":1,"epoch":"example-epoch","seq":1,"subscriptionId":"sub-1","sid":"session-1","type":"connection.state","observedAt":"2026-12-26T14:00:00Z","resource":{"kind":"connection","id":"session-1","revision":"1"},"payload":{"state":"ready","generation":1,"reasonCode":null}},
+    {"v":1,"epoch":"example-epoch","seq":2,"subscriptionId":"sub-1","sid":"session-1","type":"resource.invalidate","observedAt":"2026-12-26T14:01:00Z","resource":{"kind":"directory","id":"dir-opaque","revision":"7"},"payload":{"reason":"externalChange"}},
+    {"v":1,"epoch":"example-epoch","seq":3,"subscriptionId":"sub-1","sid":"session-1","type":"job.updated","observedAt":"2026-12-26T14:01:01Z","resource":{"kind":"job","id":"job-1","revision":"2"},"payload":{"jobId":"job-1","status":"running","progress":{"current":"12","total":"100","unit":"bytes"}}},
+    {"v":1,"epoch":"example-epoch","seq":4,"subscriptionId":"sub-1","sid":"session-1","type":"resync.required","observedAt":"2026-12-26T14:02:00Z","resource":null,"payload":{"reason":"overflow"}}
+  ]
+}
