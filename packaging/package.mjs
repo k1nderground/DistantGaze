@@ -3,7 +3,7 @@
 import {mkdirSync,writeFileSync,copyFileSync,readFileSync,readdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
-import {createHash} from 'node:crypto'
+import {createHash,createPublicKey,verify} from 'node:crypto'
 
 const os={win32:'windows',linux:'linux',darwin:'darwin'}[process.platform]
 const arch={x64:'amd64',arm64:'arm64'}[process.arch]
@@ -14,7 +14,7 @@ const dir=join('dist',name)
 mkdirSync(dir)
 const app=join(dir,'app')
 mkdirSync(app)
-for(const file of ['LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.ru.md'])copyFileSync(file,join(app,file))
+for(const file of ['LICENSE','THIRD_PARTY_NOTICES.md','README.md','README.ru.md','AGENT.md'])copyFileSync(file,join(app,file))
 const licenseDir=join(app,'licenses')
 mkdirSync(licenseDir)
 const modules=execFileSync('go',['list','-m','-f','{{if .Dir}}{{.Path}} {{.Dir}}{{end}}','all'],{encoding:'utf8'})
@@ -37,7 +37,25 @@ if(os==='darwin'){
  execFileSync('go',['build','-trimpath','-o',join(contents,'MacOS/Start'),'./core/cmd/maclauncher'],{stdio:'inherit'})
  launcher=join(app,'DistantGazeCore')
 }
-const flags=os==='windows'?['-ldflags=-H=windowsgui']:[]
+const linker=os==='windows'?['-H=windowsgui']:[]
+const key=process.env.DG_AGENT_PUBLIC_KEY
+if(key){
+ const raw=Buffer.from(key,'base64')
+ if(raw.length!==32||raw.toString('base64')!==key)throw new Error('Invalid Ed25519 public key')
+ const publicKey=createPublicKey({format:'der',type:'spki',key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),raw])})
+ mkdirSync(join(app,'agent'))
+ for(const target of ['amd64','arm64']){
+  const name='dg-agent-linux-'+target
+  const path=join('dist','agent',name)
+  const manifest=readFileSync(path+'.json'),sig=readFileSync(path+'.sig')
+  if(manifest.length>4096||!verify(null,manifest,publicKey,sig))throw new Error('Invalid signed manifest')
+  const info=JSON.parse(manifest),binary=readFileSync(path)
+  if(info.arch!==target||info.protocol!==1||!/^\d+\.\d+\.\d+$/.test(info.version)||binary.length!==info.size||binary.length>32*1024*1024||binary.length===0||createHash('sha256').update(binary).digest('hex')!==info.sha256)throw new Error('Invalid agent artifact')
+  for(const [suffix,bytes] of [['',binary],['.json',manifest],['.sig',sig]])writeFileSync(join(app,'agent',name+suffix),bytes)
+ }
+ linker.push('-X','github.com/k1nderground/DistantGaze/core/internal/workspace.AgentPublicKey='+key)
+}
+const flags=linker.length?['-ldflags='+linker.join(' ')]:[]
 execFileSync('go',['build','-trimpath',...flags,'-o',launcher,'./core/cmd/distantgaze'],{stdio:'inherit',env:{...process.env,CGO_ENABLED:'0'}})
 const archive=name+(os==='linux'?'.tar.gz':'.zip')
 if(os==='linux')execFileSync('tar',['-czf','../'+archive,'Start','app'],{cwd:dir})

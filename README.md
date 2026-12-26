@@ -118,3 +118,5 @@ destination. The old database remains the backup. The destination requires
 fresh credentials. If the switch fails the original selection remains in
 effect. Reopen with `-storage system` or `-storage portable` to access the
 retained original explicitly. Both copies contain private profile information.
+
+[Optional Linux agent, manual installation and scoped audit](AGENT.md)
