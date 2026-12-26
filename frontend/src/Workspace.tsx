@@ -60,7 +60,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const currentLayout=useRef(layout);currentLayout.current=layout
  const ready=remote.state==='ready'&&!remote.stale
  const {path,view}=layout
- const [enabled,enable]=useState(false),[watching,watch]=useState(false),[editing,track]=useState('')
+ const [retryWatch,retry]=useState(0),[enabled,enable]=useState(false),[watching,watch]=useState(false),[editing,track]=useState('')
  const roots=JSON.stringify([...new Set([path,editing,gitStatus?.repo.root,gitStatus?.repo.gitDir,gitStatus?.repo.commonDir].filter(Boolean))])
  useEffect(()=>{
   if(!ready)return
@@ -71,7 +71,12 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
   const ctrl=new AbortController()
   const timer=setTimeout(()=>void run(remote,{action:'agent-start',query:roots,mode:'resubscribe'},{signal:ctrl.signal}).then(()=>{watch(true);watchState(remote,true)}).catch(()=>{if(!ctrl.signal.aborted){watch(false);watchState(remote,false)}}),300)
   return ()=>{clearTimeout(timer);ctrl.abort()}
- },[ready,enabled,roots,remote.sid,remote.generation])
+ },[ready,enabled,roots,remote.sid,remote.generation,retryWatch])
+ useEffect(()=>{
+  if(!ready||!enabled||watching||!path)return
+  const timer=setTimeout(()=>retry(n=>n+1),30000)
+  return ()=>clearTimeout(timer)
+ },[ready,enabled,watching,path,retryWatch])
  const update=(patch:Partial<Layout>)=>setLayout(l=>({...l,...patch}))
  const refresh=useCallback(async(dir?:string,poll=false,direction?:Direction)=>{
   const r=current.current

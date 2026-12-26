@@ -31,7 +31,7 @@ function modelFor(remote:Remote,path:string,value:string){
 }
 async function load(remote:Remote,path:string,signal?:AbortSignal){
  const bytes=memorySink(LIMIT)
- const meta=await run<EditorRead>(remote,{action:'editor-open',path},{sink:bytes.sink,signal})
+ const meta=await run<EditorRead>(remote,{action:'editor-open',path,mode:signal?'poll':''},{sink:bytes.sink,signal})
  return {...decodeText(new Uint8Array(await bytes.blob('application/octet-stream').arrayBuffer())),...meta}
 }
 function errorText(lang:'ru'|'en',e:unknown){
@@ -258,7 +258,7 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs}:Prop
   track(parent(selected.path))
   const ctrl=new AbortController(),stop=adaptive(remote,5000,signal=>check(selected,signal))
   void check(selected,ctrl.signal)
-  return ()=>{ctrl.abort();stop()}
+  return ()=>{ctrl.abort();stop();track('')}
  },[show,active,ready,remote.generation])
  function draftQueue(d:Doc,operation:()=>Promise<unknown>){
   const next=(d.draftPending??Promise.resolve()).catch(()=>{}).then(operation)

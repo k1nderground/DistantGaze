@@ -61,7 +61,7 @@ export function Logs({remote,lang}:Props){
   async function load(){
    try{
     const list=await run<Tracking[]>(remote,{action:'audit-list'},{signal})
-    const result=await run<LogPage>(remote,key?{action:'audit-read',query:key,path:day,offset}:{action:'logs',query:day,offset},{signal})
+    const result=await run<LogPage>(remote,key&&key!==':attempts'?{action:'audit-read',query:key,path:day,offset}:{action:'logs',query:day,offset,mode:key?'attempts':''},{signal})
     if(signal.aborted)return
     profiles(list);set(result)
     if(!day&&result.dates.length)date([...result.dates].sort().reverse()[0])
@@ -94,9 +94,9 @@ export function Logs({remote,lang}:Props){
  return <div className="auditPane">
   <fieldset disabled={remote.stale||busy}>
    <div className="bar"><select aria-label={l('Источник','Source')} value={key} onChange={e=>reset(e.target.value)}>
-    <option value="">DistantGaze</option>{sources.map(s=><option key={s.policy.key} value={s.policy.key}>{s.name} · {s.policy.user}</option>)}</select>
+    <option value="">DistantGaze</option><option value=":attempts">{l('Ошибки подключения профиля','Profile connection failures')}</option>{sources.map(s=><option key={s.policy.key} value={s.policy.key}>{s.name} · {s.policy.user}</option>)}</select>
     <button onClick={()=>void change(false)}>＋ {l('Профиль','Profile')}</button>
-    {key&&<button onClick={()=>void change(true)}>{t.delete}</button>}
+    {key&&key!==':attempts'&&<button onClick={()=>void change(true)}>{t.delete}</button>}
     <button onClick={()=>refresh(v=>v+1)}>{t.reload}</button></div>
    {policy?<p>{policy.source} · UID {policy.uid} · {policy.directory} · {l('Частичный аудит.','Partial coverage.')} {policy.source==='auditd'?l('UID из Linux Audit','Linux Audit UID'):l('Сообщение источника, автор не подтверждён','Source report, actor unverified')}</p>:<p>{l('Активные сессии','Active sessions')} · {data?.active.map(id=>id.slice(0,8)).join(', ')||'—'}</p>}
    <div className="bar"><select aria-label={l('Дата','Date')} value={day} onChange={e=>{date(e.target.value);page(0)}}>{data?.dates.map(v=><option key={v}>{v}</option>)}</select>

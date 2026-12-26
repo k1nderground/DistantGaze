@@ -2999,7 +2999,7 @@
             "$ref": "#/components/schemas/ComposePreview"
           }
         },
-        "x-sync": "sync uses token epoch and offset sequence. Reload on change or gap. logs uses query day, offset, 250 lines. audit-read uses query policy and path day. agent-plan takes mode action and issues a single-use token for 60 s. agent-start takes JSON roots in query. Agent stdio uses uint32 big-endian JSON frames up to 65536 bytes, v1, 32 watch roots per SSH process.",
+        "x-sync": "sync uses token epoch and offset sequence. Reload on change or gap. logs uses query day, offset, 250 lines. Optional mode attempts selects local profile connection failures before authentication. audit-read uses query policy and path day. agent-plan takes mode action and issues a single-use token for 60 s. agent-start takes JSON roots in query. Agent stdio uses uint32 big-endian JSON frames up to 65536 bytes, v1, 32 watch roots per SSH process.",
         "x-data": {
           "sync": {
             "$ref": "#/components/schemas/SyncCursor"

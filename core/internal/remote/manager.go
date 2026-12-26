@@ -225,6 +225,19 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 			code = "CANCELED"
 		}
 		s.fail(code)
+		if !s.test {
+			log := workspace.Attempts(s.db.DB, s.profile.ID, s.profile.Endpoint(), s.profile.Username)
+			span, err := log.Begin(time.Now(), "SSH", "connection-failed", retrying || auto)
+			if err == nil {
+				result := code
+				switch code {
+				case "SSH_AUTH_FAILED", "SSH_TIMEOUT", "HOST_KEY_CHANGED", "HOST_KEY_UNKNOWN", "CANCELED", "CHALLENGE_EXPIRED", "DISCONNECTED":
+				default:
+					result = "FAILED"
+				}
+				_ = span.End(time.Now(), result)
+			}
+		}
 		if work.Err() != nil {
 			return work.Err()
 		}

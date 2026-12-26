@@ -82,7 +82,10 @@ func main() {
 			return
 		}
 		msg := agentwire.Message{Epoch: epoch}
-		n, err := unix.Read(fd, buf)
+		n, err := 0, error(unix.EAGAIN)
+		if time.Since(last) < 10*time.Second {
+			n, err = unix.Read(fd, buf)
+		}
 		if n > 0 {
 			msg.Type = classify(buf[:n])
 		} else if err != unix.EAGAIN {
@@ -91,6 +94,7 @@ func main() {
 			continue
 		} else {
 			msg.Type = "monitor"
+			last = time.Now()
 			var stat unix.Statfs_t
 			if unix.Statfs(hello.Roots[0], &stat) == nil {
 				msg.Free = stat.Bavail * uint64(stat.Bsize)
@@ -102,7 +106,6 @@ func main() {
 		}
 		seq++
 		msg.Seq = seq
-		last = time.Now()
 		if agentwire.Write(os.Stdout, msg) != nil || msg.Type == "overflow" {
 			return
 		}

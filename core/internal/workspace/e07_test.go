@@ -101,3 +101,17 @@ func TestT42RestartFenceAndT39Journal(t *testing.T) {
 		t.Fatal("unsafe or missing event")
 	}
 }
+
+func TestT30Negotiation(t *testing.T) {
+	if supportsWatch([]string{"fs.watch", "git.watch"}) || !supportsWatch([]string{"fs.watch", "git.watch", "overflow"}) {
+		t.Fatal("missing overflow negotiation")
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(release{"arm64", "0.8.0", hash("next"), 4, 2})
+	if _, err = verifyRelease(base64.StdEncoding.EncodeToString(pub), "arm64", b, ed25519.Sign(key, b)); err == nil {
+		t.Fatal("incompatible protocol")
+	}
+}

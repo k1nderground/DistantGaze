@@ -48,6 +48,7 @@ type Activity struct {
 }
 type Space struct {
 	agent                          agentState
+	attempts                       string
 	user, arch                     string
 	cliSlots                       chan struct{}
 	previews                       map[string]*composePreview
@@ -85,7 +86,7 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	if start == "" {
 		start = home
 	}
-	s := &Space{user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	s := &Space{attempts: Attempts(db, id, endpoint, user).Scope, user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
 	register(ctx, s.editorSubject)
 	return s
 }
@@ -328,7 +329,11 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 		return s.syncWait(ctx, r)
 	}
 	if r.Action == "logs" {
-		return s.journal().Read(time.Now(), r.Query, r.Offset)
+		l := s.journal()
+		if r.Mode == "attempts" {
+			l.Scope = s.attempts
+		}
+		return l.Read(time.Now(), r.Query, r.Offset)
 	}
 	if finish := s.beginEvent(r); finish != nil {
 		defer func() {

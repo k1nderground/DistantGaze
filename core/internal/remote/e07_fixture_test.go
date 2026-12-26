@@ -92,7 +92,7 @@ func exerciseAgent(t *testing.T, m *Manager, first, second, third View, port int
 	defer f.Close()
 	dirRemote := first.Caps["home"] + "/dg-" + identity.ID()
 	check(f.Mkdir(dirRemote))
-	defer f.RemoveDirectory(dirRemote)
+	defer f.RemoveAll(dirRemote)
 	roots, _ := json.Marshal([]string{dirRemote})
 	start := func() { call(workspace.Request{Action: "agent-start", Query: string(roots)}) }
 	start()
@@ -108,9 +108,37 @@ func exerciseAgent(t *testing.T, m *Manager, first, second, third View, port int
 	if next["changed"] != true || next["running"] != true {
 		t.Fatal("missed external change")
 	}
+	// An ordinary CLI using the other SSH transport bypasses Core's invalidations.
+	git := func(args string) {
+		ch, err := conn.NewSession()
+		check(err)
+		defer ch.Close()
+		check(ch.Run("git -C \"$HOME\"/" + filepath.Base(dirRemote) + " " + args))
+	}
+	git("init --template= --initial-branch=main")
+	repo := call(workspace.Request{Action: "git-discover", Path: dirRemote})["items"].([]workspace.GitRepo)[0]
+	readStatus := func() workspace.GitStatus {
+		v, err := s.Run(t.Context(), workspace.Request{Action: "git-status", Path: dirRemote, Git: &workspace.GitRequest{Repo: repo.ID}}, nil)
+		check(err)
+		return v.(workspace.GitStatus)
+	}
+	before := readStatus()
+	roots, _ = json.Marshal([]string{repo.Root, repo.GitDir})
+	start()
+	cursor = call(workspace.Request{Action: "sync"})
+	git("add -- external")
+	next = call(workspace.Request{Action: "sync", Token: cursor["epoch"].(string), Offset: cursor["sequence"].(int)})
+	after := readStatus()
+	if next["changed"] != true || after.Revision == before.Revision || len(after.Entries) != 1 || after.Entries[0].Index != "A" {
+		t.Fatal("external Git change")
+	}
 	call(workspace.Request{Action: "agent-stop"})
 	if status()["running"] != false {
 		t.Fatal("fallback")
+	}
+	git("rm --cached -- external")
+	if readStatus().Revision == after.Revision {
+		t.Fatal("SSH fallback missed index change")
 	}
 	start()
 	install("0.7.1", "-next")

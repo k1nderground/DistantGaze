@@ -1,11 +1,16 @@
 package workspace
 
 import (
+	"database/sql"
 	"github.com/k1nderground/DistantGaze/core/internal/journal"
 	"strings"
 	"time"
 )
 
+// Authentication failures describe the local profile, not a verified server UID.
+func Attempts(db *sql.DB, profile, endpoint, user string) journal.Log {
+	return journal.Log{DB: db, Scope: hash(strings.Join([]string{"attempts", profile, endpoint, user}, "\x00")), User: user}
+}
 func (s *Space) journal() journal.Log { return journal.Log{DB: s.db, Scope: s.scope, User: s.user} }
 func (s *Space) Connection(action string, passive bool) {
 	span, e := s.journal().Begin(time.Now(), "SSH", action, passive)
@@ -25,6 +30,12 @@ func (s *Space) beginEvent(r Request) func(error) {
 	switch {
 	case member("create mkdir copy move upload delete chmod restore trash undo redo extract archive", action):
 	case member("download search size", action) || action == "list" && r.Mode != "poll" && r.Token == "":
+		write = false
+	case action == "editor-open" && r.Mode != "poll":
+		module = "Editor"
+		write = false
+	case member("git-diff git-history git-conflict", action):
+		module = "Git"
 		write = false
 	case action == "editor-save":
 		module = "Editor"

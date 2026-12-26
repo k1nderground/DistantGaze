@@ -59,12 +59,17 @@ func (l Log) Begin(now time.Time, module, action string, passive bool) (Span, er
 		return span, e
 	}
 	if id == "" || now.UnixMilli()-last >= Idle.Milliseconds() {
+		at := now
 		if passive {
-			return span, nil
+			if module != "SSH" {
+				return span, nil
+			}
+			// An unattended SSH lifecycle event must not open an active user session.
+			at = now.Add(-Idle)
 		}
 		id = identity.ID()
 		day = now.Format(time.DateOnly)
-		_, e = tx.Exec("INSERT INTO log_sessions(scope,id,day,last) VALUES(?,?,?,?)", l.Scope, id, day, now.UnixMilli())
+		_, e = tx.Exec("INSERT INTO log_sessions(scope,id,day,last) VALUES(?,?,?,?)", l.Scope, id, day, at.UnixMilli())
 	} else if !passive {
 		_, e = tx.Exec("UPDATE log_sessions SET last=max(last,?) WHERE id=?", now.UnixMilli(), id)
 	}

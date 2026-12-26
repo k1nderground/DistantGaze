@@ -120,6 +120,13 @@ func (s *Space) agentFile(f *sftp.Client, file, digest string) error {
 	}
 	return nil
 }
+func supportsWatch(caps []string) bool {
+	seen := map[string]bool{}
+	for _, c := range caps {
+		seen[c] = true
+	}
+	return seen["fs.watch"] && seen["git.watch"] && seen["overflow"]
+}
 func (s *Space) startAgent(ctx context.Context, file, version string, roots []string) error {
 	if s.uid == "0" || len(roots) == 0 || len(roots) > 32 {
 		return Invalid
@@ -149,7 +156,7 @@ func (s *Space) startAgent(ctx context.Context, file, version string, roots []st
 	defer abort()
 	nonce := identity.ID()
 	var ack agentwire.Message
-	if ch.Start("exec "+quote(file)+" --stdio") != nil || agentwire.Write(in, agentwire.Hello{Min: 1, Max: 1, Nonce: nonce, Roots: roots}) != nil || agentwire.Read(out, &ack) != nil || ack.Type != "helloAck" || ack.Nonce != nonce || ack.Protocol != 1 || ack.UID != s.uid || ack.Version != version || ack.Epoch == "" {
+	if ch.Start("exec "+quote(file)+" --stdio") != nil || agentwire.Write(in, agentwire.Hello{Min: 1, Max: 1, Nonce: nonce, Roots: roots}) != nil || agentwire.Read(out, &ack) != nil || ack.Type != "helloAck" || ack.Nonce != nonce || ack.Protocol != 1 || ack.UID != s.uid || ack.Version != version || !legacyID.MatchString(ack.Epoch) || !supportsWatch(ack.Capabilities) {
 		ch.Close()
 		return Unsupported
 	}
@@ -162,13 +169,13 @@ func (s *Space) startAgent(ctx context.Context, file, version string, roots []st
 	a.epoch = ack.Epoch
 	a.capabilities = ack.Capabilities
 	invalidate(s.editorSubject)
-	stop := context.AfterFunc(life, func() { in.Close(); ch.Close() })
+	stop := context.AfterFunc(life, func() { ch.Close() })
 	go func() {
 		defer func() {
-			stop()
+			if stop() {
+				ch.Close()
+			}
 			cancel()
-			in.Close()
-			ch.Close()
 			a.Lock()
 			if a.epoch == ack.Epoch {
 				a.stop = nil
