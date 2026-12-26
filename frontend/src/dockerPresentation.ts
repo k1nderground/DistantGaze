@@ -1,3 +1,8 @@
+export function shortIdentifier(id:string){
+ const digest=id.match(/^(.*@sha256:|sha256:)?([a-f0-9]{64})$/i)
+ if(digest)return (digest[1]??"")+digest[2].slice(0,12)+"…"
+ return id.length>24?id.slice(0,24)+"…":id
+}
 export function bytes(n:number,lang:string){
  const scale=Math.min(5,Math.max(0,Math.floor(Math.log2(Math.max(1,n))/10)))
  return (n/1024**scale).toLocaleString(lang,{maximumFractionDigits:2})+' '+['B','KiB','MiB','GiB','TiB','PiB'][scale]

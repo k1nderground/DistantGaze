@@ -4,7 +4,7 @@ import {run} from './files.ts'
 import type {Remote,DockerInventory as Inventory,DockerRequest as Q,DockerContainer as Container} from './generated.ts'
 import {words,message} from './words.ts'
 import {dockerScope,watchDocker,invalidateDocker} from './dockerScope.ts'
-import {bytes,fields,filterLogs} from './dockerPresentation.ts'
+import {bytes,fields,filterLogs,shortIdentifier} from './dockerPresentation.ts'
 import './docker.css'
 
 type Props={remote:Remote,show:boolean,active:boolean,lang:'ru'|'en',edit:(p:string)=>void}
@@ -12,7 +12,7 @@ type Plan=import('./generated.ts').ComposePreview
 const operations=['compose-up','compose-down','compose-build','compose-pull','compose-start','compose-stop','compose-restart','compose-volumes','compose-orphans'] as const
 function Identifier({id,lang}:{id:string,lang:string}){
  const [full,expand]=useState(false),[error,set]=useState(false)
- return <span><button type="button" className="dgId" title={id} onClick={()=>expand(!full)}>{full?id:id.replace('sha256:','').slice(0,12)+'…'}</button>
+ return <span><button type="button" className="dgId" title={id} onClick={()=>expand(!full)}>{full?id:shortIdentifier(id)}</button>
  {full&&<button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(id);set(false)}catch{set(true)}}}>{words(lang==='ru'?'ru':'en').copy}</button>}{error&&<small>{lang==='ru'?'Скопируйте вручную':'Copy manually'}</small>}</span>
 }
 const sections=[['Контейнеры','Containers'],['Образы','Images'],['Тома','Volumes'],['Сети','Networks'],['Compose','Compose']]
@@ -175,7 +175,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
     <div className="bar"><button onClick={()=>open({mode:'create'})}>＋ {l('Создать','Create')}</button><select value={shell} aria-label="Exec" onChange={e=>pick(e.target.value)}><option>/bin/sh</option><option>/bin/bash</option></select></div>
     {!filtered.length&&t.empty}
     {filtered.map(c=><article key={c.id}>
-     <strong>{c.name}</strong> · {c.image} · <span className="dgStatus">{label(c.state)} {label(c.health)}</span> <Identifier id={c.id} lang={lang}/> · {c.project||'—'} {c.service}
+     <strong>{c.name}</strong> · {c.image.includes('@sha256:')?<Identifier id={c.image} lang={lang}/>:c.image} · <span className="dgStatus">{label(c.state)} {label(c.health)}</span> <Identifier id={c.id} lang={lang}/> · {c.project||'—'} {c.service}
      <small>{c.ports?.map(p=>(p.PublicPort?p.IP+':'+p.PublicPort+' → ':'')+p.PrivatePort+'/'+p.Type).join(', ')}</small>
      <div>{(['start','stop','restart','remove'] as const).map(op=><button key={op} disabled={op==='start'?c.state==='running':op==='remove'?c.state==='running':c.state!=='running'} onClick={()=>void act({op,resource:c.id},c.name+' · '+c.id)}>{lang==='en'?op:{start:'Запуск',stop:'Стоп',restart:'Перезапуск',remove:'Удалить'}[op]}</button>)}
      {['inspect','stats','logs','update','recreate'].map(mode=><button key={mode} disabled={mode==='recreate'&&(!!c.project||c.state==='running')||mode==='stats'&&c.state!=='running'} onClick={()=>open({mode,c})}>{lang==='en'?mode:({inspect:'Свойства',stats:'Нагрузка',logs:'Логи',update:'Изменить',recreate:'Пересоздать'} as Record<string,string>)[mode]}</button>)}
@@ -240,7 +240,7 @@ function Details({remote,context,daemon,mode,id,lang}:{remote:Remote,context:str
   void load()
   return ()=>{ctrl.abort();clearTimeout(timer)}
  },[context,daemon,id,mode,pause,timestamps,follow,remote.generation,lang])
- if(mode!=='logs')return values.length?<dl className="dgMetrics">{values.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{k==='ID'?<Identifier id={v} lang={lang}/>:v}</dd></div>)}</dl>:<p>{text||t.loading}</p>
+ if(mode!=='logs')return values.length?<dl className="dgMetrics">{values.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{k==='ID'||v.includes('@sha256:')?<Identifier id={v} lang={lang}/>:v}</dd></div>)}</dl>:<p>{text||t.loading}</p>
  const content=filterLogs(text,query)
  return <>{mode==='logs'&&<div className="bar">
   <input type="search" placeholder={t.search} value={query} onChange={e=>find(e.target.value)}/>

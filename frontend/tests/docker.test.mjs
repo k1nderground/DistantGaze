@@ -31,7 +31,7 @@ test('T28 T43 cancel log subscription closes only its stream',async t=>{
  assert.equal(closed,1)
 })
 
-import {bytes,filterLogs,fields} from '../src/dockerPresentation.ts'
+import {bytes,filterLogs,fields,shortIdentifier} from '../src/dockerPresentation.ts'
 test('Docker logs copy exactly the displayed lines including Unicode',()=>{
  const text='info\nПроба 1\nошибка\nПРОБА 2'
  assert.equal(filterLogs(text,'проба'),'Проба 1\nПРОБА 2')
@@ -42,4 +42,11 @@ test('Docker details preserve missing metrics and distinguish measured zero',()=
  assert.equal(bytes(1024**3,'en'),'1 GiB')
  assert.deepEqual(fields({'RAM B':null,'RX B':0},'en'),[['RAM','—'],['RX','0 B']])
  assert.deepEqual(fields({Config:{Name:'demo'}},'ru'),[['Конфигурация · Имя','demo']])
+})
+
+test('Docker identifiers compact image digests while preserving their repository',()=>{
+ const digest='a'.repeat(64)
+ assert.equal(shortIdentifier('alpine@sha256:'+digest),'alpine@sha256:'+'a'.repeat(12)+'…')
+ assert.equal(shortIdentifier(digest),'a'.repeat(12)+'…')
+ assert.equal(shortIdentifier('alpine:3'),'alpine:3')
 })
