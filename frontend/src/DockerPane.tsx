@@ -4,16 +4,27 @@ import {run} from './files.ts'
 import type {Remote,DockerInventory as Inventory,DockerRequest as Q,DockerContainer as Container} from './generated.ts'
 import {words,message} from './words.ts'
 import {dockerScope,watchDocker,invalidateDocker} from './dockerScope.ts'
+import {bytes,fields,filterLogs} from './dockerPresentation.ts'
 import './docker.css'
 
 type Props={remote:Remote,show:boolean,active:boolean,lang:'ru'|'en',edit:(p:string)=>void}
-type Plan={digest:string,services:string[],volumes:string[],networks:string[]}
+type Plan=import('./generated.ts').ComposePreview
+const operations=['compose-up','compose-down','compose-build','compose-pull','compose-start','compose-stop','compose-restart','compose-volumes','compose-orphans'] as const
+function Identifier({id,lang}:{id:string,lang:string}){
+ const [full,expand]=useState(false),[error,set]=useState(false)
+ return <span><button type="button" className="dgId" title={id} onClick={()=>expand(!full)}>{full?id:id.replace('sha256:','').slice(0,12)+'…'}</button>
+ {full&&<button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(id);set(false)}catch{set(true)}}}>{words(lang==='ru'?'ru':'en').copy}</button>}{error&&<small>{lang==='ru'?'Скопируйте вручную':'Copy manually'}</small>}</span>
+}
 const sections=[['Контейнеры','Containers'],['Образы','Images'],['Тома','Volumes'],['Сети','Networks'],['Compose','Compose']]
 const split=(s:string)=>s.split('\n').filter(Boolean)
 const call=<T,>(remote:Remote,docker:Q,signal:AbortSignal)=>run<T>(remote,{action:'docker',docker},{signal})
 
 export function DockerPane({remote,show,active,lang,edit}:Props){
  const t=words(lang),l=(ru:string,en:string)=>lang==='ru'?ru:en
+ const [action,chooseAction]=useState<typeof operations[number]>('compose-up')
+ const [progress,output]=useState('')
+ const labels:Record<string,string>={'compose-up':'Создать и запустить','compose-down':'Остановить и удалить','compose-build':'Собрать','compose-pull':'Скачать образы','compose-start':'Запустить','compose-stop':'Остановить','compose-restart':'Перезапустить','compose-volumes':'Удалить вместе с томами','compose-orphans':'Удалить с осиротевшими контейнерами',create:'Создать',update:'Изменить',recreate:'Пересоздать',inspect:'Свойства',stats:'Нагрузка',logs:'Логи',pull:'Скачать',build:'Собрать',restart:'Перезапуск',start:'Запуск',stop:'Стоп',remove:'Удаление',running:'Работает',exited:'Завершён',healthy:'Исправен',unhealthy:'Ошибка',services:'Проверить проект'}
+ const label=(k:string)=>lang==='ru'?labels[k]??k:k.replace('compose-volumes','Down + delete volumes').replace('compose-orphans','Down + remove orphans').replace('compose-','')
  const [context,choose]=useState('default'),[contexts,setContexts]=useState<string[]>([])
  const [data,set]=useState<Inventory>(),[section,view]=useState(0),[project,select]=useState('')
  const [issue,report]=useState(''),[stale,mark]=useState(true),[revision,reload]=useState(0)
@@ -28,6 +39,12 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  function error(e:unknown){
   const code=e instanceof Error?e.message:''
   const dict:Record<string,string>={
+   COMPOSE_INDIRECT:l('Внешние ссылки, подстановки и косвенные настройки запрещены','External references, interpolation and indirect settings are blocked'),
+   COMPOSE_PRIVILEGE:l('Запрещены привилегии, устройства и неподдерживаемые параметры сервиса','Privileges, devices or unsupported service options are blocked'),
+   COMPOSE_MOUNT:l('Небезопасный том, драйвер или точка подключения','Unsafe mount, volume or driver'),
+   COMPOSE_BUILD:l('Не удалось подтвердить безопасность контекста сборки','Cannot establish build context safety'),
+   COMPOSE_UNVERIFIED:l('Нельзя подтвердить эквивалентность конфигурации','Configuration equivalence could not be established'),
+   COMPOSE_OWNERSHIP:l('Ресурс занят или принадлежность проекту неоднозначна','Resource in use or project ownership ambiguous'),
    COMPOSE_MISSING:l('Compose недоступен','Compose unavailable'),
    DOCKER_MISSING:l('Docker CLI не найден','Docker CLI missing'),
    DOCKER_FAILED:l('Docker отклонил запрос. Проверьте конфигурацию и права.','Docker rejected the request. Check configuration and permissions.'),
@@ -82,16 +99,22 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
     const current=await call<{digest:string,config:unknown}>(remote,{...base,op:'inspect',resource:q.resource},read.signal)
     if(read.signal.aborted)return
     q.target=current.digest
-    summary+='\n'+JSON.stringify(current.config,null,2).slice(0,2000)
+    summary+='\n'+fields(current.config,lang).map(row=>row.join(' · ')).join('\n').slice(0,2000)
    }catch(e){error(e);return}finally{busy(undefined);jobRef.current=undefined}
   }
-  if(!confirm([context+' · '+data?.daemon.slice(0,12),q.op,summary,l('Продолжить?','Continue?')].join('\n')))return
+  if(q.op!=='services'&&!confirm([context+' · '+data?.daemon.slice(0,12),label(q.op),summary,l('Продолжить?','Continue?')].join('\n')))return
   const ctrl=new AbortController();busy(ctrl);jobRef.current=ctrl;report('')
   try{
-   const result=await call<Plan>(remote,{...base,...q,confirm:true},ctrl.signal)
+   output('')
+   if(q.op==='services')preview(undefined)
+   const decoder=new TextDecoder()
+   const result=await run<Plan>(remote,{action:'docker',docker:{...base,...q,confirm:true}},{signal:ctrl.signal,onLog:chunk=>{
+    const line=decoder.decode(chunk,{stream:true})
+    output(old=>(old+line).slice(-16384))
+   }})
    if(q.op==='services')preview(result)
    else{open(undefined);preview(undefined);report(t.OK)}
-  }catch(e){error(ctrl.signal.aborted?Error('DOCKER_UNKNOWN'):e)}
+  }catch(e){preview(undefined);mark(true);error(ctrl.signal.aborted?Error('DOCKER_UNKNOWN'):e)}
   finally{busy(undefined);jobRef.current=undefined;invalidateDocker(scope)}
  }
  const create=(op:Q['op'])=>{
@@ -105,11 +128,10 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
   if(file===null)return
   void act({op,image,file,resource},[image,file,resource].filter(Boolean).join('\n'))
  }
- const compose=(op:Q['op'])=>void act({op,project:name,file,target:plan?.digest},[
-  name,file,l('Используйте только проверенные YAML и .env.','Only use trusted YAML and .env files.'),
-  ...rows.filter(c=>c.project===name).map(c=>c.name+' · '+c.id),
-  ...(plan?[...plan.services,...plan.networks,...plan.volumes]:[]),
-  op==='compose-volumes'?l('Удалить тома и данные!','Delete volumes and data!'):''
+ const compose=(op:Q['op'])=>void act({op,name:action,project:name,file,target:plan?.digest},[
+  name,file,...(plan?.warnings??[]),...(plan?.resources??[]),
+  ...(plan?.services??[]),op==='compose-volumes'?l('Удалить тома и данные!','Delete volumes and data!'):'',
+  op==='compose-orphans'?l('Удалить осиротевшие контейнеры!','Remove orphan containers!'):''
  ].join('\n'))
  const c=panel?.c
  return <div className="dockerPane" hidden={!show}>
@@ -125,11 +147,12 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    {data&&<small>Docker {data.engine} · {data.api} {data.rootless?'rootless':''} · {data.daemon.slice(0,8)}</small>}
    {job&&<button onClick={()=>job.abort()}>{t.cancel}…</button>}
   </div>
+  {progress&&<pre className="dgProgress" role="log" ref={el=>{if(el)el.scrollTop=el.scrollHeight}}>{progress}</pre>}
   {issue&&<div role="alert">{issue} <button onClick={()=>report('')}>×</button></div>}
   {(remote.stale||stale)&&<div role="status">{data||remote.stale?l('Данные устарели','Stale data'):issue?'':t.loading}</div>}
   <div className="bar">{sections.map(([ru,en],i)=><button key={en} aria-pressed={section===i} onClick={()=>{view(i);open(undefined);attach(undefined)}}>{l(ru,en)}</button>)}</div>
   {data&&<fieldset disabled={disabled}>
-  {panel?<><div className="bar"><button onClick={()=>{open(undefined);attach(undefined)}}>← {t.back}</button><strong>{c?.name} · {panel.mode}</strong></div>
+  {panel?<><div className="bar"><button onClick={()=>{open(undefined);attach(undefined)}}>← {t.back}</button><strong>{c?.name} · {label(panel.mode)}</strong></div>
    {term?<Emulator tab={term} t={t} remote={remote} register={()=>{}} fallback={()=>{}} report={report}/>:
     ['create','update','recreate'].includes(panel.mode)?<form onSubmit={event=>{
      event.preventDefault()
@@ -144,7 +167,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
      <small>{l('Один элемент на строку','One item per line')}</small>
      {Object.entries({command:l('Команда и аргументы','Command and arguments'),env:'ENV=value',ports:'127.0.0.1 · host:container',mounts:'volume:/path · /home/…:/path:ro'}).map(([k,label])=><label key={k}>{label}<textarea name={k} autoComplete="off" spellCheck={false}/></label>)}
     </>}
-    <label>Restart<select name="restart">{['','no','always','unless-stopped','on-failure'].map(n=><option key={n}>{n}</option>)}</select></label>
+    <label>{l('Перезапуск','Restart')}<select name="restart">{['','no','always','unless-stopped','on-failure'].map(n=><option key={n}>{n}</option>)}</select></label>
     <label>RAM MiB<input name="memory" type="number" min="6"/></label><label>CPU<input name="cpu" type="number" min=".01" step=".01"/></label>
     <button>{t.saved}</button></form>:c&&visible&&<Details {...{remote,context,lang}} daemon={data.daemon} mode={panel.mode} id={c.id}/>}
    </>:<>
@@ -152,33 +175,37 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
     <div className="bar"><button onClick={()=>open({mode:'create'})}>＋ {l('Создать','Create')}</button><select value={shell} aria-label="Exec" onChange={e=>pick(e.target.value)}><option>/bin/sh</option><option>/bin/bash</option></select></div>
     {!filtered.length&&t.empty}
     {filtered.map(c=><article key={c.id}>
-     <strong>{c.name}</strong> · {c.image} · {c.state} {c.health} · {c.project||'—'} {c.service}
+     <strong>{c.name}</strong> · {c.image} · <span className="dgStatus">{label(c.state)} {label(c.health)}</span> <Identifier id={c.id} lang={lang}/> · {c.project||'—'} {c.service}
      <small>{c.ports?.map(p=>(p.PublicPort?p.IP+':'+p.PublicPort+' → ':'')+p.PrivatePort+'/'+p.Type).join(', ')}</small>
      <div>{(['start','stop','restart','remove'] as const).map(op=><button key={op} disabled={op==='start'?c.state==='running':op==='remove'?c.state==='running':c.state!=='running'} onClick={()=>void act({op,resource:c.id},c.name+' · '+c.id)}>{lang==='en'?op:{start:'Запуск',stop:'Стоп',restart:'Перезапуск',remove:'Удалить'}[op]}</button>)}
      {['inspect','stats','logs','update','recreate'].map(mode=><button key={mode} disabled={mode==='recreate'&&(!!c.project||c.state==='running')||mode==='stats'&&c.state!=='running'} onClick={()=>open({mode,c})}>{lang==='en'?mode:({inspect:'Свойства',stats:'Нагрузка',logs:'Логи',update:'Изменить',recreate:'Пересоздать'} as Record<string,string>)[mode]}</button>)}
-     <button disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',c});attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>Exec</button></div>
+     <button disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',c});attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button></div>
     </article>)}
    </>}
-   {section===1&&<><button onClick={()=>image('pull')}>Pull</button><button onClick={()=>image('build')}>Build</button>
-    {!data.images?.length&&t.empty}{data.images?.map(i=><article key={i.ID}>{i.RepoTags?.join(', ')||i.ID} · {i.Size.toLocaleString()} B
-    <button onClick={()=>image('tag',i.ID)}>Tag</button><button onClick={()=>void act({op:'image-remove',resource:i.ID},i.ID)}>{t.delete}</button></article>)}</>}
-   {section===2&&<><button onClick={()=>create('volume-create')}>＋ Volume</button>
+   {section===1&&<><button onClick={()=>image('pull')}>{label('pull')}</button><button onClick={()=>image('build')}>{label('build')}</button>
+    {!data.images?.length&&t.empty}{data.images?.map(i=><article key={i.ID}>{i.RepoTags?.join(', ')||'—'} <Identifier id={i.ID} lang={lang}/> · {bytes(i.Size,lang)}
+    <button onClick={()=>image('tag',i.ID)}>{l('Тег','Tag')}</button><button onClick={()=>void act({op:'image-remove',resource:i.ID},i.ID)}>{t.delete}</button></article>)}</>}
+   {section===2&&<><button onClick={()=>create('volume-create')}>＋ {l("Том","Volume")}</button>
     {!data.volumes?.length&&t.empty}{data.volumes?.map(v=><article key={v.Name}>{v.Name} · {v.Driver} · {rows.filter(c=>c.mounts?.some(m=>m.Name===v.Name)).map(c=>c.name).join(', ')}
     <button onClick={()=>void act({op:'volume-remove',resource:v.Name},v.Name+' · '+l('Данные будут потеряны','Data will be lost'))}>{t.delete}</button></article>)}</>}
-   {section===3&&<><button onClick={()=>create('network-create')}>＋ Network</button>
-    {data.networks?.map(n=><article key={n.ID}>{n.Name} · {n.Driver}
+   {section===3&&<><button onClick={()=>create('network-create')}>＋ {l("Сеть","Network")}</button>
+    {data.networks?.map(n=><article key={n.ID}>{n.Name} · {n.Driver} <Identifier id={n.ID} lang={lang}/>
      <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget),target=String(f.get('target'));void act({op:f.get('op')==='connect'?'connect':'disconnect',resource:n.ID,target},n.Name+' · '+target)}}>
       <select aria-label="Container" name="target" required>{rows.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
-      <select aria-label="Action" name="op"><option>connect</option><option>disconnect</option></select><button>OK</button>
+      <select aria-label="Action" name="op"><option value="connect">{l('Подключить','Connect')}</option><option value="disconnect">{l('Отключить','Disconnect')}</option></select><button>OK</button>
      </form><button onClick={()=>void act({op:'network-remove',resource:n.ID},n.Name)}>{t.delete}</button></article>)}</>}
    {section===4&&(!data.compose?l('Compose недоступен','Compose unavailable'):<>
     <div className="bar">Compose {data.compose}<input aria-label="Project" placeholder={t.name} value={name} onChange={e=>{title(e.target.value);preview(undefined)}}/>
     <input aria-label="Compose YAML" placeholder="/…/compose.yaml" value={file} onChange={e=>{path(e.target.value);preview(undefined)}}/>
     <button disabled={!file.startsWith('/')} onClick={()=>edit(file)}>YAML ↗</button>
+    <select aria-label={l('Действие','Action')} value={action} onChange={e=>{chooseAction(e.target.value as typeof action);preview(undefined)}}>{operations.map(op=><option key={op} value={op}>{label(op)}</option>)}</select>
     <button disabled={!name||!file} onClick={()=>compose('services')}>{l('Проверить','Validate')}</button></div>
     {rows.filter(c=>c.project===name).map(c=><div key={c.id}>{c.service} · {c.name} · {c.state}</div>)}
-    {plan&&<article>{plan.services.join(', ')} · Networks {plan.networks.join(', ')} · Volumes {plan.volumes.join(', ')}
-     <div>{(['build','pull','up','down','start','stop','restart','volumes','orphans'] as const).map(op=><button key={op} onClick={()=>compose(`compose-${op}`)}>{op==='volumes'?'down --volumes':op==='orphans'?'down --remove-orphans':op}</button>)}</div></article>}
+    {plan&&<article><strong>{label(action)} · {name}</strong>
+      <p>{l('Сервисы','Services')} · {plan.services.join(', ')}</p>
+      {plan.warnings.map((w,i)=><div className="dgNotice" key={i}>{w.startsWith('PUBLIC')?l('Порт доступен вне loopback','Port exposed outside loopback'):l('Сборка из каталога','Build directory')} · {w}</div>)}
+      {plan.resources.map(row=><div key={row}>{lang==='ru'?row.replace(/^KEEP volume /,'Сохранить том ').replace(/^DELETE volume /,'Удалить том ').replace(/^network /,'Сеть ').replace(/^container /,'Контейнер ').replace(/^orphan /,'Осиротевший контейнер ').replace(/^NEW /,'Создать '):row}</div>)}
+      <button onClick={()=>compose(action)}>{l('Подтвердить','Confirm')} · {label(action)}</button></article>}
    </>)}
   </>}
   </fieldset>}
@@ -186,6 +213,8 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
 }
 
 function Details({remote,context,daemon,mode,id,lang}:{remote:Remote,context:string,daemon:string,mode:string,id:string,lang:'ru'|'en'}){
+ const [values,display]=useState<Array<[string,string]>>([])
+ const [copyError,failed]=useState(false)
  const [text,set]=useState(''),[query,find]=useState(''),[pause,hold]=useState(false),[timestamps,stamp]=useState(true),[follow,watch]=useState(true)
  const t=words(lang)
  useEffect(()=>{
@@ -203,20 +232,21 @@ function Details({remote,context,daemon,mode,id,lang}:{remote:Remote,context:str
      }})
      return
     }
-    const v=await call<{text?:string}>(remote,{op:mode as Q['op'],resource:id,context,daemon,timestamps},ctrl.signal)
-    if(!ctrl.signal.aborted)set(v.text??JSON.stringify(v,null,2))
-   }catch(e){if(!ctrl.signal.aborted)set(message(t,e))}
+    const v=await call<{config?:unknown}>(remote,{op:mode as Q['op'],resource:id,context,daemon,timestamps},ctrl.signal)
+    if(!ctrl.signal.aborted)display(fields(v.config??v,lang))
+   }catch(e){if(!ctrl.signal.aborted){display([]);set(message(t,e))}}
    if(!ctrl.signal.aborted&&(mode==='stats'))timer=window.setTimeout(load,2200)
   }
   void load()
   return ()=>{ctrl.abort();clearTimeout(timer)}
- },[context,daemon,id,mode,pause,timestamps,follow,remote.generation])
- const content=text.split('\n').filter(s=>s.includes(query)).join('\n')
+ },[context,daemon,id,mode,pause,timestamps,follow,remote.generation,lang])
+ if(mode!=='logs')return values.length?<dl className="dgMetrics">{values.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{k==='ID'?<Identifier id={v} lang={lang}/>:v}</dd></div>)}</dl>:<p>{text||t.loading}</p>
+ const content=filterLogs(text,query)
  return <>{mode==='logs'&&<div className="bar">
   <input type="search" placeholder={t.search} value={query} onChange={e=>find(e.target.value)}/>
   <button aria-pressed={follow} onClick={()=>watch(!follow)}>{lang==='ru'?'Следить':'Follow'}</button>
   <button aria-pressed={pause} onClick={()=>hold(!pause)}>{lang==='ru'?'Пауза':'Pause'}</button>
   <button aria-pressed={timestamps} onClick={()=>stamp(!timestamps)}>{lang==='ru'?'Время':'Time'}</button>
-  <button onClick={()=>void navigator.clipboard.writeText(content).catch(()=>set(t.DENIED))}>{t.copy}</button>
- </div>}<pre>{content||t.empty}</pre></>
+  <button disabled={!content} onClick={async()=>{try{await navigator.clipboard.writeText(content);failed(false)}catch{failed(true)}}}>{t.copy}</button>
+ {copyError&&<span role="alert">{t.DENIED}</span>}</div>}<pre>{content||t.empty}</pre></>
 }

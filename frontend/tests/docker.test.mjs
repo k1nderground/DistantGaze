@@ -30,3 +30,16 @@ test('T28 T43 cancel log subscription closes only its stream',async t=>{
  await assert.rejects(stream,/CANCELED/)
  assert.equal(closed,1)
 })
+
+import {bytes,filterLogs,fields} from '../src/dockerPresentation.ts'
+test('Docker logs copy exactly the displayed lines including Unicode',()=>{
+ const text='info\nПроба 1\nошибка\nПРОБА 2'
+ assert.equal(filterLogs(text,'проба'),'Проба 1\nПРОБА 2')
+ assert.equal(filterLogs(text,''),text)
+ assert.equal(filterLogs(text,'no match'),'')
+})
+test('Docker details preserve missing metrics and distinguish measured zero',()=>{
+ assert.equal(bytes(1024**3,'en'),'1 GiB')
+ assert.deepEqual(fields({'RAM B':null,'RX B':0},'en'),[['RAM','—'],['RX','0 B']])
+ assert.deepEqual(fields({Config:{Name:'demo'}},'ru'),[['Конфигурация · Имя','demo']])
+})
