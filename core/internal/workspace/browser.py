@@ -1,5 +1,5 @@
 # Embedded SSH helper. No installed agent, listener or shell command input.
-import os, sys, pwd, stat, json, re, fcntl, shutil, socket, secrets, time, subprocess as sp
+import os, sys, pwd, stat, json, re, fcntl, shutil, socket, secrets, time, subprocess as sp, struct, signal
 from pathlib import Path
 from contextlib import contextmanager
 
@@ -96,12 +96,27 @@ def state():
         pass
     return {}
 
+def process_member(pid, group, executable):
+    if type(pid) is not int or pid<=0:
+        return False
+    p=Path('/proc')/str(pid)
+    try:
+        return (p.stat().st_uid==uid and os.readlink(p/'exe')==str(Path(executable).resolve())
+                and (p/'cgroup').read_text()==group)
+    except (FileNotFoundError,ProcessLookupError,PermissionError):
+        return False
+
+def owned(v):
+    return bool(v and process_member(v.get('browser_pid'),v['group'],chrome)
+                and process_member(v.get('x_pid'),v['group'],vnc))
+
 def authorized(v):
-    if not v:
+    if not owned(v):
         return False
     try:
         private_file(live/(v['session']+'.accepted'))
         private_file(live/(v['session']+'.rfb'),stat.S_ISSOCK)
+        private_file(live/(v['session']+'.clip'),stat.S_ISSOCK)
         private_file(live/(v['session']+'.auth'))
         private(profiles/v['profile'])
         return True
@@ -125,35 +140,115 @@ def listing():
     emit(profiles=names,session=v.get('session',''),profile=v.get('profile',''),remaining=v.get('remaining',0),
          memory=v.get('memory',0),cpus=v.get('cpus',0),problem=dependency(),downloads=str(downloads),uid=str(uid))
 
+class ClipboardError(Exception):
+    pass
+
 def xclip():
     p='/usr/bin/xclip'
     if not os.access(p,os.X_OK):
-        fail('CLIPBOARD_MISSING')
+        raise ClipboardError('CLIPBOARD_MISSING')
     st=os.stat(p)
     if st.st_uid or st.st_mode&0o022:
-        fail('UNSAFE')
+        raise ClipboardError('UNSAFE')
     return [p,'-selection','clipboard','-t','UTF8_STRING']
 
 def clipboard_read():
-    import signal
     timed_out=False
     with sp.Popen(xclip()+['-o'],env=env,stdout=sp.PIPE,stderr=sp.DEVNULL) as reader:
         def deadline(*_):
             nonlocal timed_out
             timed_out=True
             reader.kill()
-        signal.signal(signal.SIGALRM,deadline)
+        previous=signal.signal(signal.SIGALRM,deadline)
         signal.alarm(4)
         try:
             data=reader.stdout.read(16385)
         finally:
             signal.alarm(0)
+            signal.signal(signal.SIGALRM,previous)
             reader.kill()
     if timed_out:
-        fail('CLIPBOARD_FAILED')
+        raise ClipboardError('CLIPBOARD_FAILED')
     if len(data)>16384:
-        fail('LIMIT')
+        raise ClipboardError('LIMIT')
     return data
+
+def clipboard_write(data):
+    if not data or len(data)>16384 or b'\0' in data:
+        raise ClipboardError('LIMIT')
+    try:
+        data.decode('utf8','strict')
+        # The X selection owner forks inside the capped worker service,
+        # not in an independent SSH process. Only stdin contains the text.
+        r=sp.run(xclip()+['-i','-silent'],input=data,stdout=sp.DEVNULL,stderr=sp.DEVNULL,
+                 env=env,timeout=4,start_new_session=True)
+        if r.returncode or clipboard_read()!=data:
+            raise ClipboardError('CLIPBOARD_FAILED')
+    except (UnicodeDecodeError,sp.TimeoutExpired):
+        raise ClipboardError('CLIPBOARD_FAILED')
+
+def bounded_recv(conn,limit):
+    data=bytearray()
+    while True:
+        part=conn.recv(min(65536,limit+1-len(data)))
+        if not part:
+            return bytes(data)
+        data.extend(part)
+        if len(data)>limit:
+            raise ClipboardError('LIMIT')
+
+def serve_clipboard(listener):
+    try:
+        conn,_=listener.accept()
+    except BlockingIOError:
+        return
+    with conn:
+        conn.settimeout(2)
+        try:
+            _,peer_uid,_=struct.unpack('3i',conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
+            if peer_uid!=uid or not accepted.exists():
+                raise ClipboardError('DENIED')
+            message=bounded_recv(conn,16385)
+            if message==b'R':
+                response={'text':clipboard_read().decode('utf8','replace')}
+            elif message.startswith(b'W'):
+                clipboard_write(message[1:])
+                response={'written':True}
+            else:
+                raise ClipboardError('DENIED')
+        except ClipboardError as e:
+            response={'error':str(e)}
+        except (OSError,ValueError,sp.SubprocessError):
+            response={'error':'CLIPBOARD_FAILED'}
+        try:
+            conn.sendall(json.dumps(response).encode())
+        except OSError:
+            pass
+
+def clipboard_proxy(message):
+    # The helper has already authenticated UID, profile and accepted session.
+    # The worker owns X access and the only bounded clipboard protocol.
+    private_file(clip,stat.S_ISSOCK)
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(12)
+            conn.connect(str(clip))
+            conn.sendall(message)
+            conn.shutdown(socket.SHUT_WR)
+            result=json.loads(bounded_recv(conn,131072))
+        if 'error' in result:
+            code=result['error']
+            if code not in ('CLIPBOARD_MISSING','CLIPBOARD_FAILED','LIMIT','UNSAFE','DENIED'):
+                fail('UNSAFE')
+            fail(code)
+        if message==b'R' and isinstance(result.get('text'),str):
+            emit(text=result['text'])
+        elif message.startswith(b'W') and result.get('written') is True:
+            emit(written=True)
+        else:
+            fail('CLIPBOARD_FAILED')
+    except (OSError,ValueError,ClipboardError):
+        fail('CLIPBOARD_FAILED')
 
 def idle():
     r=command('/usr/bin/xprintidle')
@@ -355,15 +450,37 @@ def worker():
     data=private(profiles/profile)
     auth=live/(sid+'.auth')
     display=':'+str(1000+secrets.randbelow(30000))
-    env.update(DISPLAY=display,XAUTHORITY=str(auth),XDG_CONFIG_HOME=str(live),XDG_CACHE_HOME=str(data/'cache'))
-    (live/'user-dirs.dirs').write_text('XDG_DOWNLOAD_DIR="$HOME/.distantgaze-browser/downloads"\n')
-    command('/usr/bin/xauth','-f',str(auth),input=('add '+display+' . '+secrets.token_hex(16)+'\n').encode(),check=True)
+    env.update(DISPLAY=display,XAUTHORITY=str(auth),XDG_CACHE_HOME=str(data/'cache'))
     processes=[]
-    def spawn(*args):
-        p=sp.Popen(args,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,env=env)
+    listener=None
+    browser=None
+    desktop=live/(sid+'.desktop')
+    def spawn(*args,environment=None,dedicated=False):
+        p=sp.Popen(args,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,env=environment or env,start_new_session=dedicated)
         processes.append(p)
         return p
     try:
+        private(desktop,True)
+        (desktop/'user-dirs.dirs').write_text('XDG_DOWNLOAD_DIR="$HOME/.distantgaze-browser/downloads"\n')
+        # Chromium's XDG portal registration may migrate its process to an
+        # uncapped systemd scope. It must not reach the user's or host's bus.
+        # Upstream: components/dbus/xdg/systemd.cc, portal.cc and
+        # ui/shell_dialogs/select_file_dialog_linux_portal.cc (in-process dialog).
+        session_bus=desktop/'no-session-bus'
+        system_bus=desktop/'no-system-bus'
+        if os.path.lexists(session_bus) or os.path.lexists(system_bus):
+            fail('UNSAFE')
+        browser_env=dict(env,XDG_RUNTIME_DIR=str(desktop),XDG_CONFIG_HOME=str(desktop),
+                         DBUS_SESSION_BUS_ADDRESS='unix:path='+str(session_bus),
+                         DBUS_SYSTEM_BUS_ADDRESS='unix:path='+str(system_bus),
+                         NO_CHROME_XDG_PORTAL_FILE_DIALOG='1',GTK_USE_PORTAL='0')
+        command('/usr/bin/xauth','-f',str(auth),input=('add '+display+' . '+secrets.token_hex(16)+'\n').encode(),check=True)
+        listener=socket.socket(socket.AF_UNIX)
+        listener.bind(str(clip))
+        os.chmod(clip,0o600)
+        private_file(clip,stat.S_ISSOCK)
+        listener.listen(2)
+        listener.setblocking(False)
         x=spawn(vnc,display,'-auth',str(auth),'-nolisten','tcp','-rfbport','-1','-rfbunixpath',str(sock),
                 '-rfbunixmode','0600','-SecurityTypes','None','-geometry','1440x900','-depth','24','-AlwaysShared','-AcceptSetDesktopSize=0','-SendCutText=0','-AcceptCutText=0')
         for _ in range(80):
@@ -376,7 +493,7 @@ def worker():
             fail('DISPLAY_MISSING')
         private_file(sock,stat.S_ISSOCK)
         private_file(auth)
-        if not no_listener(x.pid):
+        if not process_member(x.pid,group,vnc) or not no_listener(x.pid):
             fail('UNSAFE')
         default=private(data/'Default',True)
         prefs=default/'Preferences'
@@ -398,10 +515,13 @@ def worker():
         finally:
             temp.unlink(missing_ok=True)
         browser=spawn(chrome,'--user-data-dir='+str(data),'--ozone-platform=x11','--no-first-run','--no-default-browser-check',
-                      '--disable-background-networking','--disable-sync','--start-maximized','--window-size=1440,900','about:blank')
+                      '--disable-background-networking','--disable-sync','--start-maximized','--window-size=1440,900','about:blank',
+                      environment=browser_env,dedicated=True)
         for _ in range(100):
             if browser.poll()!=None:
                 fail('SANDBOX_REQUIRED')
+            if not process_member(browser.pid,group,chrome):
+                fail('LIMIT')
             count,unsafe=renderers(cg)
             if count and not unsafe and no_listener(browser.pid):
                 break
@@ -413,6 +533,8 @@ def worker():
         deadline=time.monotonic()+12
         unsafe_since=None
         while browser.poll()==None and x.poll()==None and not stop.exists():
+            if not process_member(browser.pid,group,chrome) or not process_member(x.pid,group,vnc):
+                fail('LIMIT')
             _,unsafe=renderers(cg)
             if unsafe:
                 # A freshly forked renderer can be observed just before its
@@ -430,27 +552,44 @@ def worker():
                 break
             tmp=live/'state.new'
             tmp.write_text(json.dumps(dict(session=sid,profile=profile,display=display,pid=os.getpid(),group=group,
-                                           memory=int(memory),cpus=int(cpus),remaining=left)))
+                                           browser_pid=browser.pid,x_pid=x.pid,memory=int(memory),cpus=int(cpus),remaining=left)))
             tmp.replace(live/'state')
+            if accepted.exists():
+                serve_clipboard(listener)
             time.sleep(1)
     finally:
+        if listener is not None:
+            listener.close()
         for p in reversed(processes):
             if p.poll()==None:
-                p.terminate()
+                # Chromium has its own process session; terminate only this
+                # launched group while its Popen identity is still alive.
+                try:
+                    if p is browser and os.getpgid(p.pid)==p.pid:
+                        os.killpg(p.pid,signal.SIGTERM)
+                    else:
+                        p.terminate()
+                except ProcessLookupError:
+                    pass
                 try:
                     p.wait(timeout=4)
                 except sp.TimeoutExpired:
-                    p.kill()
+                    if p is browser and os.getpgid(p.pid)==p.pid:
+                        os.killpg(p.pid,signal.SIGKILL)
+                    else:
+                        p.kill()
                     p.wait()
-        (live/'state').unlink(missing_ok=True)
-        for p in (auth,sock,stop,accepted):
+        for p in (live/'state',live/'state.new',auth,sock,clip,stop,accepted):
             p.unlink(missing_ok=True)
+        if desktop.exists() and shutil.rmtree.avoids_symlink_attacks:
+            private(desktop)
+            shutil.rmtree(desktop)
 
 def main():
     if not uid or uid!=os.geteuid() or str(uid)!=expected or home.resolve()!=home:
         fail('DENIED')
     private(base,True)
-    global profiles,downloads,sock,stop,accepted
+    global profiles,downloads,sock,clip,stop,accepted
     profiles=private(base/'profiles',True)
     downloads=private(base/'downloads',True)
     if not runtime.is_dir():
@@ -458,6 +597,7 @@ def main():
     private(runtime)
     private(live,True)
     sock=live/(sid+'.rfb')
+    clip=live/(sid+'.clip')
     stop=live/(sid+'.stop')
     accepted=live/(sid+'.accepted')
     if action=='worker':
@@ -507,11 +647,18 @@ def main():
                     reason=error.read_text()
                     error.unlink()
                     fail(reason)
-                if state().get('session')==sid:
+                current=state()
+                if current.get('session')==sid:
+                    if not owned(current):
+                        stop.touch()
+                        fail('LIMIT')
                     emit(ready=True)
                     if sys.stdin.buffer.readline(8)!=b'accept\n':
                         stop.touch()
                         return
+                    if not owned(state()):
+                        stop.touch()
+                        fail('LIMIT')
                     accepted.touch()
                     break
                 time.sleep(.1)
@@ -521,27 +668,14 @@ def main():
         elif v.get('session')!=sid or v.get('profile')!=profile or not authorized(v):
             fail('DENIED')
         elif action in ('clipboard','clipboard-write'):
-            env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))
             if action=='clipboard':
-                emit(text=clipboard_read().decode('utf8','replace'))
+                clipboard_proxy(b'R')
                 return
-            writer=xclip()
             emit(ready=True)
             data=sys.stdin.buffer.read(16385)
             if not data or len(data)>16384 or b'\0' in data:
                 fail('LIMIT')
-            try:
-                data.decode('utf8','strict')
-                # xclip forks as the X selection owner. It releases on a
-                # subsequent owner change or termination of this private X
-                # display; data stays in memory and travels only on stdin.
-                r=sp.run(writer+['-i','-silent'],input=data,stdout=sp.DEVNULL,stderr=sp.DEVNULL,
-                         env=env,timeout=4,start_new_session=True)
-                if r.returncode or clipboard_read()!=data:
-                    fail('CLIPBOARD_FAILED')
-            except (UnicodeDecodeError,sp.TimeoutExpired):
-                fail('CLIPBOARD_FAILED')
-            emit(written=True)
+            clipboard_proxy(b'W'+data)
             return
         elif action=='resize':
             env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))

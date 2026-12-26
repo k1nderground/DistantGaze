@@ -93,7 +93,10 @@ The supported agentless Linux adapter requires an unprivileged user, systemd
 user manager with D-Bus and working cgroup v2 memory/CPU controllers,
 `/usr/bin/python3` (3.9+), `/usr/lib/chromium/chromium`, Xtigervnc with private
 Unix socket support, xauth, xrandr, xprintidle and system libX11; xclip enables explicit
-clipboard reads. Chromium's renderer sandbox must be demonstrably active.
+clipboard reads and writes. Chromium's renderer sandbox must be demonstrably active.
+The browser uses a private desktop runtime without shared D-Bus portals or
+system desktop integration; file dialogs use Chromium's own fallback. This
+prevents Chromium from migrating into an uncapped desktop app scope.
 No system package installation, sudo, Docker, external graphic port or remote
 debugging server is used by DistantGaze. Other distro/browser layouts are
 not silently substituted; the tab reports missing prerequisites.
