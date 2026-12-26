@@ -63,3 +63,51 @@ func TestMigrationRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestT38ServerTabOrderAndPreferencesPersist(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.sqlite")
+	s, e := Open(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ids := []string{}
+	for _, name := range []string{"first", "second", "third"} {
+		v, e := s.SaveProfile("", 0, Config{Name: name, Host: "127.0.0.1", Port: 22, Username: "fixture", Auth: "password", Timeout: 10}, "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		ids = append(ids, v.ID)
+	}
+	for _, i := range []int{2, 0, 1} {
+		if e = s.Workspace(ids[i], 42, false); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e = s.MoveWorkspace(ids[1], -1); e != nil {
+		t.Fatal(e)
+	}
+	current, e := s.Settings()
+	if e != nil {
+		t.Fatal(e)
+	}
+	density, motion := "compact", true
+	if _, e = s.Save(Patch{Expected: current.Revision, Density: &density, ReducedMotion: &motion}); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s, e = Open(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	v, e := s.Profiles("")
+	if e != nil || len(v) != 3 || v[0].ID != ids[2] || v[1].ID != ids[1] || v[2].ID != ids[0] || !v[1].Active {
+		t.Fatal("tab order or selection lost", e)
+	}
+	settings, e := s.Settings()
+	if e != nil || settings.Density != "compact" || !settings.ReducedMotion {
+		t.Fatal("preferences lost", e)
+	}
+}
