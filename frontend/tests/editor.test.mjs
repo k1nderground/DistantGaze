@@ -93,3 +93,12 @@ test('Semantic completion only applies an exact same-line range at requested car
  assert.equal(validCompletionRange({...valid,startColumn:9,endColumn:10},caret,12),false)
  assert.equal(validCompletionRange({...valid,endColumn:50},caret,12),false)
 })
+
+import {definitionEntries} from '../src/editorDefinition.ts'
+test('LSP definition toolbar and native provider share Location/LocationLink selection targets',()=>{
+ const symbol={start:{line:2,character:8},end:{line:2,character:15}},container={start:{line:0,character:0},end:{line:5,character:0}}
+ const uri='file:///home/dev/pkg/library.py'
+ assert.deepEqual(definitionEntries([{targetUri:uri,targetRange:container,targetSelectionRange:symbol}]),[{uri,range:symbol}])
+ assert.deepEqual(definitionEntries({uri,range:symbol}),[{uri,range:symbol}])
+ assert.deepEqual(definitionEntries([{targetRange:container},{uri}]),[])
+})

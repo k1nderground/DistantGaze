@@ -17,6 +17,7 @@ type View=import('monaco-editor').editor.ICodeEditorViewState
 type Doc={sourceDraft?:string,formatChanged?:boolean,draftTimer?:number,path:string,model:Model,base:string,format:TextFormat,version:string,readonly:boolean,conflict?:{text:string,version:string,format:TextFormat}|null,viewState?:View|null,err?:string,saving:boolean,draft:string,revision:number,draftPending?:Promise<unknown>}
 type Draft={formatChanged?:boolean,path:string,base:string,text:string,version:string,encoding:TextFormat['encoding'],eol:TextFormat['eol']}
 type Request={path:string,id:number}
+type DefinitionView={doc:Doc,version:number,position:Position,session:LspSession,locations:languages.Location[]}
 type CompletionView={doc:Doc,version:number,position:Position,session:LspSession,items:languages.CompletionItem[],incomplete?:boolean}
 type Props={remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void}
 const LIMIT=8<<20
@@ -53,6 +54,9 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const [problemPanel,setProblemPanel]=useState(false)
  const [lspStatus,setLspStatus]=useState('')
  const [completion,setCompletion]=useState<CompletionView>()
+ const [definitions,setDefinitions]=useState<DefinitionView>()
+ const [defining,setDefining]=useState(false)
+ const definitionCancel=useRef<CancellationTokenSource|null>(null)
  const [completing,setCompleting]=useState(false)
  const completionCancel=useRef<CancellationTokenSource|null>(null)
  const [renamePreview,setRenamePreview]=useState<{doc:Doc,modelVersion:number,remoteVersion:string,edits:RenameEdit['edits']}[]>()
@@ -101,6 +105,34 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  }
  function attach(d:Doc){for(const session of sessions.current.values())session.attach(d.model)}
  function detach(d:Doc){for(const session of sessions.current.values())session.detach(d.model)}
+ function cancelDefinition(){
+  definitionCancel.current?.cancel();definitionCancel.current?.dispose();definitionCancel.current=null
+  setDefining(false);setDefinitions(undefined)
+ }
+ async function navigateDefinition(location:languages.Location,results:DefinitionView){
+  const r=current.current.remote
+  if(!current.current.ready||!results.session.active||!results.session.owns(results.doc.model)||results.doc.model.getVersionId()!==results.version||location.uri.scheme!=='dg'||location.uri.authority!==modelAuthority(r)||!results.session.contains(location.uri.path)){setLspStatus(t.CONFLICT);return}
+  const target=await open(location.uri.path)
+  if(!target||target.model.isDisposed()||current.current.remote.sid!==r.sid||current.current.remote.generation!==r.generation){setLspStatus(text(lang,'Не удалось открыть определение.','Unable to open definition.'));return}
+  setDefinitions(undefined)
+  requestReveal(target,location.range)
+ }
+ async function toolbarDefinition(){
+  const d=selected,p=editor.current?.getPosition(),session=lsp
+  if(!d||!p||!session)return
+  cancelDefinition();const source=new monaco.CancellationTokenSource()
+  definitionCancel.current=source;const version=d.model.getVersionId()
+  setDefining(true);setLspStatus('')
+  try{
+   const locations=await session.definitionLocations(d.model,p,source.token)
+   if(definitionCancel.current!==source||source.token.isCancellationRequested)return
+   if(!locations){setLspStatus(text(lang,'Определение недоступно или документ изменился.','Definition unavailable or document changed.'));return}
+   if(!locations.length){setLspStatus(text(lang,'Сервер языка не нашёл определения в этом пространстве.','Language server found no definition in this workspace.'));return}
+   const view:DefinitionView={doc:d,version,position:p,session,locations}
+   if(locations.length===1)await navigateDefinition(locations[0],view)
+   else setDefinitions(view)
+  }finally{if(definitionCancel.current===source){definitionCancel.current=null;source.dispose();setDefining(false)}}
+ }
  function cancelCompletion(){
   completionCancel.current?.cancel();completionCancel.current?.dispose();completionCancel.current=null
   setCompleting(false);setCompletion(undefined)
@@ -134,7 +166,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
    setCompletion(now=>now&&now.doc===c.doc&&now.version===c.version?{...now,items:now.items.map(x=>x===item?resolved:x)}:now)
   })
  }
- useEffect(()=>{cancelCompletion()},[active,selected?.revision,selected?.model,position.lineNumber,position.column,ready])
+ useEffect(()=>{cancelCompletion();cancelDefinition()},[active,selected?.revision,selected?.model,position.lineNumber,position.column,ready])
  useEffect(()=>{editor.current?.updateOptions({wordBasedSuggestions:lsp?'off':'currentDocument'})},[lsp,selected?.model])
  const saveRef=useRef<()=>void>(()=>{});saveRef.current=()=>{if(selected)void save(selected)}
  const autosaveRef=useRef<()=>void>(()=>{});autosaveRef.current=()=>{if(selected&&autosave==='blur'&&isDirty(selected)&&!selected.conflict&&selected.conflict!==null)void save(selected,undefined,true)}
@@ -155,7 +187,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
   theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']})
   monaco.editor.setTheme(document.documentElement.dataset.theme==='dark'?'vs-dark':'vs')
   const problems=monaco.editor.onDidChangeMarkers(()=>setMarkers([...docs.current.values()].flatMap(d=>monaco.editor.getModelMarkers({resource:d.model.uri})).slice(0,200)))
-  return ()=>{completionCancel.current?.cancel();completionCancel.current?.dispose();opener.dispose();for(const session of sessions.current.values())void session.stop();sessions.current.clear();spelling.current?.terminate();for(const d of docs.current.values())clearTimeout(d.draftTimer);problems.dispose();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
+  return ()=>{definitionCancel.current?.cancel();definitionCancel.current?.dispose();completionCancel.current?.cancel();completionCancel.current?.dispose();opener.dispose();for(const session of sessions.current.values())void session.stop();sessions.current.clear();spelling.current?.terminate();for(const d of docs.current.values())clearTimeout(d.draftTimer);problems.dispose();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
  },[])
  useEffect(()=>{
   const e=editor.current;if(!e)return
@@ -470,7 +502,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
    {lsp&&<>
     <button disabled={!lsp.capabilities.completionProvider} onClick={()=>void semanticCompletion()}>{text(lang,'Подсказки','Complete')}</button>
     <button disabled={!lsp.capabilities.hoverProvider} onClick={()=>void editorAction('editor.action.showHover')}>Hover</button>
-    <button disabled={!lsp.capabilities.definitionProvider} onClick={()=>void editorAction('editor.action.revealDefinition')}>{text(lang,'Определение','Definition')}</button>
+    <button disabled={!lsp.capabilities.definitionProvider} onClick={()=>void toolbarDefinition()}>{text(lang,'Определение','Definition')}</button>
     <button disabled={!lsp.capabilities.referencesProvider} onClick={()=>void editorAction('editor.action.referenceSearch.trigger')}>{text(lang,'Ссылки','References')}</button>
     <button disabled={!lsp.capabilities.signatureHelpProvider} onClick={()=>void editorAction('editor.action.triggerParameterHints')}>{text(lang,'Сигнатура','Signature')}</button>
     <button disabled={selected.readonly||!lsp.capabilities.documentFormattingProvider} onClick={()=>void editorAction('editor.action.formatDocument')}>{text(lang,'Формат','Format')}</button>
@@ -479,6 +511,10 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
    <label><input type="checkbox" checked={spell} onChange={e=>setSpell(e.target.checked)}/>Spell RU/EN</label>
    {spell&&<button onClick={addWord}>{text(lang,'Моё слово','Custom word')}</button>}
    {spellStatus&&<span>{spellStatus}</span>}
+  </div>}
+  {(defining||definitions)&&<div className="semanticCompletion" aria-label={text(lang,'Определения сервера языка','Remote language server definitions')}>
+   <div className="bar"><strong>{text(lang,'Определения','Definitions')} {definitions?'('+definitions.locations.length+')':''}</strong><button onClick={cancelDefinition}>{t.close}</button></div>
+   {defining?<p role="status">{text(lang,'Запрос к серверу языка…','Requesting language server…')}</p>:definitions?.locations.map((location,i)=><button key={i} title={location.uri.path} onClick={()=>void navigateDefinition(location,definitions)}><strong>{filename(location.uri.path)}:{location.range.startLineNumber}:{location.range.startColumn}</strong><small>{location.uri.path}</small></button>)}
   </div>}
   {(completing||completion)&&<div className="semanticCompletion" aria-label={text(lang,'Подсказки сервера языка','Remote language server suggestions')}>
    <div className="bar"><strong>{text(lang,'Remote LSP · Подсказки','Remote LSP · Completions')} {completion?'('+completion.items.length+')':''}</strong>

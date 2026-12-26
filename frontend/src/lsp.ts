@@ -3,6 +3,7 @@ import {workspaceSocket} from './api.ts'
 import {modelAuthority} from './editorIdentity.ts'
 import {lspInitialize} from './lspInitialize.ts'
 import {validCompletionRange} from './editorCompletion.ts'
+import {definitionEntries} from './editorDefinition.ts'
 export {modelAuthority} from './editorIdentity.ts'
 import type {Remote} from './generated.ts'
 import type {editor,languages,Position,CancellationToken,IDisposable,IRange} from 'monaco-editor'
@@ -211,16 +212,8 @@ export class LspSession {
    if(!x?.contents)return undefined
    return {contents:(Array.isArray(x.contents)?x.contents:[x.contents]).map(markdown),range:range(x.range)}
   }}))
-  const locations=(x:any)=>{
-   const out:languages.Location[]=[]
-   for(const target of array(Array.isArray(x)?x:x?[x]:[])){
-    const uri=this.target(target.targetUri??target.uri),r=range(target.targetSelectionRange??target.range??target.targetRange)
-    if(uri&&r)out.push({uri,range:r})
-   }
-   return out
-  }
-  if(cap.definitionProvider)this.providers.push(monaco.languages.registerDefinitionProvider(selector,{provideDefinition:async(model,p,token)=>locations(await this.forModel('textDocument/definition',model,{position:position(p)},token))}))
-  if(cap.referencesProvider)this.providers.push(monaco.languages.registerReferenceProvider(selector,{provideReferences:async(model,p,context,token)=>locations(await this.forModel('textDocument/references',model,{position:position(p),context},token))}))
+  if(cap.definitionProvider)this.providers.push(monaco.languages.registerDefinitionProvider(selector,{provideDefinition:(model,p,token)=>this.definitionLocations(model,p,token)}))
+  if(cap.referencesProvider)this.providers.push(monaco.languages.registerReferenceProvider(selector,{provideReferences:async(model,p,context,token)=>this.locationResults(await this.forModel('textDocument/references',model,{position:position(p),context},token))}))
   if(cap.signatureHelpProvider)this.providers.push(monaco.languages.registerSignatureHelpProvider(selector,{
    signatureHelpTriggerCharacters:cap.signatureHelpProvider.triggerCharacters,
    provideSignatureHelp:async(model,p,token)=>{
@@ -231,6 +224,19 @@ export class LspSession {
    }
   }))
   if(cap.documentFormattingProvider)this.providers.push(monaco.languages.registerDocumentFormattingEditProvider(selector,{displayName:'Remote LSP',provideDocumentFormattingEdits:async(model,options,token)=>array(await this.forModel('textDocument/formatting',model,{options},token)).map(edit).filter((x):x is NonNullable<ReturnType<typeof edit>>=>!!x)}))
+ }
+ private locationResults(value:any):languages.Location[]{
+  const out:languages.Location[]=[]
+  for(const entry of definitionEntries(value)){
+   const uri=this.target(entry.uri),r=range(entry.range)
+   if(uri&&r)out.push({uri,range:r})
+  }
+  return out
+ }
+ async definitionLocations(model:Model,p:Position,token?:CancellationToken):Promise<languages.Location[]|undefined>{
+  if(!this.capabilities.definitionProvider||!this.owns(model))return undefined
+  const value=await this.forModel('textDocument/definition',model,{position:position(p)},token)
+  return value===undefined?undefined:this.locationResults(value)
  }
  async referencePaths(model:Model,p:Position):Promise<string[]>{
   if(!this.capabilities.referencesProvider)return []
