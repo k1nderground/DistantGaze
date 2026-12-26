@@ -8,3 +8,8 @@
 .transferQueue progress { width:100%; }
 .transferPath { overflow-wrap:anywhere; word-break:break-word; }
 .transferQueue dialog label { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:.4rem 0; }
+.snapshotBanner { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; padding:.55rem .8rem; border-bottom:1px solid var(--border); background:var(--panel); }
+.snapshotBanner div { flex:1 1 16rem; min-width:0; }
+.snapshotBanner small { display:block; overflow-wrap:anywhere; }
+.pendingTerminals span { display:inline-flex; max-width:100%; align-items:center; }
+.pendingTerminals span button:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:24rem; }

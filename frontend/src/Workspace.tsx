@@ -1,5 +1,5 @@
 import {useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
-import {type Remote,type Entry,type Layout,type Profile,type GitStatus} from './generated.ts'
+import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
@@ -18,7 +18,8 @@ import './workspace.css'
 import {adaptive,subscribe,watchState} from './sync.ts'
 import {Logs,Agent} from './Audit.tsx'
 
-const initial:Layout={browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+const initial:Layout={schemaVersion:2,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+type Tool='properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`
 type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'
@@ -26,7 +27,10 @@ const stamp=(n:number,lang:string)=>new Date(n*1000).toLocaleString(lang)
 export function Workspace({profile,remote,active,lang,disconnect,disconnected,onDocs}:Props){
  const t=words(lang)
  const [layout,setLayout]=useState(initial)
- const [loaded,setLoaded]=useState(false)
+ const [loaded,setLoaded]=useState(false),[pendingSnapshot,setPendingSnapshot]=useState<Layout>(),[restoring,setRestoring]=useState(false),[snapshotConflict,setSnapshotConflict]=useState(false)
+ const snapshotRevision=useRef(0),savedSnapshot=useRef(''),snapshotFlight=useRef(false),restoreSerial=useRef(0)
+ const [snapshotTick,bumpSnapshot]=useState(0),[restoreEditor,setRestoreEditor]=useState<{id:number,editors:LayoutEditor[],active:string}>(),[restoreConsole,setRestoreConsole]=useState<{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number}>()
+ const [toolMeta,setToolMeta]=useState<Record<string,LayoutTool>>({})
  const [entries,setEntries]=useState<Entry[]>([])
  const [home,setHome]=useState('')
  const [address,setAddress]=useState('')
@@ -47,7 +51,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const [gitStatus,setGitStatus]=useState<GitStatus>()
  const [browsers,tabs]=useState<string[]>([])
  const [dockers,setDockers]=useState<string[]>([])
- const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`>('properties')
+ const [tool,setTool]=useState<Tool>('properties')
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
@@ -81,17 +85,18 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
   const timer=setTimeout(()=>retry(n=>n+1),30000)
   return ()=>clearTimeout(timer)
  },[ready,enabled,watching,path,retryWatch])
- const update=(patch:Partial<Layout>)=>setLayout(l=>({...l,...patch}))
+ const update=(patch:Partial<Layout>)=>setLayout(l=>{const n={...l,...patch};return JSON.stringify(n)===JSON.stringify(l)?l:n})
+ const toolSnapshot=(v:LayoutTool)=>setToolMeta(old=>JSON.stringify(old[v.id])===JSON.stringify(v)?old:{...old,[v.id]:v})
  const refresh=useCallback(async(dir?:string,poll=false,direction?:Direction)=>{
   const r=current.current
-  if(r.state!=='ready'||r.stale||poll&&reading.current)return
+  if(r.state!=='ready'||r.stale||poll&&reading.current)return false
   reading.current?.abort()
   const ctrl=new AbortController();reading.current=ctrl
   if(!poll){setLoading(true);setError('')}
   try{
    const previous=currentLayout.current.path
    const next=await nav.current.load(()=>list(r,dir??previous,ctrl.signal,poll),ctrl.signal,previous,direction)
-   if(!next||ctrl.signal.aborted)return
+   if(!next||ctrl.signal.aborted)return false
    if(next.path!==currentLayout.current.path||!poll){
     setAddress(next.path);update({path:next.path});setResults(undefined);if(!poll&&next.path!==currentLayout.current.path)setSummary('')
     if(next.path!==currentLayout.current.path){
@@ -102,32 +107,69 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
    setEntries(next.items);setHome(next.home)
    const present=new Set(next.items.map(e=>e.path));setSelected(old=>old.filter(p=>present.has(p)))
    if(!poll){const data=await run<History>(r,{action:'history'},{signal:ctrl.signal});if(!ctrl.signal.aborted)setHistory(data)}
-  }catch(e){if(!ctrl.signal.aborted){if(!poll)setAddress(currentLayout.current.path);setError(message(words(lang),e))}}
+   return true
+  }catch(e){if(!ctrl.signal.aborted){if(!poll)setAddress(currentLayout.current.path);setError(message(words(lang),e))}return false}
   finally{if(reading.current===ctrl){reading.current=null;setLoading(false)}}
  },[lang])
  const transfers=useTransfers({remote,t,refresh,report:setError})
+ const snapshotScope=`${remote.sid}:${remote.generation}`
+ const currentScope=useRef(snapshotScope);currentScope.current=snapshotScope
+ async function readSnapshot(signal?:AbortSignal){
+  const scope=snapshotScope, r=current.current
+  setLoaded(false);setPendingSnapshot(undefined);setSnapshotConflict(false);savedSnapshot.current=''
+  try{const state=await run<Partial<Layout>>(r,{action:'load'},{signal});if(signal?.aborted||currentScope.current!==scope)return
+   snapshotRevision.current=state.revision??0
+   if(state.path){setPendingSnapshot({...initial,...state});return}
+   setLoaded(true);void refresh('')
+  }catch(e){if(!signal?.aborted&&currentScope.current===scope){setError(message(t,e));setSnapshotConflict(true);setLoaded(true);void refresh('')}}
+ }
  useEffect(()=>{
-  if(remote.stale)return
+  if(!ready)return
   cache.current.clear()
-  const ctrl=new AbortController()
-  run<Partial<Layout>>(current.current,{action:'load'},{signal:ctrl.signal}).then(l=>{
-   if(ctrl.signal.aborted)return
-   if(!loaded)tabs(Array.from({length:Math.min(4,l.browserTabs||0)},()=>crypto.randomUUID()))
-   setLayout({...initial,...l,path:currentLayout.current.path,favorites:l.favorites??[]});setLoaded(true)
-   void refresh(l.path??'')
-  }).catch(()=>{if(!ctrl.signal.aborted){setLoaded(true);void refresh()}})
+  const ctrl=new AbortController();void readSnapshot(ctrl.signal)
   return ()=>{ctrl.abort();reading.current?.abort();operation.current?.abort();clearTimeout(timer.current)}
- },[remote.sid,remote.generation,remote.stale])
+ },[snapshotScope,ready])
+ async function applySnapshot(restore:boolean){
+  const saved=pendingSnapshot,scope=snapshotScope;if(!saved||!ready)return
+  setPendingSnapshot(undefined);setSnapshotConflict(false);setRestoring(true)
+  if(restore){
+   const tools=saved.tools?.length?saved.tools:Array.from({length:Math.min(4,saved.browserTabs??0)},()=>({id:crypto.randomUUID(),kind:'browser' as const}))
+   // Existing live panels/buffers win when reconnecting. Never dispose an
+   // editor, terminal or browser solely because a persisted descriptor differs.
+   const mergedBrowsers=[...new Set([...browsers,...tools.filter(x=>x.kind==='browser').map(x=>x.id)])].slice(0,4)
+   const mergedDockers=[...new Set([...dockers,...tools.filter(x=>x.kind==='docker').map(x=>x.id)])].slice(0,6)
+   tabs(mergedBrowsers);setDockers(mergedDockers);setToolMeta(old=>({...Object.fromEntries(tools.map(x=>[x.id,x])),...old}))
+   const selectedTool=saved.tool??'properties';setTool((selectedTool.startsWith('browser-')&&!mergedBrowsers.includes(selectedTool.slice(8))||selectedTool.startsWith('docker-')&&!mergedDockers.includes(selectedTool.slice(7))?'properties':selectedTool) as Tool)
+   setFocus(saved.focus??'');collapse(saved.collapsed??'')
+   // A previous Bash integration confirmation is not permission to start a
+   // shell. Terminal descriptors are inert until a separate user click.
+   setLayout(old=>({...initial,...saved,path:old.path,editors:old.editors,activeEditor:old.activeEditor,terminals:old.terminals,activeTerminal:old.activeTerminal}))
+   const id=++restoreSerial.current;setRestoreConsole({id,terminals:saved.terminals??[],split:saved.terminalSplit??'single',active:saved.activeTerminal??0})
+   const editors=saved.editors??[];if(editors.length)setRestoreEditor({id,editors,active:saved.activeEditor??''})
+   const ok=await refresh(saved.path);if(currentScope.current!==scope)return
+   if(!ok){await refresh('');if(currentScope.current===scope)setError(lang==='ru'?'Сохранённая папка недоступна; открыт начальный каталог.':'Saved directory unavailable; opened starting directory.')}
+   if(!editors.length)setRestoring(false)
+  }else{await refresh(currentLayout.current.path||'');if(currentScope.current!==scope)return;setRestoring(false)}
+  if(currentScope.current===scope)setLoaded(true)
+ }
  useEffect(()=>{
   if(!ready){setRequest(undefined);setClipboard(undefined);operation.current?.abort();return}
   if(!active||!loaded)return
   return adaptive(current.current,4500,async()=>{if(!busy&&!results)await refresh(undefined,true)})
  },[ready,active,loaded,busy,results,refresh])
+ const snapshotValue:Layout={...layout,schemaVersion:2,revision:0,browserTabs:browsers.length,focus,collapsed,tool,tools:[...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
+ const snapshotKey=JSON.stringify(snapshotValue),latestSnapshot=useRef(snapshotKey);latestSnapshot.current=snapshotKey
+ async function persistSnapshot(){
+  if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
+  const scope=snapshotScope,r=current.current,key=snapshotKey; snapshotFlight.current=true
+  try{const v=await run<{revision:number}>(r,{action:'save',layout:{...snapshotValue,revision:snapshotRevision.current}});if(currentScope.current!==scope)return;snapshotRevision.current=v.revision;savedSnapshot.current=key}
+  catch(e){if(currentScope.current===scope){setSnapshotConflict(true);setError(message(t,e))}}
+  finally{snapshotFlight.current=false;if(currentScope.current===scope&&latestSnapshot.current!==key)bumpSnapshot(n=>n+1)}
+ }
  useEffect(()=>{
-  if(!loaded||!path||!ready)return
-  const id=setTimeout(()=>void run(current.current,{action:'save',layout:{...layout,browserTabs:browsers.length}}).catch(e=>setError(message(t,e))),400)
-  return ()=>clearTimeout(id)
- },[layout,loaded,ready,browsers])
+  if(!loaded||!path||!ready||restoring||snapshotConflict)return
+  const id=setTimeout(()=>void persistSnapshot(),650);return()=>clearTimeout(id)
+ },[snapshotKey,loaded,ready,restoring,snapshotConflict,snapshotTick])
  useEffect(()=>{
   if(!viewport.current)return
   const obs=new ResizeObserver(([r])=>setBounds([r.contentRect.width,r.contentRect.height]))
@@ -260,13 +302,16 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
    {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
    {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
+   <button disabled={!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot()}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
    <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
    <button className="danger" disabled={disconnected} onClick={disconnect}>{disconnected?(lang==='ru'?'SSH отключён':'SSH disconnected'):t.close+' SSH'}</button>
   </div>
+  {pendingSnapshot&&<div className="snapshotBanner" role="status"><div><strong>{lang==='ru'?'Восстановить рабочее пространство?':'Restore workspace?'}</strong><small>{pendingSnapshot.path} · {pendingSnapshot.editors?.length??0} {lang==='ru'?'файлов':'files'} · {pendingSnapshot.terminals?.length??0} {lang==='ru'?'терминалов (без запуска)':'terminal descriptors (not started)'}</small></div><button onClick={()=>void applySnapshot(true)}>{t.restore}</button><button onClick={()=>void applySnapshot(false)}>{lang==='ru'?'Продолжить без восстановления':'Continue without restoring'}</button></div>}
+  {snapshotConflict&&<div className="snapshotBanner"><span>{lang==='ru'?'Снимок не сохранён. Проверьте текущую версию.':'Snapshot not saved. Check the current version.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.reload}</button></div>}
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
   <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
    <section className="explorerPane" onKeyDown={key}>
-    <fieldset disabled={!ready||busy||loading}>
+    <fieldset disabled={!ready||busy||loading||!loaded}>
      <div className="bar">
       {btn(t.back,'←',()=>travel(true),!nav.current.back.length)}{btn(t.forward,'→',()=>travel(false),!nav.current.forward.length)}
       {btn(t.up,'↑',()=>go(parent(path)),path==='/')}{btn(t.home,'⌂',()=>go(home))}
@@ -356,10 +401,10 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
       <button disabled={!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>＋ Chrome</button></div>
      <MonitorPane remote={remote} lang={lang} show={tool==='monitor'} active={active}/>
      <TunnelsPane remote={remote} profile={profile} lang={lang} show={tool==='tunnels'} active={active}/>
-     {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} show={active&&tool==='browser-'+id} close={()=>{tabs(old=>old.filter(x=>x!==id));setTool('properties')}}/>)}
-     {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} show={tool==='docker-'+id} active={active}/>)}
+     {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>{tabs(old=>old.filter(x=>x!==id));setTool('properties')}}/>)}
+     {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} restored={toolMeta[id]} onSnapshot={(context,project)=>toolSnapshot({id,kind:'docker',context,project})} show={tool==='docker-'+id} active={active}/>)}
      <GitPane remote={remote} path={path} lang={lang} show={tool==='git'} active={active} pinned={layout.gitPinned} onPin={p=>update({gitPinned:p})} onStatus={setGitStatus} edit={edit}/>
-     <Editor track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs}/>
+     <Editor track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
      {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool==='git'||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
@@ -368,7 +413,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
       <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
     </section>
     {divider(true)}
-    {!remote.stale&&<Console consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}}/>}
+    {!remote.stale&&<Console consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}} restore={restoreConsole} onSnapshot={(terminals,terminalSplit,activeTerminal)=>update({terminals,terminalSplit,activeTerminal})}/>}
    </div>
   </div>
   {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}
