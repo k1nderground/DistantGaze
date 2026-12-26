@@ -437,7 +437,7 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 			} else if g.Mode != "" && g.Mode != "ff-only" {
 				return nil, Invalid
 			}
-			args = []string{"pull", strategy, "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", g.Remote, g.Ref}
+			args = []string{"pull", strategy, "--no-tags", "--no-prune", "--no-recurse-submodules", g.Remote, g.Ref}
 		case "push":
 			if state.Unborn || state.Detached || !validGitRef(g.Ref) || strings.HasPrefix(g.Ref, "refs/") {
 				return nil, Invalid

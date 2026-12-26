@@ -106,7 +106,8 @@ func TestGitSyntheticFixture(t *testing.T) {
 		return x
 	}
 	primary, linked := discover(path.Join(root, "primary")), discover(path.Join(root, "linked"))
-	if primary.ID == linked.ID || primary.CommonDir != linked.CommonDir {
+	clean := discover(path.Join(root, "clean"))
+	if clean.ID == linked.ID || clean.CommonDir != linked.CommonDir {
 		t.Fatal("linked worktree identity/lock mismatch")
 	}
 	if st := status(primary); st.Ahead != 1 || st.Behind != 1 || !st.MutationReady {
