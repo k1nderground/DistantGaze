@@ -47,6 +47,7 @@ type Activity struct {
 	Exit      *int      `json:"exit"`
 }
 type Space struct {
+	agent                          agentState
 	user, arch                     string
 	cliSlots                       chan struct{}
 	previews                       map[string]*composePreview
@@ -331,6 +332,12 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	}
 	if finish := s.beginEvent(r); finish != nil {
 		defer func() { finish(err) }()
+	}
+	if strings.HasPrefix(r.Action, "audit-") {
+		return s.auditRequest(ctx, r)
+	}
+	if strings.HasPrefix(r.Action, "agent-") {
+		return s.agentRequest(ctx, r)
 	}
 	if r.Action == "docker" {
 		return s.dockerRun(ctx, r, stream)

@@ -64,7 +64,7 @@ func (l Log) Begin(now time.Time, module, action string, passive bool) (Span, er
 		}
 		id = identity.ID()
 		day = now.Format(time.DateOnly)
-		_, e = tx.Exec("INSERT INTO log_sessions VALUES(?,?,?,?)", l.Scope, id, day, now.UnixMilli())
+		_, e = tx.Exec("INSERT INTO log_sessions(scope,id,day,last) VALUES(?,?,?,?)", l.Scope, id, day, now.UnixMilli())
 	} else if !passive {
 		_, e = tx.Exec("UPDATE log_sessions SET last=max(last,?) WHERE id=?", now.UnixMilli(), id)
 	}
@@ -98,6 +98,11 @@ func (s Span) write(tx *sql.Tx, phase string) error {
 	_, e = tx.Exec("INSERT OR IGNORE INTO log_events(session,correlation,phase,line) VALUES(?,?,?,?)", s.event.Session, s.event.Correlation, phase, string(b))
 	if e != nil {
 		return e
+	}
+	if phase == "end" {
+		if _, e = tx.Exec("UPDATE log_sessions SET completed=max(completed,?) WHERE id=?", s.event.Time.UnixMilli(), s.event.Session); e != nil {
+			return e
+		}
 	}
 	_, e = tx.Exec("INSERT OR IGNORE INTO log_dirty VALUES(?,?)", s.log.Scope, s.day)
 	if e != nil {
@@ -173,14 +178,18 @@ func Maintain(db *sql.DB, now time.Time, restart bool) error {
 	defer mu.Unlock()
 	if restart {
 		// Resolve interrupted spans explicitly without inventing success.
-		_, e := db.Exec(`INSERT OR IGNORE INTO log_dirty SELECT scope,day FROM log_sessions;
+		_, e := db.Exec("UPDATE log_sessions SET completed=? WHERE id IN (SELECT session FROM log_events a WHERE phase='start' AND NOT EXISTS(SELECT 1 FROM log_events z WHERE z.phase='end' AND z.correlation=a.correlation))", now.UnixMilli())
+		if e != nil {
+			return e
+		}
+		_, e = db.Exec(`INSERT OR IGNORE INTO log_dirty SELECT scope,day FROM log_sessions;
  INSERT OR IGNORE INTO log_events(session,correlation,phase,line)
  SELECT session,correlation,'end',json_set(line,'$.result','UNKNOWN','$.time',?,'$.eventId',lower(hex(randomblob(16)))) FROM log_events WHERE phase='start'`, now.UTC().Format(time.RFC3339Nano))
 		if e != nil {
 			return e
 		}
 	}
-	rows, e := db.Query(`SELECT scope,day,max(last),EXISTS(SELECT 1 FROM log_dirty d WHERE d.scope=s.scope AND d.day=s.day),
+	rows, e := db.Query(`SELECT scope,day,max(max(last,completed-7200000)),EXISTS(SELECT 1 FROM log_dirty d WHERE d.scope=s.scope AND d.day=s.day),
  EXISTS(SELECT 1 FROM log_events a JOIN log_sessions b ON b.id=a.session WHERE b.scope=s.scope AND b.day=s.day AND a.phase='start' AND NOT EXISTS(SELECT 1 FROM log_events z WHERE z.phase='end' AND z.correlation=a.correlation))
  FROM log_sessions s GROUP BY scope,day`)
 	if e != nil {

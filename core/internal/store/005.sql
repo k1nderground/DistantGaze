@@ -1,5 +1,5 @@
 CREATE TABLE docker_pending(daemon TEXT PRIMARY KEY,id TEXT NOT NULL,owner TEXT NOT NULL,unlock INTEGER NOT NULL);
-CREATE TABLE log_sessions(scope TEXT NOT NULL,id TEXT PRIMARY KEY,day TEXT NOT NULL,last INTEGER NOT NULL);
+CREATE TABLE log_sessions(scope TEXT NOT NULL,id TEXT PRIMARY KEY,day TEXT NOT NULL,last INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX session_time ON log_sessions(scope,last);
 CREATE TABLE log_events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL,correlation TEXT NOT NULL,phase TEXT NOT NULL,line TEXT NOT NULL,UNIQUE(correlation,phase));
 CREATE INDEX event_session ON log_events(session,seq);

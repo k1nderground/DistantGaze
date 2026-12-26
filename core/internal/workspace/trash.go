@@ -18,7 +18,7 @@ func (s *Space) protected(p string) bool {
 		return false
 	}
 	for _, part := range strings.Split(p, "/") {
-		if part == ".distantgaze-trash" || strings.HasPrefix(part, ".dg-stage-") || strings.HasPrefix(part, ".dg-shell-") {
+		if part == ".distantgaze-agent" || part == ".distantgaze-trash" || strings.HasPrefix(part, ".dg-stage-") || strings.HasPrefix(part, ".dg-shell-") {
 			return true
 		}
 	}

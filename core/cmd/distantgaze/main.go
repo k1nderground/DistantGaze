@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k1nderground/DistantGaze/core/internal/api"
+	"github.com/k1nderground/DistantGaze/core/internal/journal"
 	"github.com/k1nderground/DistantGaze/core/internal/platform"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
 	"github.com/k1nderground/DistantGaze/core/web"
@@ -73,6 +74,18 @@ func launch(root, mode string, browser func(context.Context, string) error) erro
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				journal.Maintain(db.DB, now, false)
+			}
+		}
+	}()
 	host := listener.Addr().String()
 	handler := api.New(ctx, stop, host, mode, db, web.Assets())
 	server := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384, ErrorLog: log.New(io.Discard, "", 0)}
