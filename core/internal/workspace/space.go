@@ -37,6 +37,7 @@ type Request struct {
 	Rows      int             `json:"rows"`
 	Docker    *DockerRequest  `json:"docker"`
 	Git       *GitRequest     `json:"git"`
+	Tunnel    *TunnelRequest  `json:"tunnel,omitempty"`
 }
 type Object = map[string]any
 type Activity struct {
@@ -72,6 +73,10 @@ type Space struct {
 	monitorAt                      time.Time
 	monitorRaw                     monitorRaw
 	monitorSample                  MonitorSample
+	tunnelMu                       sync.Mutex
+	tunnels                        map[string]*localForward
+	tunnelConnections              chan struct{}
+	tunnelDials                    chan struct{}
 }
 type confirmation struct {
 	digest string
@@ -93,6 +98,10 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 		start = home
 	}
 	s := &Space{attempts: Attempts(db, id, endpoint, user).Scope, user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	s.tunnels = map[string]*localForward{}
+	s.tunnelConnections = make(chan struct{}, 16)
+	s.tunnelDials = make(chan struct{}, 8)
+	context.AfterFunc(ctx, s.closeTunnels)
 	register(ctx, s.editorSubject)
 	return s
 }
@@ -336,6 +345,9 @@ type Stream interface {
 func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
+	}
+	if r.Action == "tunnel" {
+		return s.tunnel(ctx, r)
 	}
 	if r.Action == "monitor" {
 		return s.monitor(ctx)
