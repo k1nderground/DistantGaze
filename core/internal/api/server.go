@@ -24,6 +24,7 @@ import (
 )
 
 type session struct {
+	downloads    downloads
 	owner        string
 	jobs         *jobs.Manager
 	confirm      confirmation
@@ -270,6 +271,10 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if get {
+		if strings.HasPrefix(path, "/downloads/") {
+			s.downloadGET(a, path, r, w)
+			return
+		}
 		if strings.HasPrefix(path, "/connections/") && strings.Contains(path, "/streams/") {
 			s.workspace(w, r, a, path)
 			return
@@ -337,7 +342,9 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 	var result any = obj{}
 	var err error
-	if strings.HasPrefix(path, "/profiles") || strings.HasPrefix(path, "/connections/") || strings.HasPrefix(path, "/vault/") || strings.HasPrefix(path, "/workspaces/") {
+	if path == "/downloads" || strings.HasPrefix(path, "/downloads/") {
+		result, err = s.downloadAction(a, r.Method, path, raw)
+	} else if strings.HasPrefix(path, "/profiles") || strings.HasPrefix(path, "/connections/") || strings.HasPrefix(path, "/vault/") || strings.HasPrefix(path, "/workspaces/") {
 		result, err = s.remoteMutation(a, r.Method, path, raw)
 	} else if r.Method == "PATCH" && path == "/settings" {
 		var change store.Patch

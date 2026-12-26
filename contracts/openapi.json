@@ -10,6 +10,203 @@
     }
   ],
   "paths": {
+    "/downloads": {
+      "post": {
+        "operationId": "grant",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookie": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Grant"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/downloads/{id}": {
+      "get": {
+        "operationId": "downloadState",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/DownloadState"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/downloads/{id}/cancel": {
+      "post": {
+        "operationId": "cancelDownload",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "security": [
+          {
+            "cookie": [],
+            "csrf": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Empty"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/profiles": {
       "get": {
         "operationId": "profiles",
@@ -2170,6 +2367,63 @@
         }
       }
     },
+    "/downloads/{id}/bytes": {
+      "get": {
+        "operationId": "attachment",
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "description": "Same-origin browser navigation only. CSRF-protected grant expires after 60 seconds, single use by the same browser session and live SSH generation. Same path, version and SHA-256 checks as WS. Poll downloadState for Core bytes, digest and errors. A failed transfer aborts the response before the final block. delivered does not imply local persistence.",
+        "responses": {
+          "200": {
+            "description": "Attachment",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-SHA256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected before streaming",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ws": {
       "get": {
         "operationId": "events",
@@ -2217,9 +2471,20 @@
             }
           }
         ],
-        "description": "Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel.",
+        "description": "Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel. Cookie, Origin, CSRF, owner and live SSH generation required. Absolute POSIX path and source version for existing entries. copy/move use dest, upload uses path and size. overwrite with query copy/move/upload and identical parameters issues a single-use token bound to the current target for 60 seconds. confirm with query delete/chmod binds version and mode. Restore uses trash id as token and requires absolute dest for unknown origins. ZIP only.",
         "x-hello": {
           "$ref": "#/components/schemas/StreamHello"
+        },
+        "x-data": {
+          "history": {
+            "$ref": "#/components/schemas/FileHistory"
+          },
+          "confirm": {
+            "$ref": "#/components/schemas/FileConfirmation"
+          },
+          "overwrite": {
+            "$ref": "#/components/schemas/FileConfirmation"
+          }
         },
         "responses": {
           "101": {
@@ -2234,6 +2499,125 @@
   },
   "components": {
     "schemas": {
+      "DownloadInput": {
+        "type": "object",
+        "properties": {
+          "sid": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sid",
+          "generation",
+          "path",
+          "version",
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "Grant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "DownloadState": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "bytes",
+          "sha256"
+        ],
+        "additionalProperties": false
+      },
+      "TrashEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "unknown": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "at",
+          "unknown"
+        ],
+        "additionalProperties": false
+      },
+      "FileHistory": {
+        "type": "object",
+        "properties": {
+          "undo": {
+            "type": "integer"
+          },
+          "redo": {
+            "type": "integer"
+          },
+          "trash": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrashEntry"
+            }
+          }
+        },
+        "required": [
+          "undo",
+          "redo",
+          "trash"
+        ],
+        "additionalProperties": false
+      },
+      "FileConfirmation": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "additionalProperties": false
+      },
       "Entry": {
         "type": "object",
         "properties": {
@@ -2293,6 +2677,9 @@
       "Layout": {
         "type": "object",
         "properties": {
+          "bashConsent": {
+            "type": "boolean"
+          },
           "path": {
             "type": "string"
           },
@@ -2331,6 +2718,7 @@
           }
         },
         "required": [
+          "bashConsent",
           "path",
           "favorites",
           "hidden",
@@ -2372,6 +2760,7 @@
               "archive",
               "extract",
               "manifest",
+              "overwrite",
               "confirm",
               "terminal",
               "activity",

@@ -1,7 +1,9 @@
 import {useState,useRef,useEffect} from 'react'
-import {run,memorySink,ref,join,type Sink} from './files.ts'
+import {run,ref,join,type Sink} from './files.ts'
 import type {Entry,Remote} from './generated.ts'
 import {type Words,message} from './words.ts'
+import {attachment} from './attachment.ts'
+import {resolveConflict} from './conflicts.ts'
 type Handle={createWritable:()=>Promise<Sink>}
 type Task={id:string,name:string,size:number,file?:File,entry?:Entry,path:string,handle?:Handle,progress:number,rate:number,state:string}
 type Props={remote:Remote,t:Words,refresh:()=>void,report:(s:string)=>void}
@@ -15,10 +17,9 @@ export function useTransfers({remote,t,refresh,report}:Props){
  }
  async function download(entry:Entry){
   const picker=(window as Window&{showSaveFilePicker?:(v:{suggestedName:string})=>Promise<Handle>}).showSaveFilePicker
-  if(!picker&&Number(entry.size)>25<<20){report(t.unsupportedDownload);return}
   try{enqueue(entry.path,undefined,entry,picker?await picker.call(window,{suggestedName:entry.name}):undefined)}catch{report(t.CANCELED)}
  }
- useEffect(()=>()=>{mounted.current=false;running.current?.abort.abort()},[])
+ useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;running.current?.abort.abort()}},[])
  useEffect(()=>{
   if(remote.stale){
    running.current?.abort.abort()
@@ -40,20 +41,20 @@ export function useTransfers({remote,t,refresh,report}:Props){
   void (async()=>{
    let sink:Sink|undefined
    try{
-    if(file)await run(remote,{action:'upload',path,size},{signal:abort.signal,file,progress})
-    else if(entry){
-     const memory=memorySink(25<<20)
-     sink=task.handle?await task.handle.createWritable():memory.sink
+    if(file){
+     if(!await resolveConflict(remote,{action:'upload',path,size},t,{signal:abort.signal,file,progress})){patch(id,{state:'skip'});return}
+    }else if(entry){
+     if(!task.handle){
+      await attachment(remote,entry,abort.signal,progress,()=>patch(id,{state:'verifying'}))
+      patch(id,{state:'delivered'});return
+     }
+     sink=await task.handle.createWritable()
      await run(remote,{action:'download',...ref(entry)},{signal:abort.signal,sink,progress})
      await sink.close()
-     if(!task.handle){
-      const a=document.createElement('a')
-      a.href=URL.createObjectURL(memory.blob('application/octet-stream'));a.download=entry.name;a.click()
-      setTimeout(()=>URL.revokeObjectURL(a.href),30000)
-     }
     }
     patch(id,{state:'OK'});if(file)refresh()
    }catch(e){
+    if(file)refresh()
     await sink?.abort().catch(()=>{})
     patch(id,{state:e instanceof Error?e.message:'IO_ERROR'})
    }finally{running.current=null}
@@ -68,7 +69,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
   <progress max={Math.max(1,x.size)} value={x.progress}/>
   <small>{x.progress.toLocaleString()} / {x.size.toLocaleString()} B · {x.rate.toLocaleString()} {t.speed}</small>
   {['queued','running','verifying'].includes(x.state)?<button onClick={()=>running.current?.id===x.id?running.current.abort.abort():patch(x.id,{state:'CANCELED'})}>{t.cancel}</button>:
-   <>{x.state!=='OK'&&<button onClick={()=>patch(x.id,{state:'queued',progress:0})}>{t.retry}</button>}<button onClick={()=>set(old=>old.filter(v=>v!==x))}>{t.close}</button></>}
+   <>{!['OK','delivered','skip'].includes(x.state)&&<button onClick={()=>patch(x.id,{state:'queued',progress:0})}>{t.retry}</button>}<button onClick={()=>set(old=>old.filter(v=>v!==x))}>{t.close}</button></>}
  </div>)}</div>
  return {upload,download,panel,count:tasks.filter(x=>['queued','running','verifying'].includes(x.state)).length}
 }

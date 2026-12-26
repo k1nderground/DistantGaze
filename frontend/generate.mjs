@@ -11,10 +11,15 @@ const prefs = {language:choice('ru','en'),theme:choice('light','dark'),scale:cho
 const config={name:string,host:string,port:integer,username:string,authMode:choice('password','agent','key'),startingPath:string,keepAliveSec:integer,connectTimeoutSec:integer,autoConnect:boolean,autoReconnect:boolean}
 const array=items=>({type:'array',items})
 const revision={expectedRevision:integer}
-const streamActions=['list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','confirm','terminal','activity','load','save']
+const streamActions=['list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
 const schemas = {
+  DownloadInput:object({sid:string,generation:integer,path:string,version:string,size:integer}),
+  Grant:object({id:string}),DownloadState:object({state:string,bytes:integer,sha256:string}),
+  TrashEntry:object({id:string,path:string,at:integer,unknown:boolean}),
+  FileHistory:object({undo:integer,redo:integer,trash:array(ref('TrashEntry'))}),
+  FileConfirmation:object({token:string}),
   Entry:object({name:string,path:string,type:choice('directory','file','link','special'),size:string,mode:string,uid:integer,gid:integer,modified:integer,access:integer,version:string,target:string},['name','path','type','size','mode','uid','gid','modified','access','version']),
-  Layout:object({path:string,favorites:array(string),hidden:boolean,view:choice('table','list','grid'),sort:choice('name','size','modified','extension'),reverse:boolean,width:integer,height:integer}),
+  Layout:object({bashConsent:boolean,path:string,favorites:array(string),hidden:boolean,view:choice('table','list','grid'),sort:choice('name','size','modified','extension'),reverse:boolean,width:integer,height:integer}),
   StreamRequest:object({id:string,action:choice(...streamActions),path:string,dest:string,version:string,token:string,query:string,mode:string,size:integer,offset:integer,cols:integer,rows:integer,layout:ref('Layout')},['action','id']),
   StreamHello:object({csrf:string,generation:integer,request:ref('StreamRequest')}),
   Directory:object({items:array(ref('Entry')),path:string,cursor:string,home:string}),
@@ -42,6 +47,7 @@ const schemas = {
   Failure:object({error:object({code:string,messageKey:string,requestId:string,retryable:boolean,requiresAction:boolean,args:object({})})})
 }
 const routes = [
+ ['grant','post','/downloads','Grant','DownloadInput'],['downloadState','get','/downloads/{id}','DownloadState'],['cancelDownload','post','/downloads/{id}/cancel','Empty','Empty'],
  ['profiles','get','/profiles','Profiles'],['profile','get','/profiles/{id}','Profile'],
  ['create','post','/profiles','Profile','SaveProfile'],['edit','patch','/profiles/{id}','Profile','SaveProfile'],
  ['preview','post','/profiles/import-ssh','Preview','Import'],['test','post','/profiles/test','Remote','SaveProfile'],
@@ -79,13 +85,17 @@ for(const [name,method,path,output,input] of routes){
   const args = [path.includes('{id}')?'id:string':'',input?'body:'+input:''].filter(Boolean)
   client += '  '+name+': ('+args.join(', ')+') => send<'+output+'>("'+method.toUpperCase()+'", `'+path.replace('{id}','${encodeURIComponent(id)}')+'`'+(input?', body':'')+'),\n'
 }
+paths['/downloads/{id}/bytes']={get:{operationId:'attachment',security:[{cookie:[]}],
+ parameters:[{name:'id',in:'path',required:true,schema:{type:'string',format:'uuid'}}],
+ description:'Same-origin browser navigation only. CSRF-protected grant expires after 60 seconds, single use by the same browser session and live SSH generation. Same path, version and SHA-256 checks as WS. Poll downloadState for Core bytes, digest and errors. A failed transfer aborts the response before the final block. delivered does not imply local persistence.',
+ responses:{200:{description:'Attachment',headers:{'Content-Disposition':{schema:string},'X-Content-SHA256':{schema:string}},content:{'application/octet-stream':{schema:{type:'string',format:'binary'}}}},default:{description:'Rejected before streaming',content:content(ref('Failure'))}}}}
 paths['/ws']={get:{operationId:'events',security:[{cookie:[]}],
  description:'Exact Origin. Within 5s send {type:"hello",csrf}, then {type:"subscribe",subscriptionId,sid:null,topics:["jobs","notifications"],cursor?}. Cursor {epoch,seq}. One subscription per socket. Unsubscribe by subscriptionId. Re-fetch on resync.required.',
  responses:{101:{description:'WebSocket v1. See events.schema.json'},default:{description:'Rejected'}}}}
 paths['/connections/{sid}/streams/{id}']={get:{operationId:'workspaceStream',security:[{cookie:[]}],
  parameters:['sid','id'].map(name=>({name,in:'path',required:true,schema:{type:'string',format:'uuid'}})),
- description:'Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel.',
- 'x-hello':ref('StreamHello'),responses:{101:{description:'Workspace socket'},default:{description:'Rejected'}}}}
+ description:'Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel. Cookie, Origin, CSRF, owner and live SSH generation required. Absolute POSIX path and source version for existing entries. copy/move use dest, upload uses path and size. overwrite with query copy/move/upload and identical parameters issues a single-use token bound to the current target for 60 seconds. confirm with query delete/chmod binds version and mode. Restore uses trash id as token and requires absolute dest for unknown origins. ZIP only.',
+ 'x-hello':ref('StreamHello'),'x-data':{history:ref('FileHistory'),confirm:ref('FileConfirmation'),overwrite:ref('FileConfirmation')},responses:{101:{description:'Workspace socket'},default:{description:'Rejected'}}}}
 const spec = {openapi:'3.1.0',info:{title:'DistantGaze Local Core',version:'1.0.0'},servers:[{url:'/api/v1'}],paths,
  components:{schemas,securitySchemes:{cookie:{type:'apiKey',in:'cookie',name:'dg'},csrf:{type:'apiKey',in:'header',name:'X-CSRF-Token'}}}}
 writeFileSync('../contracts/openapi.json',JSON.stringify(spec,null,2)+'\n')

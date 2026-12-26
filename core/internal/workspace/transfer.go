@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 
@@ -111,4 +112,40 @@ func sendFile(f *sftp.Client, r Request, stream Stream) (any, error) {
 		return nil, e
 	}
 	return Object{"sha256": fmt.Sprintf("%x", h.Sum(nil))}, nil
+}
+
+func (s *Space) Download(ctx context.Context, p, version string, size int64, send func(string, io.Reader) error) (err error) {
+	defer func() { s.log("SFTP", "READ / SHA256", err, nil, "#"+hash(p)[:10]) }()
+	f, closeFS, e := s.open(ctx)
+	if e != nil {
+		return e
+	}
+	defer closeFS()
+	i, e := checked(f, p, version)
+	if e != nil {
+		return e
+	}
+	if !i.Mode().IsRegular() || i.Size() != size {
+		return Conflict
+	}
+	v, e := f.Open(p)
+	if e != nil {
+		return e
+	}
+	defer v.Close()
+	h := sha256.New()
+	n, e := io.Copy(h, io.LimitReader(v, size+1))
+	if e != nil {
+		return e
+	}
+	if n != size {
+		return Integrity
+	}
+	if _, e = v.Seek(0, io.SeekStart); e != nil {
+		return e
+	}
+	if _, e = checked(f, p, version); e != nil {
+		return e
+	}
+	return send(fmt.Sprintf("%x", h.Sum(nil)), v)
 }
