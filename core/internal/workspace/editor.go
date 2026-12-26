@@ -1,12 +1,16 @@
 package workspace
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"golang.org/x/crypto/ssh"
 	"io"
 	"os"
 	"path"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 )
@@ -110,7 +114,49 @@ func readEditorPayload(r Request, stream Stream) ([]byte, error) {
 	return raw, nil
 }
 
-func (s *Space) editorSave(f *sftp.Client, r Request, stream Stream) (any, error) {
+// SFTP v3 cannot faithfully copy ACLs, extended attributes or hardlink
+// semantics. Refuse replacement unless an isolated, fixed metadata-only probe
+// establishes that both source and staged file have plain metadata.
+// This probe does not execute project code or install anything.
+const metadataProbe = `import os, stat, sys
+p=sys.argv[1]
+try:
+ s=os.lstat(p)
+ attrs=os.listxattr(p, follow_symlinks=False)
+except (OSError, AttributeError):
+ sys.exit(3)
+sys.exit(0 if stat.S_ISREG(s.st_mode) and s.st_nlink==1 and not attrs and os.path.realpath(p)==p else 2)`
+
+func (s *Space) plainMetadata(ctx context.Context, p string) error {
+	if !valid(p) {
+		return Unsafe
+	}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	session, e := s.ssh.NewSession()
+	if e != nil {
+		return e
+	}
+	defer session.Close()
+	stop := context.AfterFunc(probe, func() { session.Close() })
+	defer stop()
+	session.Stdout = io.Discard
+	session.Stderr = io.Discard
+	e = session.Run("/usr/bin/python3 -I -S -c " + quote(metadataProbe) + " " + quote(p))
+	if e == nil {
+		return nil
+	}
+	if probe.Err() != nil {
+		return probe.Err()
+	}
+	var exit *ssh.ExitError
+	if errors.As(e, &exit) && exit.ExitStatus() == 2 {
+		return MetadataUnsafe
+	}
+	return MetadataUnavailable
+}
+
+func (s *Space) editorSave(ctx context.Context, f *sftp.Client, r Request, stream Stream) (any, error) {
 	if !valid(r.Path) || r.Path == "/" || s.protected(r.Path) {
 		return nil, Unsafe
 	}
@@ -159,6 +205,9 @@ func (s *Space) editorSave(f *sftp.Client, r Request, stream Stream) (any, error
 			return nil, e
 		}
 		if e = check.Close(); e != nil {
+			return nil, e
+		}
+		if e = s.plainMetadata(ctx, r.Path); e != nil {
 			return nil, e
 		}
 		mode = i.Mode().Perm()
@@ -214,6 +263,12 @@ func (s *Space) editorSave(f *sftp.Client, r Request, stream Stream) (any, error
 		}
 		e = f.Rename(temp, r.Path)
 	} else {
+		if e = s.plainMetadata(ctx, temp); e != nil {
+			return nil, e
+		}
+		if e = s.plainMetadata(ctx, r.Path); e != nil {
+			return nil, e
+		}
 		_, _, v, err := editorRead(f, r.Path)
 		if err != nil {
 			return nil, err

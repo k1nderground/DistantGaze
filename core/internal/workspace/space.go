@@ -120,17 +120,19 @@ func (s *Space) log(module, operation string, err error, exit *int, args ...stri
 }
 
 var (
-	Invalid     = errors.New("INVALID")
-	Conflict    = errors.New("CONFLICT")
-	Limit       = errors.New("LIMIT")
-	Unsafe      = errors.New("UNSAFE")
-	Unsupported = errors.New("UNSUPPORTED")
-	Denied      = errors.New("DENIED")
-	Integrity   = errors.New("INTEGRITY")
+	Invalid             = errors.New("INVALID")
+	Conflict            = errors.New("CONFLICT")
+	Limit               = errors.New("LIMIT")
+	Unsafe              = errors.New("UNSAFE")
+	Unsupported         = errors.New("UNSUPPORTED")
+	Denied              = errors.New("DENIED")
+	Integrity           = errors.New("INTEGRITY")
+	MetadataUnsafe      = errors.New("METADATA_UNSAFE")
+	MetadataUnavailable = errors.New("METADATA_UNAVAILABLE")
 )
 
 func Code(e error) string {
-	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity} {
+	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable} {
 		if errors.Is(e, v) {
 			return v.Error()
 		}
@@ -369,7 +371,7 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	case "editor-open":
 		return s.editorOpen(f, r, stream)
 	case "editor-save":
-		return s.editorSave(f, r, stream)
+		return s.editorSave(ctx, f, r, stream)
 	case "stat":
 		i, e := checked(f, r.Path, r.Version)
 		if e != nil {
