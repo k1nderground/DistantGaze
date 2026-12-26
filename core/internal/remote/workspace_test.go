@@ -207,6 +207,26 @@ func exerciseWorkspace(t *testing.T, m *Manager, first, second, third View) {
 			t.Fatal("T43 pagination", n)
 		}
 	}
+	if os.Getenv("DG_SSH_RETENTION") == "1" {
+		t.Run("trash_retention", func(t *testing.T) {
+			deleted := path.Join(root, "must-remain-restorable.txt")
+			call(workspace.Request{Action: "create", Path: deleted}, nil)
+			call(workspace.Request{Action: "trash", Path: deleted, Version: lookup(deleted).Version}, nil)
+			for i := range 101 {
+				call(workspace.Request{Action: "create", Path: path.Join(root, fmt.Sprintf("retention-%03d", i))}, nil)
+			}
+			var history struct{ Trash []struct{ ID, Path string } }
+			decodeResult(t, call(workspace.Request{Action: "history"}, nil), &history)
+			for _, item := range history.Trash {
+				if item.Path == deleted {
+					call(workspace.Request{Action: "restore", Token: item.ID}, nil)
+					lookup(deleted)
+					return
+				}
+			}
+			t.Fatal("trashed file became unrestorable through UI when undo history rolled over")
+		})
+	}
 }
 func exerciseTerminal(t *testing.T, s *workspace.Space, root, dir string) {
 	t.Helper()
