@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -113,7 +112,7 @@ func (s *Space) trash(f *sftp.Client) (string, error) {
 	if e := private(f, dir, s.uid); e != nil {
 		return "", e
 	}
-	return path.Join(dir, identity.ID()), nil
+	return path.Join(dir, s.scope+"-"+identity.ID()), nil
 }
 
 type record struct {
@@ -153,9 +152,23 @@ func (s *Space) reverse(f *sftp.Client, h history, r Request) error {
 	}
 	n := len(*from) - 1
 	if r.Action == "restore" {
-		for n >= 0 && ((*from)[n].ID != r.Token || (*from)[n].Deleted == 0) {
-			n--
+		op, e := s.indexed(r.Token)
+		if e != nil {
+			return e
 		}
+		if r.Dest != "" {
+			op.From = r.Dest
+		}
+		if !valid(op.From) || op.From == "/" || s.protected(op.From) {
+			return Invalid
+		}
+		if e = s.verifyBin(f); e != nil {
+			return e
+		}
+		h.Undo = without(h.Undo, op.ID)
+		h.Redo = without(h.Redo, op.ID)
+		h.Undo = append(h.Undo, op)
+		n = len(h.Undo) - 1
 	}
 	if n < 0 {
 		return Conflict
@@ -168,8 +181,13 @@ func (s *Space) reverse(f *sftp.Client, h history, r Request) error {
 		}
 		op.From = p
 	}
-	if !valid(op.To) || !valid(op.From) {
+	if !valid(op.To) || !valid(op.From) || op.From == "/" || op.To == "/" {
 		return Unsafe
+	}
+	if path.Dir(op.To) == s.bin() || path.Dir(op.From) == s.bin() {
+		if e := s.verifyBin(f); e != nil {
+			return e
+		}
 	}
 	got, e := fingerprint(f, op.To)
 	if e != nil {
@@ -180,6 +198,14 @@ func (s *Space) reverse(f *sftp.Client, h history, r Request) error {
 	}
 	if e = absent(f, op.From); e != nil {
 		return e
+	}
+	if path.Dir(op.From) == s.bin() {
+		if op.Deleted == 0 {
+			op.Deleted = time.Now().UnixMilli()
+		}
+		if e = s.index(record{From: op.To, To: op.From, ID: op.ID, Stamp: op.Stamp, Deleted: op.Deleted}); e != nil {
+			return e
+		}
 	}
 	if e = f.Rename(op.To, op.From); e != nil {
 		return e
@@ -240,22 +266,24 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 	case "undo", "redo", "restore":
 		return Object{}, s.reverse(f, h, r)
 	case "history":
-		trash := []Object{}
-		for _, v := range h.Undo {
-			if v.Deleted != 0 {
-				trash = append(trash, Object{"id": v.ID, "path": v.From, "at": v.Deleted})
-			}
+		s.sweep(f)
+		trash, err := s.reconcile(f, h)
+		if err != nil {
+			return nil, err
 		}
 		return Object{"trash": trash, "undo": len(h.Undo), "redo": len(h.Redo)}, nil
 	}
-	if r.Path == "/" {
+	if r.Path == "/" || s.protected(r.Path) || s.protected(r.Dest) {
 		return nil, Unsafe
+	}
+	if r.Action == "overwrite" {
+		return s.authorizeOverwrite(f, r)
 	}
 	op := record{ID: identity.ID(), To: r.Path}
 	var result any = Object{}
 	switch r.Action {
 	case "mkdir", "create", "upload":
-		if e = absent(f, r.Path); e != nil {
+		if e = absent(f, r.Path); e != nil && !(r.Action == "upload" && r.Token != "" && e == Conflict) {
 			return nil, e
 		}
 		switch r.Action {
@@ -313,7 +341,7 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 				fmt.Sscanf(r.Mode, "%o", &mode)
 				e = f.Chmod(r.Path, os.FileMode(mode))
 			} else if i.IsDir() {
-				e = f.RemoveDirectory(r.Path)
+				e = removeTree(f, r.Path)
 			} else {
 				e = f.Remove(r.Path)
 			}
@@ -334,10 +362,12 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 			}
 			op.Stamp, e = fingerprint(f, r.Path)
 			if e == nil {
-				e = f.Rename(r.Path, op.To)
+				if e = s.index(op); e == nil {
+					e = f.Rename(r.Path, op.To)
+				}
 			}
 		case "copy", "move", "archive", "extract":
-			if e = absent(f, r.Dest); e != nil {
+			if e = absent(f, r.Dest); e != nil && !(r.Token != "" && e == Conflict) {
 				return nil, e
 			}
 			parent, err := f.RealPath(path.Dir(r.Dest))
@@ -358,7 +388,9 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 				op.From = r.Path
 				op.Stamp, e = fingerprint(f, r.Path)
 				if e == nil {
-					e = f.Rename(r.Path, r.Dest)
+					if e = s.backupTarget(f, r); e == nil {
+						e = f.Rename(r.Path, r.Dest)
+					}
 				}
 			} else {
 				tmp, clean, err := s.stage(f, parent)
@@ -375,7 +407,7 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 					_, e = zipRead(f, r, tmp)
 				}
 				if e == nil {
-					e = absent(f, r.Dest)
+					e = s.backupTarget(f, r)
 					if e == nil {
 						e = f.Rename(tmp, r.Dest)
 					}
@@ -419,32 +451,8 @@ func (s *Space) stage(f *sftp.Client, parent string) (string, func(), error) {
 		return "", nil, e
 	}
 	p := path.Join(dir, "item")
-	cleanup := func() {
-		clean := func(client *sftp.Client) bool {
-			i, e := client.Lstat(dir)
-			if e != nil {
-				return false
-			}
-			if !i.IsDir() || i.Mode().Perm() != 0700 || fmt.Sprint(entry(dir, i).UID) != s.uid {
-				return true
-			}
-			if v, e := client.Lstat(p); e == nil && v.Mode().IsRegular() {
-				client.Remove(p)
-			}
-			client.RemoveDirectory(dir)
-			return true
-		}
-		if clean(f) || s.ctx.Err() != nil {
-			return
-		}
-		// Cancellation may already have closed the transfer channel.
-		ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
-		defer cancel()
-		other, closeFS, e := s.open(ctx)
-		if e == nil {
-			defer closeFS()
-			clean(other)
-		}
+	if e := s.track(f, dir); e != nil {
+		return "", nil, e
 	}
-	return p, cleanup, nil
+	return p, func() { s.finishStage(dir) }, nil
 }

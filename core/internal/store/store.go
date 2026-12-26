@@ -23,6 +23,9 @@ var second string
 
 //go:embed 003.sql
 var third string
+
+//go:embed 004.sql
+var fourth string
 var ErrConflict = errors.New("stale revision")
 var ErrInput = errors.New("invalid preference")
 
@@ -85,10 +88,10 @@ func (s *Store) init() error {
 	if err := s.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 3 {
+	if version < 1 || version > 4 {
 		return errors.New("unsupported schema")
 	}
-	for i, script := range []string{initial, second, third} {
+	for i, script := range []string{initial, second, third, fourth} {
 		if i >= version {
 			if err := s.migrate(i+1, script); err != nil {
 				return err

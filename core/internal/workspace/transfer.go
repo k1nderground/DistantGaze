@@ -69,7 +69,7 @@ func (s *Space) receive(f *sftp.Client, r Request, stream Stream) (any, error) {
 	if e != nil || n != r.Size || fmt.Sprintf("%x", h.Sum(nil)) != digest {
 		return nil, Integrity
 	}
-	if e = absent(f, r.Path); e != nil {
+	if e = s.backupTarget(f, r); e != nil {
 		return nil, e
 	}
 	if e = f.Rename(temp, r.Path); e != nil {

@@ -331,7 +331,7 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 			return nil, ctx.Err()
 		}
 	}
-	op := map[string]string{"list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "thumbnail": "READ (bounded)", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
+	op := map[string]string{"list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "thumbnail": "READ (bounded)", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "overwrite": "LSTAT / READ", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
 	if op == "" {
 		return nil, Invalid
 	}
