@@ -4,7 +4,7 @@ import {FitAddon} from '@xterm/addon-fit'
 import {SearchAddon} from '@xterm/addon-search'
 import '@xterm/xterm/css/xterm.css'
 import {workspaceSocket} from './api.ts'
-import type {Remote} from './generated.ts'
+import type {Remote,LayoutTerminal,Layout} from './generated.ts'
 import {message,type Words} from './words.ts'
 import {shellMode} from './shell.ts'
 import {run} from './files.ts'
@@ -12,11 +12,11 @@ import {run} from './files.ts'
 type Tab={docker?:import('./generated.ts').DockerRequest,id:number,path:string,mode:string}
 type Controller={change:(path:string)=>void,find:(text:string)=>void}
 type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
-type Props={consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void}
-export function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report']}){
+type Props={consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void,restore?:{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number},onSnapshot?:(terminals:LayoutTerminal[],split:NonNullable<Layout['terminalSplit']>,active:number)=>void}
+export function Emulator({tab,t,remote,register,fallback,report,onCwd}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report'],onCwd?:(path:string)=>void}){
  const root=useRef<HTMLDivElement>(null)
  const [ended,setEnded]=useState(false)
- const latest=useRef({t,report,fallback});latest.current={t,report,fallback}
+ const latest=useRef({t,report,fallback,onCwd});latest.current={t,report,fallback,onCwd}
  useEffect(()=>{
   const el=root.current!
   const term=new Terminal({scrollback:4000,fontSize:13,fontFamily:'Menlo,Consolas,monospace',allowProposedApi:false,linkHandler:{activate:()=>{}},theme:{background:'#121c18',foreground:'#e1f1e8',cursor:'#4bc49a'}})
@@ -72,7 +72,7 @@ export function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Word
    if(msg.type==='cwd'){
     const target=pending;pending=''
     if(!msg.changed)latest.current.fallback(target)
-    else term.focus()
+    else {latest.current.onCwd?.(target);term.focus()}
    }
   }
   ws.onclose=()=>{ready=false;if(!disposed)setEnded(true)}
@@ -84,25 +84,30 @@ export function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Word
  },[tab,remote.sid,remote.generation])
  return <div className="emulator"><div ref={root}/>{ended&&<span role="status">{t.terminalEnded}</span>}</div>
 }
-export function Console({consent,allow,remote,t,active,request,report}:Props){
+export function Console({consent,allow,remote,t,active,request,report,restore,onSnapshot}:Props){
  const [tabs,setTabs]=useState<Tab[]>([])
  const [selected,select]=useState(0)
  const [mode,setMode]=useState('auto')
- const [split,setSplit]=useState('single')
+ const [split,setSplit]=useState<NonNullable<Layout['terminalSplit']>>('single')
+ const [descriptors,setDescriptors]=useState<LayoutTerminal[]>([]),[cwd,setCwd]=useState<Record<number,string>>({})
+ const snapshot=useRef(onSnapshot);snapshot.current=onSnapshot
+ useEffect(()=>{if(!restore)return;setDescriptors(restore.terminals.filter(d=>!tabs.some(t=>t.id===d.id)));setSplit(restore.split??'single');if(restore.active)select(restore.active);serial.current=Math.max(serial.current,...restore.terminals.map(t=>t.id),0)},[restore?.id])
  const [activity,setActivity]=useState(false)
  const [logs,setLogs]=useState<Log[]>([])
  const controllers=useRef(new Map<number,Controller>())
  const serial=useRef(0)
  const last=useRef<Props['request']>(undefined)
- function add(path:string){
+ function add(path:string,descriptor?:LayoutTerminal){
   if(tabs.length>=4){report(t.LIMIT);return}
-  const id=++serial.current
-  const selectedMode=shellMode(mode,remote.capabilities.shell,consent,()=>{
+  const id=descriptor?.id??++serial.current
+  const selectedMode=shellMode(descriptor?.mode??mode,remote.capabilities.shell,consent,()=>{
    if(!confirm(t.allowBash)){setMode('');return false}
    allow();return true
   })
-  setTabs(old=>[...old,{id,path,mode:selectedMode}]);select(id);setActivity(false)
+  setTabs(old=>[...old,{id,path,mode:selectedMode}]);setDescriptors(old=>old.filter(d=>d.id!==id));select(id);setActivity(false)
  }
+ const descriptorKey=JSON.stringify([...tabs.map(t=>({id:t.id,path:cwd[t.id]??t.path,mode:t.mode})),...descriptors])
+ useEffect(()=>{const v=JSON.parse(descriptorKey) as LayoutTerminal[];snapshot.current?.(v,split,v.some(d=>d.id===selected)?selected:0)},[descriptorKey,split,selected])
  useEffect(()=>{
   if(!request||request===last.current||remote.stale)return
   last.current=request;setActivity(false)
@@ -129,14 +134,15 @@ export function Console({consent,allow,remote,t,active,request,report}:Props){
     {remote.capabilities.tmux==='available'&&<option value="tmux">tmux</option>}
    </select>
    <button onClick={()=>add('')} title={t.newTerm} aria-label={t.newTerm}>＋</button>
-   <select aria-label={t.tab} value={split} onChange={e=>setSplit(e.target.value)}>{(['single','horizontal','vertical'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
+   <select aria-label={t.tab} value={split} onChange={e=>setSplit(e.target.value as NonNullable<Layout['terminalSplit']>)}>{(['single','horizontal','vertical'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
    <input type="search" aria-label={t.find} placeholder={t.find} onKeyDown={e=>{if(e.key==='Enter')controllers.current.get(selected)?.find(e.currentTarget.value)}}/>
   </div>
   {activity&&<div className="logs">{!logs.length?t.none:[...logs].reverse().map((l,i)=><div key={i}><time>{new Date(l.at).toLocaleTimeString()}</time> <bdi>{l.module} · {l.operation} {l.arguments}</bdi> · {message(t,l.result)} {l.exit!==null&&t.exit+' '+l.exit}</div>)}</div>}
+  {!activity&&descriptors.length>0&&<div className="bar pendingTerminals">{descriptors.map(d=><span key={d.id}><button title={d.path} onClick={()=>add(d.path,d)}>{t.restore} #{d.id} · {d.path||t.home}</button><button aria-label={t.close+` #${d.id}`} onClick={()=>setDescriptors(old=>old.filter(x=>x.id!==d.id))}>×</button></span>)}</div>}
   {!activity&&!tabs.length&&<button className="startTerm" onClick={()=>add('')}>＋ {t.newTerm}</button>}
   <div className={'shells '+split} hidden={activity||!tabs.length}>
    {tabs.map(tab=><div key={tab.id} hidden={selected!==tab.id&&split==='single'} onPointerDown={()=>select(tab.id)}>
-    <Emulator {...{tab,t,remote,report}} register={value=>{if(value)controllers.current.set(tab.id,value);else controllers.current.delete(tab.id)}} fallback={add}/>
+    <Emulator {...{tab,t,remote,report}} register={value=>{if(value)controllers.current.set(tab.id,value);else controllers.current.delete(tab.id)}} fallback={add} onCwd={path=>setCwd(old=>({...old,[tab.id]:path}))}/>
    </div>)}
   </div>
  </div>
