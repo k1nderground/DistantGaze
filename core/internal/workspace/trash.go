@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"database/sql"
 	"fmt"
 	"github.com/pkg/sftp"
 	"os"
@@ -102,6 +103,9 @@ func (s *Space) reconcile(f *sftp.Client, h history) ([]Object, error) {
 		p := path.Join(s.bin(), name)
 		var id string
 		e = s.db.QueryRow("SELECT id FROM trash_index WHERE scope=? AND location=?", s.scope, p).Scan(&id)
+		if e != nil && e != sql.ErrNoRows {
+			return nil, e
+		}
 		if e != nil {
 			r, known := old[p]
 			if !known {
@@ -140,7 +144,13 @@ func removeTree(f *sftp.Client, root string) error {
 		if v.Type == "special" {
 			return Unsupported
 		}
-		plan = append(plan, v)
+		if p == path.Join(root, ".owner") && len(plan) > 0 {
+			plan = append(plan, Entry{})
+			copy(plan[2:], plan[1:])
+			plan[1] = v
+		} else {
+			plan = append(plan, v)
+		}
 		return nil
 	})
 	if e != nil {

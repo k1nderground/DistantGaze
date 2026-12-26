@@ -6,12 +6,13 @@ import '@xterm/xterm/css/xterm.css'
 import {workspaceSocket} from './api.ts'
 import type {Remote} from './generated.ts'
 import {message,type Words} from './words.ts'
+import {shellMode} from './shell.ts'
 import {run} from './files.ts'
 
 type Tab={id:number,path:string,mode:string}
 type Controller={change:(path:string)=>void,find:(text:string)=>void}
 type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
-type Props={t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void}
+type Props={consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void}
 function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report']}){
  const root=useRef<HTMLDivElement>(null)
  const [ended,setEnded]=useState(false)
@@ -36,14 +37,27 @@ function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remot
    send(encoder.encode(data))
   })
   term.onBinary(data=>send(Uint8Array.from(data,c=>c.charCodeAt(0))))
+  const paste=(text:string)=>{
+   if(text&&(!/[\r\n]/.test(text)||confirm(latest.current.t.pasteLines)))term.paste(text)
+  }
+  const manual=()=>paste(prompt(latest.current.t.manualPaste)??'')
+  const nativePaste=(event:ClipboardEvent)=>{
+   event.preventDefault();event.stopImmediatePropagation()
+   if(event.clipboardData)paste(event.clipboardData.getData('text/plain'))
+   else manual()
+  }
+  el.addEventListener('paste',nativePaste,true)
   term.attachCustomKeyEventHandler(e=>{
-   const mac=/Mac/.test(navigator.platform)
-   if(!(mac?e.metaKey:e.ctrlKey&&e.shiftKey)||!['c','v'].includes(e.key.toLowerCase()))return true
+   const mac=/Mac/.test(navigator.platform),key=e.key.toLowerCase()
+   if(!(mac?e.metaKey:e.ctrlKey&&e.shiftKey)||!['c','v'].includes(key))return true
    if(e.type==='keydown'){
+    if(mac&&key==='v')return false // Allow Safari's trusted paste event.
     e.preventDefault()
-    const clip=navigator.clipboard
-    const action=e.key.toLowerCase()==='c'?clip.writeText(term.getSelection()):clip.readText().then(s=>{if(!/[\r\n]/.test(s)||confirm(latest.current.t.pasteLines))term.paste(s)})
-    action.catch(()=>latest.current.report(latest.current.t.DENIED))
+    if(key==='c'){
+     if(!navigator.clipboard)latest.current.report(latest.current.t.DENIED)
+     else void navigator.clipboard.writeText(term.getSelection()).catch(()=>latest.current.report(latest.current.t.DENIED))
+    }else if(!navigator.clipboard?.readText)manual()
+    else void navigator.clipboard.readText().then(paste,manual)
    }
    return false
   })
@@ -66,14 +80,14 @@ function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remot
    if(performance.now()<unsafeUntil||!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
    pending=path;ws.send(JSON.stringify({action:'cwd',path}))
   },find:value=>search.findNext(value)})
-  return ()=>{disposed=true;register();observer.disconnect();ws.close();term.dispose()}
+  return ()=>{disposed=true;el.removeEventListener('paste',nativePaste,true);register();observer.disconnect();ws.close();term.dispose()}
  },[tab,remote.sid,remote.generation])
  return <div className="emulator"><div ref={root}/>{ended&&<span role="status">{t.terminalEnded}</span>}</div>
 }
-export function Console({remote,t,active,request,report}:Props){
+export function Console({consent,allow,remote,t,active,request,report}:Props){
  const [tabs,setTabs]=useState<Tab[]>([])
  const [selected,select]=useState(0)
- const [mode,setMode]=useState('')
+ const [mode,setMode]=useState('auto')
  const [split,setSplit]=useState('single')
  const [activity,setActivity]=useState(false)
  const [logs,setLogs]=useState<Log[]>([])
@@ -83,7 +97,11 @@ export function Console({remote,t,active,request,report}:Props){
  function add(path:string){
   if(tabs.length>=4){report(t.LIMIT);return}
   const id=++serial.current
-  setTabs(old=>[...old,{id,path,mode}]);select(id);setActivity(false)
+  const selectedMode=shellMode(mode,remote.capabilities.shell,consent,()=>{
+   if(!confirm(t.allowBash)){setMode('');return false}
+   allow();return true
+  })
+  setTabs(old=>[...old,{id,path,mode:selectedMode}]);select(id);setActivity(false)
  }
  useEffect(()=>{
   if(!request||request===last.current||remote.stale)return
@@ -105,6 +123,7 @@ export function Console({remote,t,active,request,report}:Props){
    {tabs.map(v=><span key={v.id}><button aria-pressed={selected===v.id&&!activity} onClick={()=>{select(v.id);setActivity(false)}}>#{v.id}</button>
     <button aria-label={t.close+' '+v.id} onClick={()=>{const rest=tabs.filter(x=>x!==v);setTabs(rest);if(selected===v.id)select(rest[0]?.id??0)}}>×</button></span>)}
    <select aria-label={t.terminal} value={mode} onChange={e=>setMode(e.target.value)}>
+    <option value="auto">{t.autoMode}</option>
     <option value="">{t.terminal}</option>
     {remote.capabilities.shell?.endsWith('/bash')&&<option value="bash">{t.adapter}</option>}
     {remote.capabilities.tmux==='available'&&<option value="tmux">tmux</option>}

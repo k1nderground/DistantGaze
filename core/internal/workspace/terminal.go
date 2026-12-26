@@ -52,17 +52,8 @@ func (t *Terminal) Wait() {
 func (t *Terminal) Close() {
 	t.once.Do(func() {
 		t.session.Close()
-		if t.dir != "" && t.space.ctx.Err() == nil {
-			ctx, cancel := context.WithTimeout(t.space.ctx, 3*time.Second)
-			defer cancel()
-			f, done, e := t.space.open(ctx)
-			if e == nil {
-				defer done()
-				for _, name := range []string{"rc", "idle", "request", "ack"} {
-					f.Remove(path.Join(t.dir, name))
-				}
-				f.RemoveDirectory(t.dir)
-			}
+		if t.dir != "" {
+			t.space.finishStage(t.dir)
 		}
 	})
 }
@@ -95,6 +86,9 @@ func (t *Terminal) integration(ctx context.Context) (string, error) {
 	}
 	dir := path.Join(t.space.home, ".dg-shell-"+identity.ID())
 	if e = private(f, dir, t.space.uid); e != nil {
+		return "", e
+	}
+	if e = t.space.track(f, dir); e != nil {
 		return "", e
 	}
 	t.dir = dir
@@ -231,6 +225,9 @@ func (s *Space) Terminal(ctx context.Context, r Request) (*Terminal, error) {
 	}
 	if dir != "" {
 		cmd = "cd -- " + quote(dir) + " && " + cmd
+	}
+	if path.Base(s.shell) == "bash" || path.Base(s.shell) == "sh" || path.Base(s.shell) == "zsh" {
+		cmd = `case "$(locale charmap 2>/dev/null)" in UTF-8|utf8) ;; *) if [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = UTF-8 ]; then export LC_ALL=C.UTF-8; fi;; esac; ` + cmd
 	}
 	e = ch.Start(cmd)
 	s.log("PTY", "pty-req / exec", e, nil, fmt.Sprintf("xterm-256color %d×%d", r.Cols, r.Rows))

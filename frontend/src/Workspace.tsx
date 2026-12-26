@@ -5,10 +5,12 @@ import {words,message,type Words} from './words.ts'
 import {Console} from './Console.tsx'
 import {Preview,visual,type Cache} from './Preview.tsx'
 import {useTransfers} from './Transfers.tsx'
+import {resolveConflict} from './conflicts.ts'
+import {Navigation,type Direction} from './navigation.ts'
+import type {FileHistory as History} from './generated.ts'
 import './workspace.css'
 
-const initial:Layout={path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
-type History={undo:number,redo:number,trash:{path:string,id:string,at:number}[]}
+const initial:Layout={bashConsent:false,path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
 type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'
@@ -39,7 +41,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  const [bounds,setBounds]=useState([420,480])
  const [summary,setSummary]=useState('')
  const root=useRef<HTMLDivElement>(null),viewport=useRef<HTMLDivElement>(null),picker=useRef<HTMLInputElement>(null)
- const stack=useRef<string[]>([]),future=useRef<string[]>([]),anchor=useRef(0)
+ const nav=useRef(new Navigation()),anchor=useRef(0)
  const timer=useRef(0)
  const cache=useRef<Cache>(new Map())
  const reading=useRef<AbortController|null>(null),operation=useRef<AbortController|null>(null)
@@ -48,25 +50,27 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  const ready=remote.state==='ready'&&!remote.stale
  const {path,view}=layout
  const update=(patch:Partial<Layout>)=>setLayout(l=>({...l,...patch}))
- const refresh=useCallback(async(dir?:string,poll=false)=>{
+ const refresh=useCallback(async(dir?:string,poll=false,direction?:Direction)=>{
   const r=current.current
   if(r.state!=='ready'||r.stale||poll&&reading.current)return
   reading.current?.abort()
   const ctrl=new AbortController();reading.current=ctrl
   if(!poll){setLoading(true);setError('')}
   try{
-   const next=await list(r,dir??currentLayout.current.path,ctrl.signal,poll)
-   if(ctrl.signal.aborted)return
+   const previous=currentLayout.current.path
+   const next=await nav.current.load(()=>list(r,dir??previous,ctrl.signal,poll),ctrl.signal,previous,direction)
+   if(!next||ctrl.signal.aborted)return
    if(next.path!==currentLayout.current.path||!poll){
     setAddress(next.path);update({path:next.path});setResults(undefined);if(!poll&&next.path!==currentLayout.current.path)setSummary('')
     if(next.path!==currentLayout.current.path){
      setSelected([]);setQuery('');setHover(undefined);if(viewport.current)viewport.current.scrollTop=0
     }
    }
+   currentLayout.current={...currentLayout.current,path:next.path}
    setEntries(next.items);setHome(next.home)
    const present=new Set(next.items.map(e=>e.path));setSelected(old=>old.filter(p=>present.has(p)))
-   if(!poll)setHistory(await run<History>(r,{action:'history'},{signal:ctrl.signal}))
-  }catch(e){if(!ctrl.signal.aborted)setError(message(words(lang),e))}
+   if(!poll){const data=await run<History>(r,{action:'history'},{signal:ctrl.signal});if(!ctrl.signal.aborted)setHistory(data)}
+  }catch(e){if(!ctrl.signal.aborted){if(!poll)setAddress(currentLayout.current.path);setError(message(words(lang),e))}}
   finally{if(reading.current===ctrl){reading.current=null;setLoading(false)}}
  },[lang])
  const transfers=useTransfers({remote,t,refresh,report:setError})
@@ -76,7 +80,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
   const ctrl=new AbortController()
   run<Partial<Layout>>(current.current,{action:'load'},{signal:ctrl.signal}).then(l=>{
    if(ctrl.signal.aborted)return
-   setLayout({...initial,...l,favorites:l.favorites??[]});setLoaded(true)
+   setLayout({...initial,...l,path:currentLayout.current.path,favorites:l.favorites??[]});setLoaded(true)
    void refresh(l.path??'')
   }).catch(()=>{if(!ctrl.signal.aborted){setLoaded(true);void refresh()}})
   return ()=>{ctrl.abort();reading.current?.abort();operation.current?.abort();clearTimeout(timer.current)}
@@ -101,7 +105,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  const rows=useMemo(()=>{
   const collator=new Intl.Collator(lang,{numeric:true})
   const key=layout.sort
-  return (results??entries).filter(e=>e.name!=='.distantgaze-trash'&&!e.name.startsWith('.dg-shell-')&&(layout.hidden||!e.name.startsWith('.'))&&(!query||results||content||e.name.toLowerCase().includes(query.toLowerCase()))).sort((a,b)=>{
+  return (results??entries).filter(e=>e.name!=='.distantgaze-trash'&&!e.name.startsWith('.dg-shell-')&&!e.name.startsWith('.dg-stage-')&&(layout.hidden||!e.name.startsWith('.'))&&(!query||results||content||e.name.toLowerCase().includes(query.toLowerCase()))).sort((a,b)=>{
    if((a.type==='directory')!==(b.type==='directory'))return a.type==='directory'?-1:1
    const cmp=key==='modified'?a.modified-b.modified:key==='size'?Number(a.size)-Number(b.size):key==='extension'?collator.compare(ext(a.name),ext(b.name)):0
    return (cmp||collator.compare(a.name,b.name))*(layout.reverse?-1:1)
@@ -112,16 +116,14 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  const selectedSet=useMemo(()=>new Set(selected),[selected])
  const height=view==='grid'?104:34,cols=view==='grid'?Math.max(1,Math.floor(bounds[0]/110)):1
  const begin=Math.max(0,Math.floor(scroll/height)-2)*cols,end=begin+(Math.ceil(bounds[1]/height)+4)*cols
- function go(dir:string,record=true){
-  if(record&&path&&path!==dir){stack.current.push(path);future.current=[]}
-  void refresh(dir)
- }
+ function go(dir:string){void refresh(dir,false,'push')}
  function travel(back:boolean){
-  const [a,b]=back?[stack.current,future.current]:[future.current,stack.current]
-  const p=a.pop();if(p){b.push(path);go(p,false)}
+  const direction=back?'back':'forward'
+  const p=nav.current[direction].at(-1)
+  if(p)void refresh(p,false,direction)
  }
  async function perform(fn:(signal:AbortSignal)=>Promise<void>,reload=true){
-  if(busy||!ready)return
+  if(busy||loading||!ready||!path)return
   const ctrl=new AbortController();operation.current=ctrl
   setBusy(true);setError('');setMenu(undefined);setSummary('')
   try{await fn(ctrl.signal);if(reload)await refresh()}
@@ -143,17 +145,12 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
        cmd.mode=mode
       }
       const c=await run<{token:string}>(remote,{...cmd,query:action,action:'confirm'},{signal})
-      if(!confirm(profile.username+'@'+profile.host+' · '+e.path+'\n'+t[action]+' '+(cmd.mode??'')+'\n'+t.confirm))continue
+      if(!confirm(profile.username+'@'+profile.host+' · '+e.path+'\n'+t[action]+' '+(cmd.mode??'')+'\n'+(action==='delete'&&e.type==='directory'?t.recursiveDelete:t.confirm)))continue
       cmd.token=c.token
      }
-     try{await run(remote,cmd,{signal})}catch(err){
-      if(!cmd.dest||!(err instanceof Error)||err.message!=='CONFLICT')throw err
-      const name=prompt(t.CONFLICT+' · '+t.move,e.name)
-      if(!name||name.includes('/')||name==='.'||name==='..')throw err
-      await run(remote,{...cmd,dest:join(dir,name)},{signal})
-     }
+     if(!await resolveConflict(remote,cmd,t,{signal}))continue
      if(action==='move')setClipboard(old=>old&&({...old,items:old.items.filter(i=>i.path!==e.path)}))
-    }catch(error){errors.push(e.name+' · '+message(t,error))}
+    }catch(error){if(error instanceof Error&&error.message==="CANCELED")throw error;errors.push(e.name+' · '+message(t,error))}
    }
    if(errors.length)setSummary(errors.slice(0,4).join(' · '))
   })
@@ -168,13 +165,15 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
     const {names}=await run<{names:string[]}>(remote,{action:'manifest',...ref(e)},{signal})
     if(!confirm(t.extract+' · '+names.length+'\n'+names.slice(0,16).join('\n')))return
    }
+   if(action==='move'){await resolveConflict(remote,{action,...ref(e),dest},t,{signal});return}
+   if(action==='archive'&&ext(name)!=='zip')throw Error('zipOnly')
    await run(remote,action==='create'||action==='mkdir'?{action,path:dest}:{action,...ref(e),dest},{signal})
   })
  }
- function simple(action:'undo'|'redo'|'restore',token?:string){void perform(async signal=>{await run(remote,{action,token},{signal})})}
+ function simple(action:'undo'|'redo'|'restore',token?:string,dest?:string){void perform(async signal=>{await run(remote,{action,token,dest},{signal})})}
  function paste(dir=path){if(clipboard)batch(clipboard.cut?'move':'copy',clipboard.items,dir)}
  function key(e:KeyboardEvent){
-  if((e.target as HTMLElement).matches('input,select,textarea')||busy||!ready)return
+  if((e.target as HTMLElement).matches('input,select,textarea')||busy||loading||!ready||!path)return
   const k=e.key.toLowerCase()
   if(k==='escape'){setMenu(undefined);return}
   if(e.ctrlKey||e.metaKey){
@@ -225,9 +224,9 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
   <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
    <section className="explorerPane" onKeyDown={key}>
-    <fieldset disabled={!ready||busy}>
+    <fieldset disabled={!ready||busy||loading}>
      <div className="bar">
-      {btn(t.back,'←',()=>travel(true),!stack.current.length)}{btn(t.forward,'→',()=>travel(false),!future.current.length)}
+      {btn(t.back,'←',()=>travel(true),!nav.current.back.length)}{btn(t.forward,'→',()=>travel(false),!nav.current.forward.length)}
       {btn(t.up,'↑',()=>go(parent(path)),path==='/')}{btn(t.home,'⌂',()=>go(home))}
       {btn(t.reload,'↻',()=>void refresh())}
       <input aria-label={t.path} value={address} onChange={e=>setAddress(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')go(address)}}/>
@@ -293,7 +292,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
       {menuAction(t.copy,()=>setClipboard({items:picked,cut:false}))}
       {menuAction(t.cut,()=>setClipboard({items:picked,cut:true}))}
       {menuAction(t.archive,()=>create('archive'))}
-      {menuAction(t.extract,()=>create('extract'),ext(one.name)!=='zip')}
+      {menuAction(t.extract+' · ZIP',()=>create('extract'),ext(one.name)!=='zip')}
       {menuAction(t.chmod,()=>batch('chmod',picked))}
       {menuAction(t.trash,()=>batch('trash',picked))}
       {menuAction(t.delete,()=>batch('delete',picked))}
@@ -304,12 +303,15 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
      <div className="bar">{(['properties','preview','transfers','bin'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{t[k]}</button>)}</div>
-     {tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>simple('restore',x.id)}>{t.restore}</button></div>)}</div>:
+     {tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+       const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
+       if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
+      }}>{t.restore}</button></div>)}</div>:
       !one?<p>{t.select}</p>:tool==='preview'?one.type==='file'&&ready?<Preview entry={one} {...{remote,t,cache:cache.current}}/>:<p>{t.UNSUPPORTED}</p>:
       <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
     </section>
     {divider(true)}
-    {!remote.stale&&<Console key={remote.generation} {...{remote,t,active,request,report:setError}}/>}
+    {!remote.stale&&<Console consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}}/>}
    </div>
   </div>
   {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}

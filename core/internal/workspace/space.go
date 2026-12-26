@@ -381,6 +381,9 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	case "download", "preview":
 		return sendFile(f, r, stream)
 	case "manifest":
+		if !strings.EqualFold(path.Ext(r.Path), ".zip") {
+			return nil, Unsupported
+		}
 		return zipRead(f, r, "")
 	default:
 		return s.mutate(f, r, stream)
@@ -392,14 +395,15 @@ func (s *Space) layout(r Request) (any, error) {
 			return nil, Invalid
 		}
 		var l struct {
-			Path      string   `json:"path"`
-			Favorites []string `json:"favorites"`
-			Hidden    bool     `json:"hidden"`
-			View      string   `json:"view"`
-			Sort      string   `json:"sort"`
-			Width     int      `json:"width"`
-			Height    int      `json:"height"`
-			Reverse   bool     `json:"reverse"`
+			Path        string   `json:"path"`
+			Favorites   []string `json:"favorites"`
+			BashConsent bool     `json:"bashConsent"`
+			Hidden      bool     `json:"hidden"`
+			View        string   `json:"view"`
+			Sort        string   `json:"sort"`
+			Width       int      `json:"width"`
+			Height      int      `json:"height"`
+			Reverse     bool     `json:"reverse"`
 		}
 		if json.Unmarshal(r.Layout, &l) != nil || len(l.Favorites) > 100 || !valid(l.Path) {
 			return nil, Invalid

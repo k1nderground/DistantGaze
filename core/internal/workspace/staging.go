@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,7 +45,7 @@ func (s *Space) cleanStage(f *sftp.Client, dir, token string) {
 		return
 	}
 	info, e := f.Lstat(dir)
-	if e != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+	if e != nil || !info.IsDir() || info.Mode().Perm() != 0700 || fmt.Sprint(entry(dir, info).UID) != s.uid {
 		return
 	}
 	marker := path.Join(dir, ".owner")
@@ -65,6 +67,9 @@ func (s *Space) cleanStage(f *sftp.Client, dir, token string) {
 	}
 }
 func trimStage(name string) string {
+	if strings.HasPrefix(name, ".dg-shell-") {
+		return strings.TrimPrefix(name, ".dg-shell-")
+	}
 	const prefix = ".dg-stage-"
 	if len(name) <= len(prefix) || name[:len(prefix)] != prefix {
 		return ""

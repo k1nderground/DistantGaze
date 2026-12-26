@@ -276,6 +276,12 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 	if r.Path == "/" || s.protected(r.Path) || s.protected(r.Dest) {
 		return nil, Unsafe
 	}
+	if (r.Action == "delete" || r.Action == "move" || r.Action == "confirm" && r.Query == "delete") && (r.Path == s.home || strings.HasPrefix(s.home, r.Path+"/")) {
+		return nil, Unsafe
+	}
+	if r.Action == "archive" && !strings.EqualFold(path.Ext(r.Dest), ".zip") || r.Action == "extract" && !strings.EqualFold(path.Ext(r.Path), ".zip") {
+		return nil, Unsupported
+	}
 	if r.Action == "overwrite" {
 		return s.authorizeOverwrite(f, r)
 	}
