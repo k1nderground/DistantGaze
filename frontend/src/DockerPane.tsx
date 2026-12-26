@@ -8,7 +8,7 @@ import {dockerScope,watchDocker,invalidateDocker} from './dockerScope.ts'
 import {bytes,fields,filterLogs,shortIdentifier} from './dockerPresentation.ts'
 import './docker.css'
 
-type Props={remote:Remote,show:boolean,active:boolean,lang:'ru'|'en',edit:(p:string)=>void}
+type Props={remote:Remote,show:boolean,active:boolean,lang:'ru'|'en',edit:(p:string)=>void,restored?:{context?:string,project?:string},onSnapshot?:(context:string,project:string)=>void}
 type Plan=import('./generated.ts').ComposePreview
 const operations=['compose-up','compose-down','compose-build','compose-pull','compose-start','compose-stop','compose-restart','compose-volumes','compose-orphans'] as const
 function Identifier({id,lang}:{id:string,lang:string}){
@@ -20,14 +20,14 @@ const sections=[['Контейнеры','Containers'],['Образы','Images'],
 const split=(s:string)=>s.split('\n').filter(Boolean)
 const call=<T,>(remote:Remote,docker:Q,signal:AbortSignal)=>run<T>(remote,{action:'docker',docker},{signal})
 
-export function DockerPane({remote,show,active,lang,edit}:Props){
+export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Props){
  const t=words(lang),l=(ru:string,en:string)=>lang==='ru'?ru:en
  const [action,chooseAction]=useState<typeof operations[number]>('compose-up')
  const [progress,output]=useState('')
  const labels:Record<string,string>={'compose-up':'Создать и запустить','compose-down':'Остановить и удалить','compose-build':'Собрать','compose-pull':'Скачать образы','compose-start':'Запустить','compose-stop':'Остановить','compose-restart':'Перезапустить','compose-volumes':'Удалить вместе с томами','compose-orphans':'Удалить с осиротевшими контейнерами',create:'Создать',update:'Изменить',recreate:'Пересоздать',inspect:'Свойства',stats:'Нагрузка',logs:'Логи',pull:'Скачать',build:'Собрать',restart:'Перезапуск',start:'Запуск',stop:'Стоп',remove:'Удаление',running:'Работает',exited:'Завершён',healthy:'Исправен',unhealthy:'Ошибка',services:'Проверить проект'}
  const label=(k:string)=>lang==='ru'?labels[k]??k:k.replace('compose-volumes','Down + delete volumes').replace('compose-orphans','Down + remove orphans').replace('compose-','')
- const [context,choose]=useState('default'),[contexts,setContexts]=useState<string[]>([])
- const [data,set]=useState<Inventory>(),[section,view]=useState(0),[project,select]=useState('')
+ const [context,choose]=useState(restored?.context||'default'),[contexts,setContexts]=useState<string[]>([])
+ const [data,set]=useState<Inventory>(),[section,view]=useState(0),[project,select]=useState(restored?.project??'')
  const [issue,report]=useState(''),[stale,mark]=useState(true),[revision,reload]=useState(0)
  const [job,busy]=useState<AbortController>(),[file,path]=useState(''),[name,title]=useState(''),[plan,preview]=useState<Plan>()
  const [panel,open]=useState<{mode:string,c?:Container}>()
@@ -46,6 +46,8 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  const jobRef=useRef<AbortController|undefined>(undefined)
  const scope=dockerScope(remote,context,data?.daemon??'')
  const visible=active&&show&&!remote.stale
+ const snapshot=useRef(onSnapshot);snapshot.current=onSnapshot
+ useEffect(()=>snapshot.current?.(context,project),[context,project])
  const refresh=()=>reload(i=>i+1)
  function error(e:unknown){
   const code=e instanceof Error?e.message:''
@@ -80,7 +82,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    loading=true
    try{
     const v=await call<Inventory>(remote,{op:'inventory',context},signal)
-    if(!signal.aborted){if(data&&data.daemon!==v.daemon){open(undefined);attach(undefined);preview(undefined);select('');path('');title('')}set(v);mark(false)}
+    if(!signal.aborted){if(data&&data.daemon!==v.daemon){open(undefined);attach(undefined);preview(undefined);select('');path('');title('')}set(v);mark(false);if(project&&project!=='*'&&!v.containers.some(c=>c.project===project))select('')}
    }catch(e){if(!signal.aborted){mark(true);error(e)}}finally{loading=false;if(pending){pending=false;void load()}}
   }
   const listen=async(daemon:string)=>{
@@ -90,7 +92,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    }catch{if(!signal.aborted)await load()}
    if(!signal.aborted)again=window.setTimeout(()=>void listen(daemon),900)
   }
-  void call<{contexts:string[]}>(remote,{op:'contexts'},signal).then(v=>{if(!signal.aborted)setContexts(v.contexts)}).catch(e=>{if(!signal.aborted)error(e)})
+  void call<{contexts:string[]}>(remote,{op:'contexts'},signal).then(v=>{if(!signal.aborted){setContexts(v.contexts);if(!v.contexts.includes(context)){choose('default');select('');report(l('Сохранённый контекст недоступен.','Saved context unavailable.'))}}}).catch(e=>{if(!signal.aborted)error(e)})
   void load()
   timer=window.setInterval(()=>void load(),15000)
   if(data?.daemon)void listen(data.daemon)

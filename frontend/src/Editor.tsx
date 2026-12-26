@@ -51,6 +51,7 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
  const [autosave,setAutosave]=useState<'off'|'delay'|'blur'>('off')
  const [drafts,setDrafts]=useState(false)
  const [recovery,setRecovery]=useState<{id:string,path:string}[]>()
+ const [snapshotDrafts,setSnapshotDrafts]=useState<LayoutEditor[]>([])
  const [compare,setCompare]=useState(false)
  const [markers,setMarkers]=useState<import('monaco-editor').editor.IMarker[]>([])
  const [problemPanel,setProblemPanel]=useState(false)
@@ -209,7 +210,7 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  // Persist descriptors only. No model content, undo/redo, arbitrary Monaco view
  // contributions or live LSP information crosses this snapshot boundary.
- const descriptorKey=JSON.stringify([...docs.current.values()].map(d=>{const p=editor.current?.getModel()===d.model?position:d.viewState?.cursorState[0]?.position??{lineNumber:1,column:1};return {path:d.path,line:p.lineNumber,column:p.column,...(isDirty(d)&&(d.sourceDraft||d.draftStored)?{draft:d.sourceDraft??d.draft}:{})}}))
+ const descriptorKey=JSON.stringify([...docs.current.values()].map(d=>{const p=editor.current?.getModel()===d.model?position:d.viewState?.cursorState[0]?.position??{lineNumber:1,column:1};return {path:d.path,line:p.lineNumber,column:p.column,...(isDirty(d)&&(d.sourceDraft||d.draftStored)?{draft:d.sourceDraft??d.draft}:{})}}).concat(snapshotDrafts.filter(d=>!docs.current.has(d.path))).slice(0,16))
  useEffect(()=>snapshotRef.current?.(JSON.parse(descriptorKey) as LayoutEditor[],active??''),[descriptorKey,active])
  useEffect(()=>{
   if(!restore||!ready)return
@@ -225,8 +226,8 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
      try{const v=await load(r,item.path,ctrl.signal);if(!valid())return;if(docs.current.has(item.path))continue;const d=add(item.path,v.text,v.text,v.format,v.version,v.readonly);const p=d.model.validatePosition({lineNumber:item.line,column:item.column});d.viewState={cursorState:[{inSelectionMode:false,selectionStart:p,position:p}],viewState:{scrollTop:0,scrollLeft:0,firstPosition:p,firstPositionDeltaTop:0},contributionsState:{}}}catch{missing++}
     }
     if(!valid())return
-    const d=docs.current.get(restore.active)??[...docs.current.values()].at(-1);if(d){setActive(d.path);const p=d.viewState?.cursorState[0]?.position;if(p)requestReveal(d,p)}
-    if(draftRefs.length){setRecovery(draftRefs);setError(text(lang,'Защищённые черновики требуют явного восстановления через хранилище.','Protected drafts require explicit recovery from the vault.'))}
+    const d=docs.current.get(restore.active)??[...docs.current.values()].at(-1);if(d){setActive(d.path);const p=d.viewState?.cursorState[0]?.position;if(p&&show)requestReveal(d,p)}
+    if(draftRefs.length){setSnapshotDrafts(restore.editors.filter(d=>d.draft&&!docs.current.has(d.path)));setRecovery(draftRefs);setError(text(lang,'Защищённые черновики требуют явного восстановления через хранилище.','Protected drafts require explicit recovery from the vault.'))}
     else if(missing)setError(text(lang,`Пропущено недоступных файлов: ${missing}`,`Unavailable files omitted: ${missing}`))
    }finally{if(valid()){setLoading(false);restoreDone.current?.()}}
   })();return()=>ctrl.abort()
@@ -512,7 +513,7 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
    const d=JSON.parse(await bytes.blob('application/json').text()) as Draft
    const expected=recovery?.find(x=>x.id===id);if(expected&&expected.path!==d.path)throw Error('CONFLICT')
    if(docs.current.size>=16||docs.current.has(d.path)){setError(text(lang,'Файл уже открыт. Закройте вкладку перед восстановлением.','File already open. Close it before recovery.'));return}
-   const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;recovered.formatChanged=!!d.formatChanged;sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
+   const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;setSnapshotDrafts(old=>old.filter(x=>x.draft!==id));recovered.formatChanged=!!d.formatChanged;sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
   }catch(e){setError(errorText(lang,e))}
  }
  return <div className="remoteEditor" hidden={!show}>

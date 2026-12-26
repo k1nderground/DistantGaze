@@ -40,7 +40,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
   sources.current.set(task.id,source)
   await sync();wake(x=>x+1)
  }
- async function download(entry:Entry){try{const handle=await picker(entry);if(isCurrent())await enqueue(entry.path,{entry,handle})}catch(e){if(isCurrent())report(message(t,text(e)==='AbortError'?'CANCELED':e))}}
+ async function download(entry:Entry){try{const handle=await picker(entry);if(isCurrent())await enqueue(entry.path,{entry,handle})}catch(e){if(isCurrent())report(e instanceof DOMException&&e.name==='AbortError'?t.CANCELED:message(t,e))}}
  function upload(dir:string,files:FileList){const batch=Array.from(files);void(async()=>{for(const file of batch){if(!isCurrent())break;try{if(!leaf(file.name))throw Error('INVALID');await enqueue(join(dir,file.name),{file})}catch(e){report(message(t,e));break}}})()}
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
  useEffect(()=>{
@@ -101,7 +101,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
   <p className="muted">{l('Очередь сохраняется для этого аккаунта. Передачи допускаются в порядке запросов; загрузки пишутся по очереди (активная может ждать предыдущую запись). Возобновление с позиции не поддерживается. Неизвестный результат требует проверки.','Queue metadata is saved for this account. Files are admitted in request order; uploads serialize writes (a running upload may wait for the previous write). Byte-offset resume is unavailable. Reconcile unknown results before retrying.')}</p>
   {!data.items.length?t.none:data.items.map(x=>{
    const pending=active(x),p=progress[x.id],n=pending?Math.max(x.bytes,p?.bytes??0):x.bytes,rate=pending?p?.rate??0:0,eta=rate>0?Math.ceil(Math.max(0,x.size-n)/rate):null
-   const sourceError=localErrors[x.id],status=x.state==='succeeded'&&x.code==='DELIVERED'?t.delivered:labels[x.state]
+   const sourceError=localErrors[x.id],status=x.state==='succeeded'&&sourceError?l('Передано сервером, локальная запись не подтверждена','Server delivered; local save not confirmed'):x.state==='succeeded'&&x.direction==='download'?t.delivered:labels[x.state]
    return <div className="transfer" key={x.id}><strong>{x.direction==='upload'?'↑':'↓'} {x.path.split('/').pop()}</strong> · {status}<small className="transferPath" title={x.path}>{x.path}</small>
     <progress max={Math.max(1,x.size)} value={x.size===0&&x.state==='succeeded'?1:n}/><small>{n.toLocaleString()} / {x.size.toLocaleString()} B{rate>0?' · '+rate.toLocaleString()+' '+t.speed:''}{eta!==null&&eta>0?' · ~'+eta+' s':''}{p?.verifying&&pending?' · '+t.verifying:''}</small>
     {x.sha256&&<small className="transferPath" title={x.sha256}>SHA-256 · {x.sha256}</small>}{(sourceError||x.code&&x.code!=='DELIVERED')&&<small role="status">{message(t,sourceError||x.code)}</small>}

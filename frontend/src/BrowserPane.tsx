@@ -7,11 +7,11 @@ import './browser.css'
 
 type Binding={generation:number,uid:string,session:string,profile:string}
 type BrowserDialog={kind:'close'}|{kind:'create'|'paste'|'copy'|'stop',scope:Binding}|{kind:'delete',scope:Binding,plan:BrowserPlan}
-type Props={remote:Remote,profile:Profile,lang:'ru'|'en',show:boolean,go:(dir:string)=>void,close:()=>void}
-export function BrowserPane({remote,profile,lang,show,go,close}:Props){
+type Props={remote:Remote,profile:Profile,lang:'ru'|'en',show:boolean,go:(dir:string)=>void,close:()=>void,restoredProfile?:string,onSnapshot?:(profile:string)=>void}
+export function BrowserPane({remote,profile,lang,show,go,close,restoredProfile,onSnapshot}:Props){
  const l=(ru:string,en:string)=>lang==='ru'?ru:en
  const owner=profile.username+'@'+profile.host+':'+profile.port
- const [state,set]=useState<BrowserState>(),[chosen,choose]=useState(''),[target,attach]=useState('')
+ const [state,set]=useState<BrowserState>(),[chosen,choose]=useState(restoredProfile??''),[target,attach]=useState('')
  const [issue,error]=useState(''),[phase,status]=useState(''),[busy,lock]=useState(false)
  const [fit,scale]=useState(true),[keyboard,capture]=useState(false),[memory,ram]=useState(2048),[cpus,cpu]=useState(2)
  const [revision,refresh]=useState(0),[online,connected]=useState(false)
@@ -23,6 +23,8 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
  const stale=remote.stale||!['ready','readyLimited'].includes(remote.state)
  const active=state?.session===target&&!!target&&!stale
  const selected=state?.profiles.includes(chosen)?chosen:state?.profiles[0]||''
+ const snapshot=useRef(onSnapshot);snapshot.current=onSnapshot
+ useEffect(()=>{if(state)snapshot.current?.(state.session?state.profile:selected)},[state?.profile,state?.session,selected])
  const latest=useRef({state,show,stale,online,generation:remote.generation});latest.current={state,show,stale,online,generation:remote.generation}
  const messages:Record<string,string>={
   CLIPBOARD_MISSING:l('Для работы с буфером нужен xclip','Clipboard requires xclip'),
