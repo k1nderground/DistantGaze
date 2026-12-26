@@ -306,10 +306,11 @@ def no_listener(pid):
                     return False
     return True
 
-def fit_browser_window(v, resolution, settle=5):
+def browser_windows(v, resolution=None, settle=5):
     # Xvnc has no window manager. Changing RandR alone leaves Chromium's
-    # top-level window at its old geometry. Access only the private display
-    # and a mapped, large Chromium window whose PID/executable/cgroup match.
+    # top-level window at its old geometry. A normal stop sends the usual
+    # WM_DELETE_WINDOW, not a process signal, so profile writes can flush.
+    # Both actions target only owned Chromium windows on this private X.
     try:
         import ctypes as c
         library=xlib_path()
@@ -333,6 +334,13 @@ def fit_browser_window(v, resolution, settle=5):
                   ('your_event_mask',c.c_long),('do_not_propagate_mask',c.c_long),('override_redirect',I),('screen',P)]
     class Hint(c.Structure):
         _fields_=[('name',P),('klass',P)]
+    class MessageData(c.Union):
+        _fields_=[('b',c.c_char*20),('s',c.c_short*10),('l',c.c_long*5)]
+    class ClientMessage(c.Structure):
+        _fields_=[('type',I),('serial',W),('send_event',I),('display',P),('window',W),
+                  ('message_type',A),('format',I),('data',MessageData)]
+    class Event(c.Union):
+        _fields_=[('client',ClientMessage),('pad',c.c_long*24)]
     def sig(name,result,*args):
         fn=getattr(x,name)
         fn.restype=result
@@ -348,6 +356,8 @@ def fit_browser_window(v, resolution, settle=5):
         atom=sig('XInternAtom',A,P,c.c_char_p,I)
         prop=sig('XGetWindowProperty',I,P,W,A,c.c_long,c.c_long,I,A,c.POINTER(A),c.POINTER(I),c.POINTER(W),c.POINTER(W),c.POINTER(PB))
         class_hint=sig('XGetClassHint',I,P,W,c.POINTER(Hint))
+        protocols=sig('XGetWMProtocols',I,P,W,c.POINTER(PW),c.POINTER(I))
+        send_event=sig('XSendEvent',I,P,W,I,c.c_long,c.POINTER(Event))
         free=sig('XFree',I,P)
         move_resize=sig('XMoveResizeWindow',I,P,W,I,I,U,U)
         sync=sig('XSync',I,P,I)
@@ -367,13 +377,13 @@ def fit_browser_window(v, resolution, settle=5):
     previous=set_error(c.cast(xerror,P))
     try:
         root=root_window(d,screen(d))
-        target=tuple(map(int,resolution.split('x')))
+        target=tuple(map(int,resolution.split('x'))) if resolution else None
         until=time.monotonic()+settle
         while time.monotonic()<until:
             # RandR and Chromium map/configure notifications may settle
             # asynchronously. Wait for the actual root/window, not guesses.
             rootattr=Attr()
-            if not attributes(d,root,c.byref(rootattr)) or (rootattr.width,rootattr.height)!=target:
+            if not attributes(d,root,c.byref(rootattr)) or (target and (rootattr.width,rootattr.height)!=target):
                 time.sleep(.1)
                 continue
             pidatom=atom(d,b'_NET_WM_PID',1)
@@ -412,17 +422,43 @@ def fit_browser_window(v, resolution, settle=5):
                 try:
                     if rc or not data or actual.value!=cardinal or fmt.value!=32 or items.value!=1:
                         continue
-                    pid=int(c.cast(data,PW)[0])
-                    proc=Path('/proc')/str(pid)
-                    try:
-                        if os.readlink(proc/'exe')!=chrome or (proc/'cgroup').read_text()!=v['group']:
-                            continue
-                    except (FileNotFoundError,ProcessLookupError,PermissionError):
+                    pid=int(c.cast(data,PW)[0])&0xffffffff
+                    if not process_member(pid,v['group'],chrome):
                         continue
                     candidates.append((w,wa))
                 finally:
                     if data: free(data)
-            if candidates:
+            if candidates and target is None:
+                wm_protocols=atom(d,b'WM_PROTOCOLS',1)
+                wm_delete=atom(d,b'WM_DELETE_WINDOW',1)
+                if not wm_protocols or not wm_delete:
+                    return False
+                sent=False
+                for w,_ in candidates:
+                    values,count=PW(),I()
+                    if not protocols(d,w,c.byref(values),c.byref(count)):
+                        continue
+                    try:
+                        if not values or count.value<1 or count.value>64 or wm_delete not in [values[i] for i in range(count.value)]:
+                            continue
+                    finally:
+                        if values: free(values)
+                    event=Event()
+                    event.client.type=33 # X11 ClientMessage
+                    event.client.send_event=1
+                    event.client.display=d
+                    event.client.window=w
+                    event.client.message_type=wm_protocols
+                    event.client.format=32
+                    event.client.data.l[0]=wm_delete
+                    event.client.data.l[1]=0 # CurrentTime
+                    errors.clear()
+                    if send_event(d,w,0,0,c.byref(event)):
+                        sync(d,0)
+                        sent=sent or not errors
+                if sent:
+                    return True
+            elif candidates:
                 # Largest normal browser window occupies the virtual screen;
                 # don't stretch small Chromium popups or touch other windows.
                 w,wa=max(candidates,key=lambda item:item[1].width*item[1].height)
@@ -531,7 +567,7 @@ def worker():
             time.sleep(.1)
         else:
             fail('SANDBOX_REQUIRED')
-        if not fit_browser_window({'display':display,'group':group},'1440x900',8):
+        if not browser_windows({'display':display,'group':group},'1440x900',8):
             fail('DISPLAY_MISSING')
         deadline=time.monotonic()+12
         unsafe_since=None
@@ -571,17 +607,27 @@ def worker():
         for p in reversed(processes):
             if p.poll()!=None:
                 continue
-            # On an ordinary accepted stop/idle, let Chromium's main process
-            # flush its profile and coordinate renderer shutdown while Xvnc
-            # is still alive. Do not SIGTERM its renderer group prematurely.
+            # On an accepted normal stop/idle, close verified X windows
+            # through the ordinary Chromium UI protocol first, giving the
+            # browser time to flush cookies/storage while Xvnc stays alive.
+            # Then try main-only TERM before the exact group fallback.
             if (p is browser and normal_close and process_member(p.pid,group,chrome)
                     and process_member(x.pid,group,vnc)):
-                p.terminate()
-                try:
-                    p.wait(timeout=8)
+                if browser_windows({'display':display,'group':group},settle=2):
+                    try:
+                        p.wait(timeout=6)
+                        continue
+                    except sp.TimeoutExpired:
+                        pass
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=4)
+                        continue
+                    except sp.TimeoutExpired:
+                        pass
+                else:
                     continue
-                except sp.TimeoutExpired:
-                    pass
             # A canceled/unsafe launch, escaped main or timed-out graceful
             # close terminates only the exact launched process session.
             try:
@@ -719,15 +765,15 @@ def main():
             previous='x'.join(g.decode('ascii') for g in previous.groups()) if previous else ''
             if command('/usr/bin/xrandr','-s',version).returncode:
                 fail('DISPLAY_MISSING')
-            if not fit_browser_window(v,version):
+            if not browser_windows(v,version):
                 if previous in ('1024x768','1280x720','1440x900','1920x1080') and previous!=version:
                     if not command('/usr/bin/xrandr','-s',previous).returncode:
-                        fit_browser_window(v,previous)
+                        browser_windows(v,previous)
                 fail('DISPLAY_MISSING')
         elif action=='stop':
             stop.touch()
             group=Path('/sys/fs/cgroup')/v['group'].strip().split('::')[-1].lstrip('/')
-            for _ in range(220):
+            for _ in range(300):
                 try:
                     occupied=bool((group/'cgroup.procs').read_text().strip())
                 except FileNotFoundError:
