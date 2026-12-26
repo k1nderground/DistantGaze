@@ -456,7 +456,11 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 				}
 				args = append(args, "--set-upstream")
 			}
-			args = append(args, g.Remote, "HEAD:"+target)
+			source := "HEAD"
+			if g.Mode == "upstream" {
+				source = "refs/heads/" + state.Branch
+			}
+			args = append(args, g.Remote, source+":"+target)
 		case "tagPush":
 			if !validGitRef(g.Ref) || strings.HasPrefix(g.Ref, "refs/") {
 				return nil, Invalid

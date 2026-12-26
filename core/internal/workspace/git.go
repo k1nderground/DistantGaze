@@ -253,9 +253,14 @@ func (s *Space) gitCommand(ctx context.Context, root string, write bool, input [
 	if literal {
 		argv = append(argv, "--literal-pathspecs")
 	}
-	argv = append(argv, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentityAgent=none -o ClearAllForwardings=yes", "-c", "protocol.ext.allow=never", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "-c", "fetch.prune=false", "-c", "fetch.pruneTags=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false")
-	if !write {
-		argv = append(argv, "-c", "core.hooksPath=/dev/null")
+	// The config read adapter does not execute hooks, filters, credential
+	// helpers or signatures. Inspect actual effective config rather than our
+	// own injected protective overrides (otherwise every fetch is refused).
+	if command != "config" || write {
+		argv = append(argv, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.sshCommand=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentityAgent=none -o ClearAllForwardings=yes", "-c", "protocol.ext.allow=never", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "-c", "fetch.prune=false", "-c", "fetch.pruneTags=false", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false")
+		if !write {
+			argv = append(argv, "-c", "core.hooksPath=/dev/null")
+		}
 	}
 	argv = append(argv, args...)
 	q := make([]string, len(argv))
