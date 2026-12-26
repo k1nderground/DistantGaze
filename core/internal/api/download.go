@@ -131,7 +131,12 @@ func (s *Server) downloadGET(a *session, p string, r *http.Request, w response) 
 		w.ok(status)
 		return
 	}
-	if parts[3] != "bytes" || r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+	// Safari's native attachment navigation may omit Fetch Metadata or
+	// report "none". The authenticated Strict cookie plus the random,
+	// short-lived grant issued only by an Origin/CSRF-checked POST is the
+	// authorization boundary. Explicit cross-origin metadata is denied.
+	site := r.Header.Get("Sec-Fetch-Site")
+	if parts[3] != "bytes" || (site != "same-origin" && site != "" && site != "none") {
 		d.Unlock()
 		w.fail(403, "ACCESS_DENIED")
 		return

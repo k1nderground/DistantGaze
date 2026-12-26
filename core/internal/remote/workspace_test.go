@@ -227,6 +227,136 @@ func exerciseWorkspace(t *testing.T, m *Manager, first, second, third View) {
 			t.Fatal("trashed file became unrestorable through UI when undo history rolled over")
 		})
 	}
+	if os.Getenv("DG_SSH_FIX1") == "1" {
+		t.Run("journal_recovery", func(t *testing.T) {
+			deleted := path.Join(root, "journal-recovery.txt")
+			call(workspace.Request{Action: "create", Path: deleted}, nil)
+			v := lookup(deleted)
+			if _, e := m.db.Exec(`CREATE TRIGGER qa_history_fail BEFORE INSERT ON explorer BEGIN SELECT RAISE(FAIL,'qa simulated history failure'); END`); e != nil {
+				t.Fatal(e)
+			}
+			_, actionErr := s.Run(t.Context(), workspace.Request{ID: identity.ID(), Action: "trash", Path: deleted, Version: v.Version}, nil)
+			if _, e := m.db.Exec(`DROP TRIGGER qa_history_fail`); e != nil {
+				t.Fatal(e)
+			}
+			if actionErr == nil {
+				t.Fatal("simulated history failure was not observed")
+			}
+			if _, e := fs.Lstat(deleted); !os.IsNotExist(e) {
+				t.Fatal("trash did not move", e)
+			}
+			m.mu.Lock()
+			profile := m.sessions[first.ID].profile
+			m.mu.Unlock()
+			fresh := workspace.New(t.Context(), conn, m.db.DB, profile.ID, profile.Endpoint(), profile.Username, first.Fingerprint, first.Caps, profile.Path)
+			defer fresh.Close()
+			got, e := fresh.Run(t.Context(), workspace.Request{ID: identity.ID(), Action: "history"}, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var history struct{ Trash []struct{ ID, Path string } }
+			decodeResult(t, got, &history)
+			for _, item := range history.Trash {
+				if item.Path != deleted {
+					continue
+				}
+				if _, e = fresh.Run(t.Context(), workspace.Request{ID: identity.ID(), Action: "restore", Token: item.ID}, nil); e != nil {
+					t.Fatal(e)
+				}
+				if _, e = fs.Stat(deleted); e != nil {
+					t.Fatal(e)
+				}
+				return
+			}
+			t.Fatal("journal failed to reconcile after new workspace")
+		})
+		t.Run("overwrite_and_recursive_delete", func(t *testing.T) {
+			write := func(p, text string) {
+				t.Helper()
+				v, e := fs.Create(p)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = v.Write([]byte(text)); e != nil {
+					t.Fatal(e)
+				}
+				if e = v.Close(); e != nil {
+					t.Fatal(e)
+				}
+			}
+			read := func(p string) string {
+				t.Helper()
+				v, e := fs.Open(p)
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer v.Close()
+				b, e := io.ReadAll(v)
+				if e != nil {
+					t.Fatal(e)
+				}
+				return string(b)
+			}
+			src, dst := path.Join(root, "replace-source"), path.Join(root, "replace-dest")
+			write(src, "replacement")
+			write(dst, "original")
+			cmd := workspace.Request{Action: "copy", Path: src, Dest: dst, Version: lookup(src).Version, ID: identity.ID()}
+			if _, e := s.Run(t.Context(), cmd, nil); e != workspace.Conflict {
+				t.Fatal("collision not denied", e)
+			}
+			auth := cmd
+			auth.Action = "overwrite"
+			auth.Query = "copy"
+			auth.ID = identity.ID()
+			cmd.Token = call(auth, nil).(map[string]any)["token"].(string)
+			write(dst, "changed")
+			cmd.ID = identity.ID()
+			if _, e := s.Run(t.Context(), cmd, nil); e != workspace.Conflict {
+				t.Fatal("stale overwrite accepted", e)
+			}
+			if read(dst) != "changed" {
+				t.Fatal("external edit lost")
+			}
+			cmd.Token = call(auth, nil).(map[string]any)["token"].(string)
+			call(cmd, nil)
+			if read(dst) != "replacement" {
+				t.Fatal("replacement missing")
+			}
+			var history struct{ Trash []struct{ ID, Path string } }
+			decodeResult(t, call(workspace.Request{Action: "history"}, nil), &history)
+			found := false
+			for _, item := range history.Trash {
+				if item.Path == dst {
+					restore := path.Join(root, "recovered-original")
+					call(workspace.Request{Action: "restore", Token: item.ID, Dest: restore}, nil)
+					if read(restore) != "changed" {
+						t.Fatal("backup damaged")
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatal("overwrite backup missing")
+			}
+			del := path.Join(root, "delete-tree")
+			call(workspace.Request{Action: "mkdir", Path: del}, nil)
+			write(path.Join(del, "child"), "child")
+			if e := fs.Symlink(src, path.Join(del, "link")); e != nil {
+				t.Fatal(e)
+			}
+			remove := workspace.Request{Action: "confirm", Query: "delete", Path: del, Version: lookup(del).Version}
+			remove.Token = call(remove, nil).(map[string]any)["token"].(string)
+			remove.Action = "delete"
+			call(remove, nil)
+			if _, e := fs.Lstat(del); !os.IsNotExist(e) {
+				t.Fatal("tree not removed", e)
+			}
+			if read(src) != "replacement" {
+				t.Fatal("followed symlink during recursive delete")
+			}
+		})
+	}
 }
 func exerciseTerminal(t *testing.T, s *workspace.Space, root, dir string) {
 	t.Helper()

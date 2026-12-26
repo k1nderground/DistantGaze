@@ -65,7 +65,9 @@ func TestDownloadGrantIsolation(t *testing.T) {
 		s.downloadGET(owner, p, r, response{w, id})
 		return w.Code
 	}
-	if get(&session{}, "same-origin") != 404 || get(a, "cross-site") != 403 || get(a, "same-origin") != 409 {
+	if get(&session{}, "same-origin") != 404 || get(&session{}, "") != 404 ||
+		get(a, "cross-site") != 403 || get(a, "same-site") != 403 ||
+		get(a, "same-origin") != 409 || get(a, "") != 409 || get(a, "none") != 409 {
 		t.Fatal("grant scope/expiry")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
