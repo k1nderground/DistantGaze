@@ -220,19 +220,31 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 			t.Fatal("fresh ready fixture required", initial.Problem)
 		}
 		must(spaces[i], workspace.Request{Mode: "create", Query: profileNames[i]})
-		i := i
-		t.Cleanup(func() {
+		// Ordinary deferred cleanup runs before t.Context is canceled and
+		// before the SSH manager's t.Cleanup closes the spaces.
+		defer func(i int) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			v, e := call(ctx, spaces[i], workspace.Request{Mode: "status"})
-			if e == nil && v.Profile == profileNames[i] && v.Session != "" {
-				_, _ = call(ctx, spaces[i], workspace.Request{Mode: "stop", Query: v.Profile, Dest: v.Session})
+			if e != nil {
+				t.Error("profile cleanup status", e)
+				return
+			}
+			if v.Profile == profileNames[i] && v.Session != "" {
+				if _, e = call(ctx, spaces[i], workspace.Request{Mode: "stop", Query: v.Profile, Dest: v.Session}); e != nil {
+					t.Error("profile cleanup stop", e)
+					return
+				}
 			}
 			p, e := call(ctx, spaces[i], workspace.Request{Mode: "plan", Query: profileNames[i]})
-			if e == nil {
-				_, _ = call(ctx, spaces[i], workspace.Request{Mode: "delete", Query: profileNames[i], Version: p.Revision, Token: p.Token})
+			if e != nil {
+				t.Error("profile cleanup plan", e)
+				return
 			}
-		})
+			if _, e = call(ctx, spaces[i], workspace.Request{Mode: "delete", Query: profileNames[i], Version: p.Revision, Token: p.Token}); e != nil {
+				t.Error("profile cleanup delete", e)
+			}
+		}(i)
 	}
 	// Negative fixture: no safe runtime even with a valid SSH account.
 	if v, e := call(t.Context(), spaces[2], workspace.Request{Mode: "status"}); e == nil && v.Problem == "" {
