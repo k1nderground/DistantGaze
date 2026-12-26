@@ -525,43 +525,6 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 		return s.mutate(f, r, stream)
 	}
 }
-func (s *Space) layout(r Request) (any, error) {
-	if r.Action == "save" {
-		if len(r.Layout) > 32768 || !json.Valid(r.Layout) {
-			return nil, Invalid
-		}
-		var l struct {
-			Path        string   `json:"path"`
-			Favorites   []string `json:"favorites"`
-			BrowserTabs int      `json:"browserTabs"`
-			BashConsent bool     `json:"bashConsent"`
-			GitPinned   string   `json:"gitPinned"`
-			Hidden      bool     `json:"hidden"`
-			View        string   `json:"view"`
-			Sort        string   `json:"sort"`
-			Width       int      `json:"width"`
-			Height      int      `json:"height"`
-			Reverse     bool     `json:"reverse"`
-		}
-		if json.Unmarshal(r.Layout, &l) != nil || l.BrowserTabs < 0 || l.BrowserTabs > 4 || len(l.Favorites) > 100 || !valid(l.Path) || l.GitPinned != "" && !valid(l.GitPinned) {
-			return nil, Invalid
-		}
-		for _, p := range l.Favorites {
-			if !valid(p) {
-				return nil, Invalid
-			}
-		}
-		data, _ := json.Marshal(l)
-		_, e := s.db.Exec("INSERT INTO explorer(scope,layout) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET layout=excluded.layout", s.scope, string(data))
-		return Object{}, e
-	}
-	var raw string
-	e := s.db.QueryRow("SELECT layout FROM explorer WHERE scope=?", s.scope).Scan(&raw)
-	if e == sql.ErrNoRows {
-		return Object{}, nil
-	}
-	return json.RawMessage(raw), e
-}
 func scan(f *sftp.Client, r Request) (any, error) {
 	if r.Path == "/" || r.Action == "search" && (r.Query == "" || len(r.Query) > 256) {
 		return nil, Invalid

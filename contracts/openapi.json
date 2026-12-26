@@ -2987,6 +2987,7 @@
           }
         ],
         "description": "Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel. Cookie, Origin, CSRF, owner and live SSH generation required. Absolute POSIX path and source version for existing entries. copy/move use dest, upload uses path and size. overwrite with query copy/move/upload and identical parameters issues a single-use token bound to the current target for 60 seconds. confirm with query delete/chmod binds version and mode. Restore uses trash id as token and requires absolute dest for unknown origins. ZIP only.",
+        "x-layout": "Version 2 explicit workspace snapshot, server-verified SSH profile/account/fingerprint/UID scope, revision CAS, no commands or plaintext content. Restoring is explicit; tool descriptors never launch PTY/browser or reconnect automatically.",
         "x-transfer": "Scoped queue metadata, FIFO by actual request admission, bounded streaming; serialized upload writes may wait, actual acknowledged bytes and SHA. inspect current source/destination, enqueue, configure 1–4, retry requires expected terminal state and explicit consent; overwrite requires separate one-use token. No auto resume or replay unknown. Native delivered means server bytes, not local save.",
         "x-monitor": "MonitorSample reads bounded procfs, statvfs and sysfs under active SSH identity; CPU and network deltas are null until actual interval, bytes decimal strings, no automatic agent or shell. Frontend bounded ring and visible cadence.",
         "x-tunnel": "TunnelRequest list/start/stop; explicit confirm and target host/port, localPort=0 auto, strict IPv4 loopback listener bound to live SID/generation. Local socket has no app authentication; separate service auth, no automatic open/reconnect, no credential injection. Returns TunnelList; close on disconnect/logout. Browser open link uses localhost distinct from Core host 127.0.0.1.",
@@ -5220,6 +5221,77 @@
         ],
         "additionalProperties": false
       },
+      "LayoutEditor": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "column": {
+            "type": "integer"
+          },
+          "draft": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "line",
+          "column"
+        ],
+        "additionalProperties": false
+      },
+      "LayoutTerminal": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "LayoutTool": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "browser",
+              "docker"
+            ]
+          },
+          "context": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
       "Layout": {
         "type": "object",
         "properties": {
@@ -5266,6 +5338,52 @@
             "type": "integer"
           },
           "height": {
+            "type": "integer"
+          },
+          "schemaVersion": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "focus": {
+            "type": "string"
+          },
+          "collapsed": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LayoutTool"
+            }
+          },
+          "editors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LayoutEditor"
+            }
+          },
+          "activeEditor": {
+            "type": "string"
+          },
+          "terminals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LayoutTerminal"
+            }
+          },
+          "terminalSplit": {
+            "enum": [
+              "single",
+              "horizontal",
+              "vertical"
+            ]
+          },
+          "activeTerminal": {
             "type": "integer"
           }
         },
