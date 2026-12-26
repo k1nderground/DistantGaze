@@ -435,10 +435,9 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
   {!selected&&<p>{loading?t.loading:text(lang,'Откройте текстовый файл в проводнике.','Open a text file from Explorer.')}</p>}
   {compare&&selected?.conflict&&<ConflictView doc={selected} lang={lang}/>}
   <div ref={host} className="editorSurface" hidden={!selected||compare}/>
-  {selected&&<div className="bar editorStatus"><span title={selected.path}>{selected.path}</span><span>{position.lineNumber}:{position.column} · {selected.model.getLanguageId()} · {selected.readonly?text(lang,'Только чтение','Read only'):ready?'':t.stale}</span>
+  {selected&&<div className="bar editorStatus"><button onClick={()=>setProblemPanel(!problemPanel)}>{text(lang,'Проблемы','Problems')} ({markers.length})</button><span className="editorPath" title={selected.path}>{selected.path}</span><span>{position.lineNumber}:{position.column} · {selected.model.getLanguageId()} · {selected.readonly?text(lang,'Только чтение','Read only'):ready?'':t.stale}</span>
    <select aria-label="Encoding" value={selected.format.encoding} onChange={e=>{selected.format.encoding=e.target.value as TextFormat['encoding'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE'].map(x=><option key={x}>{x}</option>)}</select>
    <select aria-label="EOL" value={selected.format.eol} onChange={e=>{selected.format.eol=e.target.value as TextFormat['eol'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['LF','CRLF','CR','mixed'].map(x=><option key={x}>{x}</option>)}</select>
-   <button onClick={()=>setProblemPanel(!problemPanel)}>{text(lang,'Проблемы','Problems')} ({markers.length})</button>
   </div>}
   {problemPanel&&<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;setActive(d.path);requestAnimationFrame(()=>{editor.current?.setPosition({lineNumber:m.startLineNumber,column:m.startColumn});editor.current?.revealLineInCenter(m.startLineNumber);editor.current?.focus()})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>}
  </div>

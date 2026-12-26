@@ -105,7 +105,8 @@ export class LspSession {
   if(x.type==='ready'){void this.initialize(x);return}
   if(x.error&&x.id===undefined){this.fail(String(x.error).slice(0,80));return}
   if(x.method==='textDocument/publishDiagnostics'){
-   const doc=this.models.get(x.params?.uri)
+   const target=typeof x.params?.uri==='string'?this.target(x.params.uri):undefined
+   const doc=target?this.models.get(fileUri(target.path)):undefined
    if(!doc||typeof x.params?.version==='number'&&x.params.version!==doc.sentVersion||doc.model.getVersionId()!==doc.sentVersion)return
    const markers:editor.IMarkerData[]=[]
    for(const d of array(x.params?.diagnostics)){

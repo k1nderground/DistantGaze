@@ -65,6 +65,73 @@ func (r *lspRequests) retire(id any, now time.Time) bool {
 	delete(r.pending, n)
 	return ok && deadline.After(now)
 }
+
+// A diagnostic belongs to the primary document URI. Related source
+// locations (for example a type declaration in a remote typeshed) and
+// opaque server data are not displayed and must not escape the scope.
+func diagnosticNotification(msg map[string]any) (map[string]any, bool) {
+	params, ok := msg["params"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	uri, ok := params["uri"].(string)
+	if !ok {
+		return nil, false
+	}
+	all, ok := params["diagnostics"].([]any)
+	if !ok {
+		return nil, false
+	}
+	diagnostics := make([]any, 0, min(len(all), 500))
+	for _, item := range all[:min(len(all), 500)] {
+		d, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		message, ok := d["message"].(string)
+		if !ok {
+			continue
+		}
+		bounds, ok := d["range"].(map[string]any)
+		if !ok {
+			continue
+		}
+		cleanRange := obj{}
+		for _, side := range []string{"start", "end"} {
+			point, ok := bounds[side].(map[string]any)
+			if !ok {
+				continue
+			}
+			line, okL := point["line"].(float64)
+			character, okC := point["character"].(float64)
+			if okL && okC && line >= 0 && character >= 0 && math.Trunc(line) == line && math.Trunc(character) == character {
+				cleanRange[side] = obj{"line": line, "character": character}
+			}
+		}
+		if len(cleanRange) != 2 {
+			continue
+		}
+		clean := obj{"message": message, "range": cleanRange}
+		if v, ok := d["source"].(string); ok {
+			clean["source"] = v
+		}
+		if v, ok := d["severity"].(float64); ok {
+			clean["severity"] = v
+		}
+		switch v := d["code"].(type) {
+		case string:
+			clean["code"] = v
+		case float64:
+			clean["code"] = v
+		}
+		diagnostics = append(diagnostics, clean)
+	}
+	p := obj{"uri": uri, "diagnostics": diagnostics}
+	if version, ok := params["version"].(float64); ok {
+		p["version"] = version
+	}
+	return obj{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": p}, true
+}
 func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 	proc, e := space.LSP(c.ctx, r)
 	if e != nil {
@@ -111,6 +178,16 @@ func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 				if method != "textDocument/publishDiagnostics" {
 					continue
 				}
+				clean, ok := diagnosticNotification(msg)
+				if !ok {
+					continue
+				}
+				msg = clean
+				raw, e = json.Marshal(msg)
+				if e != nil {
+					continue
+				}
+
 			} else {
 				if !outstanding.retire(msg["id"], time.Now()) {
 					continue

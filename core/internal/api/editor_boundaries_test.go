@@ -72,3 +72,39 @@ func TestT19CanceledLSPRequestsDoNotExhaustQuotaOrMatchLateResponse(t *testing.T
 		t.Fatal("invalid id")
 	}
 }
+
+func TestPublishDiagnosticsKeepsPrimaryDocumentWithoutOutsideRelatedPath(t *testing.T) {
+	raw := map[string]any{
+		"method": "textDocument/publishDiagnostics",
+		"params": map[string]any{
+			"uri": "file:///home/dev/pkg/main.py", "version": float64(1),
+			"diagnostics": []any{map[string]any{
+				"message": "Type mismatch", "severity": float64(1), "source": "Pyright", "code": "reportAssignmentType",
+				"range":              map[string]any{"start": map[string]any{"line": float64(3), "character": float64(2)}, "end": map[string]any{"line": float64(3), "character": float64(4)}},
+				"relatedInformation": []any{map[string]any{"location": map[string]any{"uri": "file:///outside/typeshed/builtins.pyi"}}},
+				"data":               map[string]any{"uri": "file:///outside/private"},
+			}},
+		},
+	}
+	if workspace.LSPScoped("/home/dev/pkg", raw) {
+		t.Fatal("unfiltered outside source accepted")
+	}
+	clean, ok := diagnosticNotification(raw)
+	if !ok || !workspace.LSPScoped("/home/dev/pkg", clean) {
+		t.Fatal("primary diagnostic incorrectly discarded")
+	}
+	p := clean["params"].(map[string]any)
+	ds := p["diagnostics"].([]any)
+	if len(ds) != 1 {
+		t.Fatal(ds)
+	}
+	d := ds[0].(map[string]any)
+	if d["message"] != "Type mismatch" || d["code"] != "reportAssignmentType" || d["relatedInformation"] != nil || d["data"] != nil {
+		t.Fatal("wrong filtered diagnostic", d)
+	}
+	raw["params"].(map[string]any)["uri"] = "file:///outside/private.py"
+	clean, ok = diagnosticNotification(raw)
+	if !ok || workspace.LSPScoped("/home/dev/pkg", clean) {
+		t.Fatal("outside primary URI accepted")
+	}
+}
