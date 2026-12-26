@@ -45,3 +45,13 @@ test('T17-19 generated stream contract lists editor, draft and LSP actions',()=>
  const actions=spec.components.schemas.StreamRequest.properties.action.enum
  for(const op of ['editor-open','editor-save','draft-grant','draft-list','draft-open','draft-put','draft-delete','lsp'])assert.ok(actions.includes(op))
 })
+
+import {modelAuthority} from '../src/editorIdentity.ts'
+test('LSP virtual model authority is lowercase round-trip safe without losing fingerprint identity',()=>{
+ const first=modelAuthority({sid:'a123',fingerprint:'SHA256:AbC+/X'})
+ const other=modelAuthority({sid:'a123',fingerprint:'SHA256:aBc+/X'})
+ assert.notEqual(first,other)
+ assert.equal(first,first.toLowerCase())
+ assert.match(first,/^[a-z0-9-]+$/)
+ assert.notEqual(modelAuthority({sid:'b123',fingerprint:'SHA256:AbC+/X'}),first)
+})

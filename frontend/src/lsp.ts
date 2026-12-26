@@ -1,14 +1,15 @@
 import monaco from './monaco.ts'
 import {workspaceSocket} from './api.ts'
+import {modelAuthority} from './editorIdentity.ts'
+export {modelAuthority} from './editorIdentity.ts'
 import type {Remote} from './generated.ts'
 import type {editor,languages,Position,CancellationToken,IDisposable,IRange} from 'monaco-editor'
 type Model=editor.ITextModel
 type Pending={resolve:(value:any)=>void,reject:(err:Error)=>void,timer:number,cancel?:IDisposable}
-type OpenModel={model:Model,uri:string,change:IDisposable,timer:number,sentVersion:number}
+type OpenModel={model:Model,uri:string,change:IDisposable,timer:number,sentVersion:number,diagnosticsReceived:boolean}
 export type RenameEdit={path:string,version?:number,edits:{range:IRange,text:string}[]}
 export type Capabilities={completionProvider?:{triggerCharacters?:string[],resolveProvider?:boolean},hoverProvider?:boolean|object,definitionProvider?:boolean|object,referencesProvider?:boolean|object,signatureHelpProvider?:{triggerCharacters?:string[]},documentFormattingProvider?:boolean|object,renameProvider?:boolean|object,positionEncoding?:string}
 const MAX=8<<20
-export const modelAuthority=(remote:Remote)=>remote.sid+'-'+remote.fingerprint.replaceAll('+','-').replaceAll('/','_').replaceAll(':','_').replaceAll('=','')
 export const lspLanguages=new Set(['python','javascript','typescript','c','cpp','rust','go','html','css','json','yaml','shell'])
 export const lspFamily=(lang:string)=>lang==='javascript'?'typescript':lang==='c'?'cpp':lang
 export const position=(p:Position)=>({line:p.lineNumber-1,character:p.column-1}) // Monaco columns are UTF-16.
@@ -41,7 +42,7 @@ export class LspSession {
  capabilities:Capabilities={}
  version='unknown'
  active=false
- constructor(remote:Remote,root:string,lang:string,private status:(value:string)=>void){
+ constructor(remote:Remote,root:string,lang:string,private status:(value:string,fatal?:boolean)=>void){
   this.remote=remote;this.root=root;this.language=lspFamily(lang)
   this.ws=workspaceSocket(remote.sid,remote.generation,{action:'lsp',mode:'trust',path:root,query:lang})
   this.ready=new Promise((resolve,reject)=>{this.startResolve=resolve;this.startReject=reject})
@@ -57,7 +58,7 @@ export class LspSession {
   for(const p of this.pending.values()){clearTimeout(p.timer);p.cancel?.dispose();p.reject(Error(code))}this.pending.clear()
   for(const x of this.models.values()){clearTimeout(x.timer);x.change.dispose();monaco.editor.setModelMarkers(x.model,'remote-lsp',[])}
   this.models.clear();for(const d of this.providers)d.dispose();this.providers=[]
-  this.ws.close();this.status(code)
+  this.ws.close();this.status(code,true)
  }
  private send(method:string,params?:object,id?:number){
   if(this.stopped||this.ws.readyState!==WebSocket.OPEN)throw Error('DISCONNECTED')
@@ -113,7 +114,7 @@ export class LspSession {
     const r=range(d.range);if(!r||typeof d.message!=='string')continue
     markers.push({...r,severity:({1:monaco.MarkerSeverity.Error,2:monaco.MarkerSeverity.Warning,3:monaco.MarkerSeverity.Info,4:monaco.MarkerSeverity.Hint} as Record<number,number>)[d.severity]??monaco.MarkerSeverity.Info,message:d.message.slice(0,2000),source:'LSP '+String(d.source??this.language).slice(0,30),code:d.code===undefined?undefined:String(d.code)})
    }
-   monaco.editor.setModelMarkers(doc.model,'remote-lsp',markers);return
+   doc.diagnosticsReceived=true;monaco.editor.setModelMarkers(doc.model,'remote-lsp',markers);this.status('ready');return
   }
   const p=this.pending.get(x.id);if(!p)return
   this.pending.delete(x.id);clearTimeout(p.timer);p.cancel?.dispose()
@@ -127,14 +128,15 @@ export class LspSession {
    return monaco.Uri.from({scheme:'dg',authority:modelAuthority(this.remote),path:u.path})
   }catch{return}
  }
+ hasDiagnostics(model:Model){return this.models.get(fileUri(model.uri.path))?.diagnosticsReceived===true}
  owns(model:Model){return this.active&&this.models.get(fileUri(model.uri.path))?.model===model}
  attach(model:Model){
   if(!this.active||model.uri.authority!==modelAuthority(this.remote)||!this.contains(model.uri.path)||lspFamily(model.getLanguageId())!==this.language)return
   const uri=fileUri(model.uri.path)
   if(this.models.get(uri)?.model===model)return
   const version=model.getVersionId()
-  const x:OpenModel={model,uri,timer:0,sentVersion:version,change:model.onDidChangeContent(()=>{
-   monaco.editor.setModelMarkers(model,'remote-lsp',[])
+  const x:OpenModel={model,uri,timer:0,sentVersion:version,diagnosticsReceived:false,change:model.onDidChangeContent(()=>{
+   x.diagnosticsReceived=false;monaco.editor.setModelMarkers(model,'remote-lsp',[])
    clearTimeout(x.timer);x.timer=window.setTimeout(()=>this.flush(model),180)
   })}
   this.models.set(uri,x)
@@ -167,7 +169,7 @@ export class LspSession {
   try{
    const value=await this.request(method,{textDocument:{uri:fileUri(model.uri.path)},...params},token)
    return !model.isDisposed()&&this.owns(model)&&model.getVersionId()===version?value:undefined
-  }catch{return undefined}
+  }catch(e){if(e instanceof Error&&e.message!=='CANCELED'&&this.owns(model))this.status(e.message);return undefined}
  }
  private register(){
   const cap=this.capabilities

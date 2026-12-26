@@ -221,6 +221,12 @@ func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 		if !ok || !lspClientMethods[method] || !space.CheckLSPPaths(c.ctx, proc.Root(), msg) {
 			if id, ok := msg["id"]; ok {
 				c.send(rpcError(id, "Unsupported or outside workspace"))
+			} else if method == "textDocument/didOpen" || method == "textDocument/didChange" {
+				// A refused notification has no JSON-RPC response ID. Surface
+				// the failed document attachment instead of silently appearing
+				// connected with no remote language intelligence.
+				c.send(obj{"error": "LSP_DOCUMENT_SCOPE_DENIED"})
+				return
 			}
 			continue
 		}
