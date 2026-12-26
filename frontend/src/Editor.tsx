@@ -4,16 +4,19 @@ import type {Words} from './words.ts'
 import {run,memorySink,parent} from './files.ts'
 import {decodeText,encodeText,editorLanguage,type TextFormat} from './editorEncoding.ts'
 import monaco from './monaco.ts'
+import {LspSession,lspLanguages,lspFamily,type RenameEdit} from './lsp.ts'
+import SpellWorker from './spell.worker.ts?worker'
+import type {SpellSegment,SpellWord} from './spellWords.ts'
 import './editor.css'
 
 type Model=import('monaco-editor').editor.ITextModel
 type View=import('monaco-editor').editor.ICodeEditorViewState
-type Doc={path:string,model:Model,base:string,format:TextFormat,version:string,readonly:boolean,conflict?:{text:string,version:string,format:TextFormat}|null,viewState?:View|null,err?:string,saving:boolean,draft:string,revision:number,draftPending?:Promise<unknown>}
+type Doc={formatChanged?:boolean,draftTimer?:number,path:string,model:Model,base:string,format:TextFormat,version:string,readonly:boolean,conflict?:{text:string,version:string,format:TextFormat}|null,viewState?:View|null,err?:string,saving:boolean,draft:string,revision:number,draftPending?:Promise<unknown>}
 type Draft={path:string,base:string,text:string,version:string,encoding:TextFormat['encoding'],eol:TextFormat['eol']}
 type Request={path:string,id:number}
 type Props={remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string}
 const LIMIT=8<<20
-const isDirty=(d:Doc)=>d.model.getValue()!==d.base
+const isDirty=(d:Doc)=>!!d.formatChanged||d.model.getValue()!==d.base
 const text=(lang:'ru'|'en',ru:string,en:string)=>lang==='ru'?ru:en
 const filename=(p:string)=>p.split('/').at(-1)??p
 function modelFor(remote:Remote,path:string,value:string){
@@ -40,6 +43,14 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
  const [compare,setCompare]=useState(false)
  const [markers,setMarkers]=useState<import('monaco-editor').editor.IMarker[]>([])
  const [problemPanel,setProblemPanel]=useState(false)
+ const [lspStatus,setLspStatus]=useState('')
+ const [renamePreview,setRenamePreview]=useState<{doc:Doc,modelVersion:number,edits:RenameEdit['edits']}[]>()
+ const [spell,setSpell]=useState(false)
+ const [spellStatus,setSpellStatus]=useState('')
+ const [customWords,setCustomWords]=useState<string[]>([])
+ const sessions=useRef(new Map<string,LspSession>())
+ const spelling=useRef<Worker|null>(null)
+ const spellID=useRef(0)
  const [,refresh]=useState(0)
  const redraw=()=>refresh(n=>n+1)
  const docs=useRef(new Map<string,Doc>())
@@ -47,22 +58,34 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
  const editor=useRef<import('monaco-editor').editor.IStandaloneCodeEditor|null>(null)
  const ready=remote.state==='ready'&&!remote.stale
  const selected=active?docs.current.get(active):undefined
+ const lsp=selected?[...sessions.current.values()].find(x=>x.owns(selected.model)):undefined
+ const lspSupported=selected&&lspLanguages.has(selected.model.getLanguageId())
+ const builtin=selected&&['html','css','json'].includes(selected.model.getLanguageId())
  const current=useRef({remote,ready,active,drafts,autosave,lang,root});current.current={remote,ready,active,drafts,autosave,lang,root}
  const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);redraw()}
+ const openRef=useRef<(p:string)=>Promise<Doc|undefined>>(async()=>undefined);openRef.current=open
+ function attach(d:Doc){for(const session of sessions.current.values())session.attach(d.model)}
+ function detach(d:Doc){for(const session of sessions.current.values())session.detach(d.model)}
  const saveRef=useRef<()=>void>(()=>{});saveRef.current=()=>{if(selected)void save(selected)}
  const autosaveRef=useRef<()=>void>(()=>{});autosaveRef.current=()=>{if(selected&&autosave==='blur'&&isDirty(selected)&&!selected.conflict&&selected.conflict!==null)void save(selected,undefined,true)}
  useEffect(()=>{
   if(!host.current)return
-  const instance=monaco.editor.create(host.current,{automaticLayout:true,minimap:{enabled:false},fontSize:13,tabSize:4,insertSpaces:true,scrollBeyondLastLine:false,model:null,ariaLabel:'Remote text editor',readOnly:true,renderWhitespace:'selection',wordWrap:'off'})
+  const instance=monaco.editor.create(host.current,{automaticLayout:true,minimap:{enabled:false},fontSize:13,tabSize:4,insertSpaces:true,scrollBeyondLastLine:false,model:null,ariaLabel:'Remote text editor',readOnly:true,wordBasedSuggestions:'currentDocument',renderWhitespace:'selection',wordWrap:'off'})
   editor.current=instance
   instance.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyS,()=>saveRef.current())
+  const opener=monaco.editor.registerEditorOpener({openCodeEditor:async(source,resource,selection)=>{
+   if(source!==instance||resource.scheme!=='dg'||resource.authority!==current.current.remote.sid||![...sessions.current.values()].some(s=>s.active&&s.contains(resource.path)))return false
+   const d=await openRef.current(resource.path);if(!d)return false
+   requestAnimationFrame(()=>{if(instance.getModel()!==d.model)return;if(selection){if('startLineNumber' in selection){instance.setSelection(selection);instance.revealLineInCenter(selection.startLineNumber)}else{instance.setPosition(selection);instance.revealLineInCenter(selection.lineNumber)}}instance.focus()})
+   return true
+  }})
   const cursor=instance.onDidChangeCursorPosition(e=>setPosition(e.position))
   const blur=instance.onDidBlurEditorText(()=>autosaveRef.current())
   const theme=new MutationObserver(()=>monaco.editor.setTheme(document.documentElement.dataset.theme==='dark'?'vs-dark':'vs'))
   theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']})
   monaco.editor.setTheme(document.documentElement.dataset.theme==='dark'?'vs-dark':'vs')
   const problems=monaco.editor.onDidChangeMarkers(()=>setMarkers([...docs.current.values()].flatMap(d=>monaco.editor.getModelMarkers({resource:d.model.uri})).slice(0,200)))
-  return ()=>{problems.dispose();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
+  return ()=>{opener.dispose();for(const session of sessions.current.values())void session.stop();sessions.current.clear();spelling.current?.terminate();for(const d of docs.current.values())clearTimeout(d.draftTimer);problems.dispose();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
  },[])
  useEffect(()=>{
   const e=editor.current;if(!e)return
@@ -72,12 +95,18 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    e.setModel(selected?.model??null)
    if(selected?.viewState)e.restoreViewState(selected.viewState)
   }
+  if(selected)attach(selected)
   e.updateOptions({readOnly:!selected||selected.readonly,ariaLabel:selected?.path??'Remote text editor'})
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
  useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly})},[selected?.readonly])
  useEffect(()=>{if(show)editor.current?.layout()},[show])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
+ useEffect(()=>{
+  if(!ready){for(const session of sessions.current.values())void session.stop();sessions.current.clear();setLspStatus('');redraw()}
+  return ()=>{for(const session of sessions.current.values())void session.stop();sessions.current.clear()}
+ },[ready,remote.generation])
+ useEffect(()=>{if(drafts)for(const d of docs.current.values())scheduleDraft(d)},[drafts,ready])
  useEffect(()=>{
   const warn=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue=''}}
   window.addEventListener('beforeunload',warn);return ()=>window.removeEventListener('beforeunload',warn)
@@ -86,15 +115,15 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   const model=modelFor(current.current.remote,path,base)
   if(value!==base)model.setValue(value)
   const d:Doc={path,model,base,format,version,readonly,saving:false,draft,revision:0}
-  model.onDidChangeContent(()=>{d.revision++;sync()})
-  docs.current.set(path,d);setActive(path);sync();return d
+  model.onDidChangeContent(()=>{d.revision++;sync();scheduleDraft(d)})
+  docs.current.set(path,d);attach(d);setActive(path);sync();return d
  }
  async function open(path:string){
-  if(docs.current.has(path)){setActive(path);return}
+  if(docs.current.has(path)){setActive(path);return docs.current.get(path)}
   if(!current.current.ready||loading)return
   if(docs.current.size>=16){setError(text(lang,'Не более 16 вкладок.','Maximum 16 tabs.'));return}
   setLoading(true);setError('')
-  try{const r=current.current.remote,v=await load(r,path);if(current.current.remote.generation!==r.generation)throw Error('DISCONNECTED');if(!docs.current.has(path))add(path,v.text,v.text,v.format,v.version,v.readonly)}
+  try{const r=current.current.remote,v=await load(r,path);if(current.current.remote.generation!==r.generation)throw Error('DISCONNECTED');if(!docs.current.has(path))return add(path,v.text,v.text,v.format,v.version,v.readonly);return docs.current.get(path)}
   catch(e){setError(errorText(lang,e))}
   finally{setLoading(false)}
  }
@@ -108,7 +137,7 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    if(isDirty(d)){d.conflict={text:next.text,version:next.version,format:next.format};d.err=errorText(current.current.lang,Error('CONFLICT'))}
    else{
     const e=editor.current,view=e?.getModel()===d.model?e.saveViewState():undefined
-    d.base=next.text;d.version=next.version;d.format=next.format;d.readonly=next.readonly;d.conflict=undefined;d.err=undefined
+    d.base=next.text;d.version=next.version;d.format=next.format;d.formatChanged=false;d.readonly=next.readonly;d.conflict=undefined;d.err=undefined
     if(d.model.getValue()!==next.text)d.model.setValue(next.text)
     if(view)e?.restoreViewState(view)
    }
@@ -122,12 +151,13 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   return ()=>{ctrl.abort();clearInterval(timer)}
  },[show,active,ready,remote.generation])
  async function removeDraft(d:Doc){
+  clearTimeout(d.draftTimer)
   try{await d.draftPending;await run(current.current.remote,{action:'draft-delete',token:d.draft})}catch{}
  }
  async function save(d:Doc,dest?:string,automatic=false,overwrite?:string){
   if(d.saving||!current.current.ready||!dest&&d.readonly)return
   if(!dest&&(d.conflict!==undefined&&!overwrite||!isDirty(d)&&!overwrite))return
-  const value=d.model.getValue(),format={...d.format},r=current.current.remote
+  const value=d.model.getValue(),format={...d.format},r=current.current.remote,revision=d.revision
   if(format.eol==='mixed'){
    if(automatic)return
    if(!confirm(text(lang,'Смешанные окончания строк: преобразовать в LF?','Mixed line endings: convert to LF?')))return
@@ -141,12 +171,13 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    const res=await run<EditorSave>(r,{action:'editor-save',path:dest??d.path,mode:dest?'new':'',version:dest?'':overwrite??d.version,size:data.length},{file:new File([data],'buffer')})
    if(r.generation!==current.current.remote.generation)throw Error('DISCONNECTED')
    if(dest){
-    const old=d.model,view=editor.current?.getModel()===old?editor.current.saveViewState():d.viewState
+    const old=d.model;detach(d);const view=editor.current?.getModel()===old?editor.current.saveViewState():d.viewState
     const newer=old.getValue()
     docs.current.delete(d.path);d.model=modelFor(r,dest,value);if(newer!==value)d.model.setValue(newer)
-    d.model.onDidChangeContent(()=>{d.revision++;sync()});d.path=dest;d.viewState=view;d.readonly=false;docs.current.set(dest,d);setActive(dest);old.dispose()
+    d.model.onDidChangeContent(()=>{d.revision++;sync();scheduleDraft(d)});d.path=dest;d.viewState=view;d.readonly=false;docs.current.set(dest,d);attach(d);setActive(dest);old.dispose()
    }
-   d.base=value;d.version=res.version;d.format=format;d.conflict=undefined;d.err=undefined
+   d.base=value;d.version=res.version;if(d.revision===revision){d.format=format;d.formatChanged=false};d.conflict=undefined;d.err=undefined
+   for(const session of sessions.current.values())session.saved(d.model,value)
    if(!isDirty(d))void removeDraft(d)
   }catch(e){d.err=errorText(lang,e);if(e instanceof Error&&['CONFLICT','MISSING'].includes(e.message)&&!dest){d.saving=false;await check(d);return}}
   finally{d.saving=false;sync()}
@@ -160,27 +191,111 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   if(d.saving)return
   if(!isDirty(d)||confirm(text(lang,'Удалить также защищённый черновик?','Delete protected draft too?')))void removeDraft(d)
   const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
-  docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1]);if(editor.current?.getModel()===d.model)editor.current.setModel(null);d.model.dispose();sync()
+  clearTimeout(d.draftTimer);detach(d);docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1]);if(editor.current?.getModel()===d.model)editor.current.setModel(null);d.model.dispose();sync()
  }
  function reload(d:Doc){
   if(isDirty(d)&&!confirm(text(lang,'Отбросить локальные изменения и загрузить файл?','Discard local changes and reload?')))return
   if(!current.current.ready)return
-  void load(remote,d.path).then(v=>{d.base=v.text;d.format=v.format;d.version=v.version;d.readonly=v.readonly;d.conflict=undefined;d.err=undefined;d.model.setValue(v.text);void removeDraft(d);sync()}).catch(e=>{d.err=errorText(lang,e);redraw()})
+  void load(remote,d.path).then(v=>{d.base=v.text;d.format=v.format;d.formatChanged=false;d.version=v.version;d.readonly=v.readonly;d.conflict=undefined;d.err=undefined;d.model.setValue(v.text);void removeDraft(d);sync()}).catch(e=>{d.err=errorText(lang,e);redraw()})
  }
  useEffect(()=>{
-  if(!selected||!ready||autosave!=='delay'||selected.readonly||selected.conflict!==undefined||!isDirty(selected))return
+  if(!selected||!ready||autosave!=='delay'||selected.saving||selected.readonly||selected.conflict!==undefined||!isDirty(selected))return
   const id=window.setTimeout(()=>void save(selected,undefined,true),1500);return ()=>clearTimeout(id)
- },[active,selected?.revision,autosave,ready,selected?.conflict])
- useEffect(()=>{
-  if(!drafts||!ready||!selected||!isDirty(selected))return
-  const d=selected
-  const id=window.setTimeout(()=>{
+ },[active,selected?.revision,autosave,ready,selected?.conflict,selected?.saving])
+ function scheduleDraft(d:Doc){
+  clearTimeout(d.draftTimer)
+  if(!current.current.drafts||!current.current.ready||!isDirty(d))return
+  d.draftTimer=window.setTimeout(()=>{
+   if(!current.current.drafts||!current.current.ready||d.model.isDisposed())return
    const value:Draft={path:d.path,base:d.base,text:d.model.getValue(),version:d.version,...d.format}
    const file=new File([JSON.stringify(value)],'draft')
-   d.draftPending=(d.draftPending??Promise.resolve()).catch(()=>{}).then(()=>run(current.current.remote,{action:'draft-put',token:d.draft,size:file.size},{file})).catch(e=>setError(errorText(current.current.lang,e)))
+   d.draftPending=(d.draftPending??Promise.resolve()).catch(()=>{}).then(()=>run(current.current.remote,{action:'draft-put',token:d.draft,size:file.size},{file})).catch(e=>{setError(errorText(current.current.lang,e));if(e instanceof Error&&e.message==='VAULT_LOCKED')setDrafts(false)})
   },450)
-  return ()=>clearTimeout(id)
- },[drafts,ready,active,selected?.revision])
+ }
+ async function startLsp(){
+  const d=selected;if(!d||!ready||!lspSupported)return
+  const proposed=root&&d.path.startsWith(root+'/')?root:parent(d.path)
+  const workspace=prompt(text(lang,'Корень рабочего пространства LSP (абсолютная папка)','LSP workspace root (absolute directory)'),proposed)
+  if(!workspace||!workspace.startsWith('/')||workspace==='/'||!d.path.startsWith(workspace+'/'))return
+  const key=workspace+'\x00'+lspFamily(d.model.getLanguageId())
+  const existing=sessions.current.get(key)
+  if(existing?.active){existing.attach(d.model);redraw();return}
+  if(!confirm(text(lang,'Разрешить доверенному серверу языка запускаться под текущим SSH-пользователем? LSP может выполнять проектный код.','Trust this workspace and run the language server as the current SSH user? A language server may execute project code.')+'\n'+workspace))return
+  setLspStatus(text(lang,'Запуск LSP…','Starting LSP…'))
+  const session=new LspSession(remote,workspace,d.model.getLanguageId(),status=>{
+   if(status!=='ready'){sessions.current.delete(key);setLspStatus(status==='STOPPED'?'':errorText(current.current.lang,Error(status)))}
+   else setLspStatus('')
+   redraw()
+  })
+  sessions.current.set(key,session)
+  try{await session.ready;for(const doc of docs.current.values())session.attach(doc.model);redraw()}catch(e){setLspStatus(errorText(lang,e))}
+ }
+ async function renameSymbol(){
+  const d=selected,p=editor.current?.getPosition();if(!d||!p||!lsp||d.readonly)return
+  const name=prompt(text(lang,'Новое имя символа','New symbol name'),d.model.getWordAtPosition(p)?.word??'')
+  if(!name||name.length>200)return
+  try{
+   const proposed=await lsp.rename(d.model,p,name)
+   const edits:{doc:Doc,modelVersion:number,edits:RenameEdit['edits']}[]=[]
+   for(const item of proposed){
+    const doc=await open(item.path)
+    if(!doc||doc.readonly||doc.conflict!==undefined||item.version!==undefined&&item.version!==doc.model.getVersionId())throw Error('CONFLICT')
+    for(const e of item.edits){
+     const valid=doc.model.validateRange(e.range)
+     for(const key of ['startLineNumber','startColumn','endLineNumber','endColumn'] as const)if(valid[key]!==e.range[key])throw Error('INVALID')
+    }
+    edits.push({doc,modelVersion:doc.model.getVersionId(),edits:item.edits})
+   }
+   setActive(d.path);setRenamePreview(edits)
+  }catch(e){setError(errorText(lang,e))}
+ }
+ async function applyRename(){
+  if(!renamePreview||!ready)return
+  if(renamePreview.some(x=>x.doc.model.isDisposed()||x.doc.model.getVersionId()!==x.modelVersion||x.doc.readonly||x.doc.conflict!==undefined)){setError(t.CONFLICT);setRenamePreview(undefined);return}
+  try{
+   for(const x of renamePreview){const snapshot=await load(remote,x.doc.path);if(snapshot.version!==x.doc.version||x.doc.model.getVersionId()!==x.modelVersion)throw Error('CONFLICT')}
+   if(renamePreview.some(x=>x.doc.model.isDisposed()||x.doc.model.getVersionId()!==x.modelVersion||x.doc.conflict!==undefined))throw Error('CONFLICT')
+  }catch(e){setError(errorText(lang,e));setRenamePreview(undefined);return}
+  for(const x of renamePreview){
+   x.doc.model.pushStackElement();x.doc.model.pushEditOperations([],x.edits.map(e=>({range:monaco.Range.lift(e.range),text:e.text})),()=>null);x.doc.model.pushStackElement()
+  }
+  setRenamePreview(undefined);sync()
+ }
+ useEffect(()=>{
+  if(!spell||!selected){if(selected)monaco.editor.setModelMarkers(selected.model,'spell',[]);return}
+  const doc=selected,version=doc.model.getVersionId(),id=++spellID.current
+  const timer=window.setTimeout(()=>{
+   const value=doc.model.getValue().slice(0,262144)
+   const lines=value.split('\n'),language=doc.model.getLanguageId(),segments:SpellSegment[]=[]
+   if(language==='plaintext'||language==='markdown'){
+    let fence=false
+    lines.forEach((line,i)=>{
+     if(language==='markdown'&&/^\s*(?:```|~~~)/.test(line)){fence=!fence;return}
+     if(fence)return
+     const masked=language==='markdown'?line.replace(/`[^`]*`|https?:\/\/[^\s)]+/g,m=>' '.repeat(m.length)):line
+     segments.push({line:i+1,column:1,text:masked})
+    })
+   }else{
+    const tokens=monaco.editor.tokenize(value,language)
+    tokens.forEach((line,i)=>line.forEach((token,j)=>{
+     if(/comment|string/.test(token.type))segments.push({line:i+1,column:token.offset+1,text:lines[i].slice(token.offset,line[j+1]?.offset??lines[i].length)})
+    }))
+   }
+   if(!spelling.current)spelling.current=new SpellWorker()
+   spelling.current.onmessage=(event:MessageEvent<{id:number,mistakes?:SpellWord[],error?:string}>)=>{
+    if(event.data.id!==id||spellID.current!==id||doc.model.isDisposed()||doc.model.getVersionId()!==version)return
+    if(event.data.error){setSpellStatus(event.data.error);return}
+    monaco.editor.setModelMarkers(doc.model,'spell',(event.data.mistakes??[]).map(w=>({startLineNumber:w.line,endLineNumber:w.line,startColumn:w.column,endColumn:w.column+w.word.length,message:text(lang,'Проверьте написание: ','Check spelling: ')+w.word,severity:monaco.MarkerSeverity.Hint,source:'Spell RU/EN'})))
+    setSpellStatus(doc.model.getValueLength()>262144?text(lang,'Первые 256 КиБ','First 256 KiB'):'')
+   }
+   spelling.current.postMessage({id,segments,custom:customWords})
+  },800)
+  return ()=>{clearTimeout(timer);spellID.current++}
+ },[spell,active,selected?.revision,customWords,lang])
+ function addWord(){
+  const word=prompt(text(lang,'Добавить слово в словарь текущей сессии','Add a word to this session’s dictionary'))
+  if(word&&/^[A-Za-zА-Яа-яЁё'’]{3,60}$/.test(word))setCustomWords(v=>[...new Set([...v,word])].slice(0,200))
+ }
  async function recoverList(){
   if(!ready)return
   try{setRecovery(await run<{id:string,path:string}[]>(remote,{action:'draft-list'}));setDrafts(true);setError('')}catch(e){setError(errorText(lang,e))}
@@ -189,7 +304,7 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   try{
    const bytes=memorySink(20<<20);await run(remote,{action:'draft-open',token:id},{sink:bytes.sink})
    const d=JSON.parse(await bytes.blob('application/json').text()) as Draft
-   if(docs.current.has(d.path)){setError(text(lang,'Файл уже открыт. Закройте вкладку перед восстановлением.','File already open. Close it before recovery.'));return}
+   if(docs.current.size>=16||docs.current.has(d.path)){setError(text(lang,'Файл уже открыт. Закройте вкладку перед восстановлением.','File already open. Close it before recovery.'));return}
    const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false,id);await check(recovered);setRecovery(undefined)
   }catch(e){setError(errorText(lang,e))}
  }
@@ -203,6 +318,28 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    <label title={text(lang,'Хранить код только в зашифрованном vault','Store code only in encrypted vault')}><input type="checkbox" checked={drafts} onChange={e=>{if(e.target.checked)void recoverList();else setDrafts(false)}}/>{text(lang,'Черновики','Drafts')}</label>
    <button disabled={!ready} onClick={()=>void recoverList()}>{text(lang,'Восстановить','Recover')}</button>
   </div>
+  {selected&&<div className="bar editorCommands lspTools">
+   <span title={lsp?.root}>{lsp?'Remote LSP · '+lsp.version:builtin?text(lang,'Встроенные подсказки Monaco','Monaco built-in intelligence'):text(lang,'Подсветка Monaco · LSP не активен','Monaco syntax · LSP inactive')}</span>
+   {lsp?<button onClick={()=>void lsp.stop()}>{text(lang,'Остановить LSP','Stop LSP')}</button>:<button disabled={!ready||!lspSupported||!![...sessions.current.values()].find(x=>!x.active)} onClick={()=>void startLsp()}>{text(lang,'Подключить LSP','Connect LSP')}</button>}
+   {lsp&&<>
+    <button disabled={!lsp.capabilities.completionProvider} onClick={()=>editor.current?.trigger('toolbar','editor.action.triggerSuggest',{})}>{text(lang,'Подсказки','Complete')}</button>
+    <button disabled={!lsp.capabilities.hoverProvider} onClick={()=>void editor.current?.getAction('editor.action.showHover')?.run()}>Hover</button>
+    <button disabled={!lsp.capabilities.definitionProvider} onClick={()=>void editor.current?.getAction('editor.action.revealDefinition')?.run()}>{text(lang,'Определение','Definition')}</button>
+    <button disabled={!lsp.capabilities.referencesProvider} onClick={()=>void editor.current?.getAction('editor.action.referenceSearch.trigger')?.run()}>{text(lang,'Ссылки','References')}</button>
+    <button disabled={!lsp.capabilities.signatureHelpProvider} onClick={()=>editor.current?.trigger('toolbar','editor.action.triggerParameterHints',{})}>{text(lang,'Сигнатура','Signature')}</button>
+    <button disabled={selected.readonly||!lsp.capabilities.documentFormattingProvider} onClick={()=>void editor.current?.getAction('editor.action.formatDocument')?.run()}>{text(lang,'Формат','Format')}</button>
+    <button disabled={selected.readonly||!lsp.capabilities.renameProvider} onClick={()=>void renameSymbol()}>{text(lang,'Имя символа','Rename symbol')}</button>
+   </>}
+   <label><input type="checkbox" checked={spell} onChange={e=>setSpell(e.target.checked)}/>Spell RU/EN</label>
+   {spell&&<button onClick={addWord}>{text(lang,'Моё слово','Custom word')}</button>}
+   {spellStatus&&<span>{spellStatus}</span>}
+  </div>}
+  {lspStatus&&<div className="editorAlert" role="status">{lspStatus}</div>}
+  {renamePreview&&<div className="renamePreview">
+   <strong>{text(lang,'Предпросмотр переименования (только буферы, сохраните отдельно)','Rename preview (buffers only; save separately)')}</strong>
+   {renamePreview.map((x,i)=><div key={i}><b>{x.doc.path}</b>{x.edits.map((e,j)=><div key={j}>{e.range.startLineNumber}:{e.range.startColumn} <del>{x.doc.model.getValueInRange(e.range)}</del> → <ins>{e.text}</ins></div>)}</div>)}
+   <div className="bar"><button disabled={!ready} onClick={()=>void applyRename()}>{text(lang,'Применить к буферам','Apply to buffers')}</button><button onClick={()=>setRenamePreview(undefined)}>{t.cancel}</button></div>
+  </div>}
   {recovery&&<div className="editorAlert">{text(lang,'Защищённые черновики:','Protected drafts:')} {recovery.length===0? t.empty : recovery.map(d=><button key={d.id} title={d.path} onClick={()=>void recover(d.id)}>{filename(d.path)}</button>)} <button onClick={()=>setRecovery(undefined)}>×</button></div>}
   {(error||selected?.err)&&<div className="editorAlert" role="alert">{error||selected?.err}<button onClick={()=>{setError('');if(selected){selected.err=undefined;redraw()}}}>×</button></div>}
   {selected&&selected.conflict!==undefined&&<div className="editorAlert">
@@ -213,8 +350,8 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   {compare&&selected?.conflict&&<ConflictView doc={selected} lang={lang}/>}
   <div ref={host} className="editorSurface" hidden={!selected||compare}/>
   {selected&&<div className="bar editorStatus"><span title={selected.path}>{selected.path}</span><span>{position.lineNumber}:{position.column} · {selected.model.getLanguageId()} · {selected.readonly?text(lang,'Только чтение','Read only'):ready?'':t.stale}</span>
-   <select aria-label="Encoding" value={selected.format.encoding} onChange={e=>{selected.format.encoding=e.target.value as TextFormat['encoding'];redraw()}}>{['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE'].map(x=><option key={x}>{x}</option>)}</select>
-   <select aria-label="EOL" value={selected.format.eol} onChange={e=>{selected.format.eol=e.target.value as TextFormat['eol'];redraw()}}>{['LF','CRLF','CR','mixed'].map(x=><option key={x}>{x}</option>)}</select>
+   <select aria-label="Encoding" value={selected.format.encoding} onChange={e=>{selected.format.encoding=e.target.value as TextFormat['encoding'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE'].map(x=><option key={x}>{x}</option>)}</select>
+   <select aria-label="EOL" value={selected.format.eol} onChange={e=>{selected.format.eol=e.target.value as TextFormat['eol'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['LF','CRLF','CR','mixed'].map(x=><option key={x}>{x}</option>)}</select>
    <button onClick={()=>setProblemPanel(!problemPanel)}>{text(lang,'Проблемы','Problems')} ({markers.length})</button>
   </div>}
   {problemPanel&&<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;setActive(d.path);requestAnimationFrame(()=>{editor.current?.setPosition({lineNumber:m.startLineNumber,column:m.startColumn});editor.current?.revealLineInCenter(m.startLineNumber);editor.current?.focus()})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>}

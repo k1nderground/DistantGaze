@@ -15,4 +15,10 @@ globalThis.MonacoEnvironment={getWorker(_id,label){
  default:return new Worker()
  }
 }}
+// The standard TS worker is shared globally by Monaco. Disable project
+// intelligence to avoid combining models from different SSH subjects.
+// Tokenization remains local; trusted remote LSP supplies project semantics.
+for(const defaults of [monaco.typescript.typescriptDefaults,monaco.typescript.javascriptDefaults]){
+ defaults.setModeConfiguration({completionItems:false,hovers:false,definitions:false,references:false,documentHighlights:false,rename:false,diagnostics:false,documentSymbols:false,signatureHelp:false,codeActions:false,inlayHints:false})
+}
 export default monaco

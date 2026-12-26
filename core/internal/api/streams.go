@@ -97,7 +97,9 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	defer space.Release()
 	req := hello.Request
 	limit := 3 * time.Minute
-	if req.Action == "terminal" {
+	if req.Action == "lsp" {
+		limit = time.Hour
+	} else if req.Action == "terminal" {
 		limit = 12 * time.Hour
 	} else if req.Action == "upload" || req.Action == "download" {
 		limit = 2 * time.Hour
@@ -108,6 +110,10 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	defer stop()
 	c := &streamSocket{ws: ws, ctx: ctx, incoming: make(chan []byte, 1)}
 	ws.SetReadDeadline(time.Time{})
+	if req.Action == "lsp" {
+		c.lsp(space, req)
+		return
+	}
 	if req.Action == "terminal" {
 		c.terminal(space, req)
 		return

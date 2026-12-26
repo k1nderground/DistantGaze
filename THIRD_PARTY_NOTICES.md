@@ -21,3 +21,10 @@ Interactive terminals use @xterm/xterm 6.0.0, addon-fit 0.11.0 and addon-search
 Streaming SHA-256 verification uses @noble/hashes 2.0.1 (MIT).
 
 Monaco Editor 0.58.0 (MIT), bundled browser editor and local language workers.
+
+Monaco runtime includes @vscode/diff (MIT) and DOMPurify (MPL-2.0 OR Apache-2.0).
+Local spelling uses nspell 2.1.5 (MIT) and is-buffer (MIT), with the
+dictionary-en 4.0.0 (MIT AND BSD) and dictionary-ru 3.0.0 (BSD-3-Clause)
+Hunspell data. English SCOWL contributors and Russian Alexander I. Lebedev
+copyright/license texts are collected into the package alongside the code
+licenses. The dictionaries are loaded from bundled assets, never from a service.

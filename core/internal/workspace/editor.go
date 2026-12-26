@@ -152,6 +152,15 @@ func (s *Space) editorSave(f *sftp.Client, r Request, stream Stream) (any, error
 		if fmt.Sprint(uid) != s.uid || i.Mode().Perm()&0200 == 0 || i.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
 			return nil, Denied
 		}
+		// Verify real server authorization, including ACLs. O_WRONLY without
+		// create or truncate is a permission check, not a byte mutation.
+		check, e := f.OpenFile(r.Path, os.O_WRONLY)
+		if e != nil {
+			return nil, e
+		}
+		if e = check.Close(); e != nil {
+			return nil, e
+		}
 		mode = i.Mode().Perm()
 		if _, ok := f.HasExtension("posix-rename@openssh.com"); !ok {
 			return nil, Unsupported
