@@ -28,7 +28,12 @@ func Assets() http.Handler {
 		}
 		nonce := identity.Token()
 		const csp = "Content-Security-Policy"
-		w.Header().Set(csp, strings.Replace(w.Header().Get(csp), "style-src 'self'", "style-src 'self' 'nonce-"+nonce+"'", 1))
+		// Monaco renders numeric positions for each line and overlay as style
+		// attributes. CSP3 permits those attributes without permitting scripts
+		// or non-nonced inline stylesheet elements.
+		policy := strings.Replace(w.Header().Get(csp), "style-src 'self'", "style-src 'self' 'nonce-"+nonce+"'", 1)
+		policy = strings.Replace(policy, "style-src-elem 'self'", "style-src-elem 'self' 'nonce-"+nonce+"'", 1)
+		w.Header().Set(csp, policy)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte(strings.Replace(string(index), "__DG_STYLE_NONCE__", nonce, 1)))
 	})
