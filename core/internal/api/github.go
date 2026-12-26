@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k1nderground/DistantGaze/core/internal/identity"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
 	"github.com/k1nderground/DistantGaze/core/internal/vault"
 )
@@ -36,12 +37,14 @@ var githubPAT = regexp.MustCompile(`^(ghp_|github_pat_)[A-Za-z0-9_]{20,500}$`)
 
 type githubAccount struct {
 	Token      string   `json:"token"`
+	Revision   string   `json:"revision"`
 	Login      string   `json:"login"`
 	Scopes     []string `json:"scopes"`
 	VerifiedAt string   `json:"verifiedAt"`
 }
 type githubState struct {
 	Connected  bool     `json:"connected"`
+	Revision   string   `json:"revision"`
 	Locked     bool     `json:"locked"`
 	Login      string   `json:"login"`
 	Scopes     []string `json:"scopes"`
@@ -162,10 +165,16 @@ func (s *Server) githubRequest(ctx context.Context, token, method, endpoint stri
 	}
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if e != nil || len(raw) > 1<<20 {
+		if method != "GET" {
+			return nil, githubUncertain
+		}
 		return nil, githubUnavailable
 	}
 	defer clear(raw)
 	if bytes.Contains(raw, []byte(token)) || json.Unmarshal(raw, out) != nil {
+		if method != "GET" {
+			return nil, githubUncertain
+		}
 		return nil, githubUnavailable
 	}
 	return resp.Header, nil
@@ -180,7 +189,7 @@ func (s *Server) githubCredential(ctx context.Context) (githubAccount, error) {
 	}
 	defer clear(raw)
 	var account githubAccount
-	if json.Unmarshal(raw, &account) != nil || !githubPAT.MatchString(account.Token) || !githubName.MatchString(account.Login) {
+	if json.Unmarshal(raw, &account) != nil || !githubPAT.MatchString(account.Token) || !githubName.MatchString(account.Login) || !uuid.MatchString(account.Revision) {
 		return githubAccount{}, githubUnauthorized
 	}
 	return account, nil
@@ -189,7 +198,7 @@ func githubPublic(a githubAccount) githubState {
 	if a.Scopes == nil {
 		a.Scopes = []string{}
 	}
-	return githubState{Connected: true, Login: a.Login, Scopes: a.Scopes, VerifiedAt: a.VerifiedAt}
+	return githubState{Connected: true, Revision: a.Revision, Login: a.Login, Scopes: a.Scopes, VerifiedAt: a.VerifiedAt}
 }
 func (s *Server) githubState(ctx context.Context) (any, error) {
 	account, e := s.githubCredential(ctx)
@@ -228,7 +237,7 @@ func (s *Server) githubVerify(ctx context.Context, token string) (githubState, e
 			scopes = append(scopes, v)
 		}
 	}
-	account := githubAccount{token, user.Login, scopes, time.Now().UTC().Format(time.RFC3339)}
+	account := githubAccount{Token: token, Revision: identity.ID(), Login: user.Login, Scopes: scopes, VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
 	raw, e := json.Marshal(account)
 	if e != nil {
 		return githubState{}, e
@@ -245,43 +254,71 @@ func githubNext(h http.Header, page int) int {
 	}
 	return 0
 }
+
+type githubExpected struct {
+	ExpectedRevision string `json:"expectedRevision"`
+	ExpectedLogin    string `json:"expectedLogin"`
+}
+
+func (g githubExpected) matches(account githubAccount) bool {
+	return g.ExpectedRevision != "" && g.ExpectedRevision == account.Revision && g.ExpectedLogin == account.Login
+}
 func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, error) {
 	if method != "POST" {
 		return nil, store.ErrInput
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
-	switch p {
-	case "/github/connect":
+	// ServeHTTP's mutation lock serializes account replacements, refresh,
+	// forget and external writes. Recheck the exact opaque verified revision
+	// before any action, so a stale pane cannot use a newly linked account.
+	if p == "/github/connect" {
 		var in struct {
+			githubExpected
 			Token string `json:"token"`
 		}
 		if !decode(raw, &in) {
 			return nil, store.ErrInput
 		}
-		return s.githubVerify(ctx, in.Token)
-	case "/github/logout":
-		if !decode(raw, &struct{}{}) {
-			return nil, store.ErrInput
+		existing, e := s.githubCredential(ctx)
+		if e == sql.ErrNoRows {
+			if in.ExpectedRevision != "" || in.ExpectedLogin != "" {
+				return nil, store.ErrConflict
+			}
+		} else if e != nil {
+			return nil, e
+		} else if !in.matches(existing) {
+			return nil, store.ErrConflict
 		}
-		return obj{}, s.remote.Vault.Delete(ctx, githubVaultKey)
+		return s.githubVerify(ctx, in.Token)
 	}
 	account, e := s.githubCredential(ctx)
 	if e != nil {
 		return nil, e
 	}
 	switch p {
-	case "/github/refresh":
-		if !decode(raw, &struct{}{}) {
+	case "/github/logout", "/github/refresh":
+		var expected githubExpected
+		if !decode(raw, &expected) {
 			return nil, store.ErrInput
+		}
+		if !expected.matches(account) {
+			return nil, store.ErrConflict
+		}
+		if p == "/github/logout" {
+			return obj{}, s.remote.Vault.Delete(ctx, githubVaultKey)
 		}
 		return s.githubVerify(ctx, account.Token)
 	case "/github/repos":
 		var in struct {
+			githubExpected
 			Page int `json:"page"`
 		}
 		if !decode(raw, &in) || in.Page < 1 || in.Page > 100 {
 			return nil, store.ErrInput
+		}
+		if !in.matches(account) {
+			return nil, store.ErrConflict
 		}
 		var data []wireRepo
 		headers, e := s.githubRequest(ctx, account.Token, "GET", "/user/repos?per_page=50&sort=updated&page="+strconv.Itoa(in.Page), nil, &data)
@@ -297,12 +334,16 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 		return obj{"items": items, "nextPage": githubNext(headers, in.Page)}, nil
 	case "/github/publish":
 		var in struct {
+			githubExpected
 			Name       string `json:"name"`
 			Visibility string `json:"visibility"`
 			Confirm    bool   `json:"confirm"`
 		}
 		if !decode(raw, &in) || !in.Confirm || !validGitHubRepo(account.Login, in.Name) || (in.Visibility != "private" && in.Visibility != "public") {
 			return nil, store.ErrInput
+		}
+		if !in.matches(account) {
+			return nil, store.ErrConflict
 		}
 		var data wireRepo
 		_, e = s.githubRequest(ctx, account.Token, "POST", "/user/repos", obj{"name": in.Name, "private": in.Visibility == "private", "auto_init": false}, &data)
@@ -316,12 +357,16 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 		return v, nil
 	case "/github/pulls":
 		var in struct {
+			githubExpected
 			Owner string `json:"owner"`
 			Repo  string `json:"repo"`
 			Page  int    `json:"page"`
 		}
 		if !decode(raw, &in) || !validGitHubRepo(in.Owner, in.Repo) || in.Page < 1 || in.Page > 100 {
 			return nil, store.ErrInput
+		}
+		if !in.matches(account) {
+			return nil, store.ErrConflict
 		}
 		full := in.Owner + "/" + in.Repo
 		var data []wirePR
@@ -338,6 +383,7 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 		return obj{"items": items, "nextPage": githubNext(headers, in.Page)}, nil
 	case "/github/pull-create":
 		var in struct {
+			githubExpected
 			Owner   string `json:"owner"`
 			Repo    string `json:"repo"`
 			Head    string `json:"head"`
@@ -348,6 +394,9 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 		}
 		if !decode(raw, &in) || !in.Confirm || !validGitHubRepo(in.Owner, in.Repo) || !githubBranch.MatchString(in.Base) || !validGitHubHead(in.Head) || in.Head == in.Base || strings.TrimSpace(in.Title) == "" || len(in.Title) > 250 || len(in.Body) > 12000 {
 			return nil, store.ErrInput
+		}
+		if !in.matches(account) {
+			return nil, store.ErrConflict
 		}
 		full := in.Owner + "/" + in.Repo
 		var data wirePR

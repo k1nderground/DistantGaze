@@ -13,17 +13,18 @@ const array=items=>({type:'array',items})
 const revision={expectedRevision:integer}
 const streamActions=['git-discover','git-status','git-diff','git-history','git-refs','git-conflict','git-action',"draft-grant","lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
 const gitOperations=choice('init','clone','stage','unstage','applyHunk','commit','amend','checkout','createBranch','renameBranch','deleteBranch','stashCreate','stashApply','stashPop','stashDrop','tagCreate','tagDelete','tagPush','remoteAdd','remoteEdit','remoteRemove','fetch','pull','push','merge','rebase','cherryPick','revert','reset','restorePath','resolveConflict','continue','abort')
+const githubExpected={expectedRevision:string,expectedLogin:string}
 const schemas = {
- GitHubState:object({connected:boolean,locked:boolean,login:string,scopes:array(string),verifiedAt:string}),
- GitHubToken:object({token:string}),
+ GitHubState:object({connected:boolean,revision:string,locked:boolean,login:string,scopes:array(string),verifiedAt:string}),
+ GitHubExpected:object(githubExpected),GitHubToken:object({token:string,...githubExpected}),
  GitHubRepo:object({fullName:string,private:boolean,defaultBranch:string,cloneURL:string,sshURL:string,htmlURL:string}),
  GitHubRepos:object({items:array(ref('GitHubRepo')),nextPage:integer}),
- GitHubPage:object({page:integer}),
- GitHubPublish:object({name:string,visibility:choice('private','public'),confirm:boolean}),
+ GitHubPage:object({page:integer,...githubExpected}),
+ GitHubPublish:object({name:string,visibility:choice('private','public'),confirm:boolean,...githubExpected}),
  GitHubPull:object({number:integer,title:string,state:string,head:string,base:string,htmlURL:string}),
  GitHubPulls:object({items:array(ref('GitHubPull')),nextPage:integer}),
- GitHubPullQuery:object({owner:string,repo:string,page:integer}),
- GitHubPullCreate:object({owner:string,repo:string,head:string,base:string,title:string,body:string,confirm:boolean}),
+ GitHubPullQuery:object({owner:string,repo:string,page:integer,...githubExpected}),
+ GitHubPullCreate:object({owner:string,repo:string,head:string,base:string,title:string,body:string,confirm:boolean,...githubExpected}),
  GitRequest:object({repo:string,operation:gitOperations,path:string,expected:string,ref:string,remote:string,name:string,message:string,description:string,url:string,dest:string,mode:string,hunk:string,line:integer,offset:integer,limit:integer,parent:string,expectedRemote:string,expectedRef:string,confirm:boolean,trust:boolean},[]),
  GitRepo:object({id:string,root:string,gitDir:string,commonDir:string,bare:boolean}),
  GitDiscovery:object({items:array(ref('GitRepo')),partial:boolean}),
@@ -76,8 +77,8 @@ const schemas = {
 const routes = [
  ['githubState','get','/github/account','GitHubState'],
  ['githubConnect','post','/github/connect','GitHubState','GitHubToken'],
- ['githubRefresh','post','/github/refresh','GitHubState','Empty'],
- ['githubLogout','post','/github/logout','Empty','Empty'],
+ ['githubRefresh','post','/github/refresh','GitHubState','GitHubExpected'],
+ ['githubLogout','post','/github/logout','Empty','GitHubExpected'],
  ['githubRepos','post','/github/repos','GitHubRepos','GitHubPage'],
  ['githubPublish','post','/github/publish','GitHubRepo','GitHubPublish'],
  ['githubPulls','post','/github/pulls','GitHubPulls','GitHubPullQuery'],

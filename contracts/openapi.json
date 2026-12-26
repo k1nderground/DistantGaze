@@ -148,7 +148,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Empty"
+                "$ref": "#/components/schemas/GitHubExpected"
               }
             }
           }
@@ -215,7 +215,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Empty"
+                "$ref": "#/components/schemas/GitHubExpected"
               }
             }
           }
@@ -3041,6 +3041,9 @@
           "connected": {
             "type": "boolean"
           },
+          "revision": {
+            "type": "string"
+          },
           "locked": {
             "type": "boolean"
           },
@@ -3059,10 +3062,27 @@
         },
         "required": [
           "connected",
+          "revision",
           "locked",
           "login",
           "scopes",
           "verifiedAt"
+        ],
+        "additionalProperties": false
+      },
+      "GitHubExpected": {
+        "type": "object",
+        "properties": {
+          "expectedRevision": {
+            "type": "string"
+          },
+          "expectedLogin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedLogin"
         ],
         "additionalProperties": false
       },
@@ -3071,10 +3091,18 @@
         "properties": {
           "token": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "type": "string"
+          },
+          "expectedLogin": {
+            "type": "string"
           }
         },
         "required": [
-          "token"
+          "token",
+          "expectedRevision",
+          "expectedLogin"
         ],
         "additionalProperties": false
       },
@@ -3134,10 +3162,18 @@
         "properties": {
           "page": {
             "type": "integer"
+          },
+          "expectedRevision": {
+            "type": "string"
+          },
+          "expectedLogin": {
+            "type": "string"
           }
         },
         "required": [
-          "page"
+          "page",
+          "expectedRevision",
+          "expectedLogin"
         ],
         "additionalProperties": false
       },
@@ -3155,12 +3191,20 @@
           },
           "confirm": {
             "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": "string"
+          },
+          "expectedLogin": {
+            "type": "string"
           }
         },
         "required": [
           "name",
           "visibility",
-          "confirm"
+          "confirm",
+          "expectedRevision",
+          "expectedLogin"
         ],
         "additionalProperties": false
       },
@@ -3226,12 +3270,20 @@
           },
           "page": {
             "type": "integer"
+          },
+          "expectedRevision": {
+            "type": "string"
+          },
+          "expectedLogin": {
+            "type": "string"
           }
         },
         "required": [
           "owner",
           "repo",
-          "page"
+          "page",
+          "expectedRevision",
+          "expectedLogin"
         ],
         "additionalProperties": false
       },
@@ -3258,6 +3310,12 @@
           },
           "confirm": {
             "type": "boolean"
+          },
+          "expectedRevision": {
+            "type": "string"
+          },
+          "expectedLogin": {
+            "type": "string"
           }
         },
         "required": [
@@ -3267,7 +3325,9 @@
           "base",
           "title",
           "body",
-          "confirm"
+          "confirm",
+          "expectedRevision",
+          "expectedLogin"
         ],
         "additionalProperties": false
       },

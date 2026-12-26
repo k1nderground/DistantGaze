@@ -32,3 +32,13 @@ test('Git transport contract names actions and exact revision/SHA preconditions'
  assert.ok(schemas.GitHistory.properties.revision)
  assert.ok(schemas.GitReferences.properties.revision)
 })
+
+import {githubBinding,sameGitHubBinding} from '../src/githubScope.ts'
+test('GitHub late response and confirmed account are scoped to exact opaque revision',()=>{
+ const first={login:'account-a',revision:'rev-a'},second={login:'account-b',revision:'rev-b'}
+ const expected=githubBinding(first)
+ assert.equal(sameGitHubBinding(expected,first),true)
+ assert.equal(sameGitHubBinding(expected,second),false)
+ assert.equal(sameGitHubBinding(expected,{login:'account-a',revision:'refreshed-a'}),false)
+ assert.equal(sameGitHubBinding(expected,undefined),false)
+})

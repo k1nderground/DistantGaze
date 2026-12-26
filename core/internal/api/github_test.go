@@ -35,11 +35,14 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	s := New(ctx, cancel, host, "portable", db, http.NotFoundHandler())
 	defer s.remote.Stop()
 	token := "gh" + "p_" + strings.Repeat("X", 36)
+	tokenB := "gh" + "p_" + strings.Repeat("Y", 36)
 	calls := 0
 	failMutation := false
+	malformedMutation := false
 	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.Host != "api.github.com" || r.URL.Scheme != "https" || r.Header.Get("Authorization") != "Bearer "+token || strings.Contains(r.URL.String(), token) {
+		authorization := r.Header.Get("Authorization")
+		if r.URL.Host != "api.github.com" || r.URL.Scheme != "https" || (authorization != "Bearer "+token && authorization != "Bearer "+tokenB) || strings.Contains(r.URL.String(), token) || strings.Contains(r.URL.String(), tokenB) {
 			t.Fatal("token destination or envelope incorrect")
 		}
 		var body map[string]any
@@ -48,7 +51,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if bytes.Contains(raw, []byte(token)) {
+			if bytes.Contains(raw, []byte(token)) || bytes.Contains(raw, []byte(tokenB)) {
 				t.Fatal("credential in GitHub payload")
 			}
 			if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
@@ -61,6 +64,9 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		case "GET /user":
 			header.Set("X-OAuth-Scopes", "repo, read:user")
 			response = `{"login":"fixture-user"}`
+			if authorization == "Bearer "+tokenB {
+				response = `{"login":"fixture-user-b"}`
+			}
 		case "GET /user/repos":
 			if r.URL.Query().Get("page") != "2" {
 				t.Fatal("repo pagination")
@@ -76,6 +82,9 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 			}
 			status = 201
 			response = `{"full_name":"fixture-user/new-demo","private":true,"default_branch":"main"}`
+			if malformedMutation {
+				response = "malformed successful response"
+			}
 		case "GET /repos/fixture-user/demo/pulls":
 			response = `[{"number":7,"title":"Fixture","state":"open","head":{"ref":"feature"},"base":{"ref":"main"}}]`
 		case "POST /repos/fixture-user/demo/pulls":
@@ -97,8 +106,23 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	if a == nil {
 		t.Fatal("auth")
 	}
+	expected := githubExpected{}
 	call := func(method, p, body string, authenticated, csrf bool, status int) map[string]any {
 		t.Helper()
+		if method == "POST" {
+			var fields map[string]any
+			if json.Unmarshal([]byte(body), &fields) != nil {
+				t.Fatal("bad fixture request")
+			}
+			if _, ok := fields["expectedRevision"]; !ok {
+				fields["expectedRevision"] = expected.ExpectedRevision
+			}
+			if _, ok := fields["expectedLogin"]; !ok {
+				fields["expectedLogin"] = expected.ExpectedLogin
+			}
+			raw, _ := json.Marshal(fields)
+			body = string(raw)
+		}
 		req := httptest.NewRequest(method, "http://"+host+"/api/v1/github/"+p, strings.NewReader(body))
 		if method == "POST" {
 			req.Header.Set("Origin", "http://"+host)
@@ -116,7 +140,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("%s expected %d got %d", p, status, w.Code)
 		}
-		if strings.Contains(w.Body.String(), token) {
+		if strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), tokenB) {
 			t.Fatal("token leaked in answer")
 		}
 		var out map[string]any
@@ -132,9 +156,10 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		t.Fatal("unauthenticated GitHub network operation")
 	}
 	state := call("POST", "connect", input, true, true, 200)["data"].(map[string]any)
-	if state["login"] != "fixture-user" || state["connected"] != true || len(state["scopes"].([]any)) != 2 {
+	if state["login"] != "fixture-user" || state["connected"] != true || len(state["scopes"].([]any)) != 2 || state["revision"] == "" {
 		t.Fatal("identity/scope not verified")
 	}
+	expected = githubExpected{ExpectedRevision: state["revision"].(string), ExpectedLogin: "fixture-user"}
 	before := calls
 	call("GET", "account", "", true, false, 200)
 	if calls != before {
@@ -168,13 +193,45 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		t.Fatal("mutation replay or uncertain state lost")
 	}
 	failMutation = false
+	malformedMutation = true
+	before = calls
+	result = call("POST", "publish", publish, true, true, 502)["error"].(map[string]any)
+	if result["code"] != "GITHUB_UNCERTAIN" || calls != before+1 {
+		t.Fatal("successful but malformed write response not uncertain")
+	}
+	malformedMutation = false
+	// A second authenticated pane replaces the linked account while the first
+	// retains its old visible revision. None of its later actions may use B.
+	old := expected
+	stateB := call("POST", "connect", `{"token":"`+tokenB+`"}`, true, true, 200)["data"].(map[string]any)
+	if stateB["login"] != "fixture-user-b" || stateB["revision"] == old.ExpectedRevision {
+		t.Fatal("replacement revision")
+	}
+	expected = githubExpected{ExpectedRevision: stateB["revision"].(string), ExpectedLogin: "fixture-user-b"}
+	before = calls
+	staleBody := func(value string) string {
+		var fields map[string]any
+		json.Unmarshal([]byte(value), &fields)
+		fields["expectedRevision"] = old.ExpectedRevision
+		fields["expectedLogin"] = old.ExpectedLogin
+		raw, _ := json.Marshal(fields)
+		return string(raw)
+	}
+	call("POST", "publish", staleBody(publish), true, true, 409)
+	call("POST", "repos", staleBody(`{"page":2}`), true, true, 409)
+	call("POST", "pull-create", staleBody(`{"owner":"fixture-user","repo":"demo","head":"feature","base":"main","title":"Synthetic PR","body":"Synthetic preview","confirm":true}`), true, true, 409)
+	call("POST", "refresh", staleBody("{}"), true, true, 409)
+	call("POST", "logout", staleBody("{}"), true, true, 409)
+	if calls != before {
+		t.Fatal("old account operation used replacement token")
+	}
 	files, _ := filepath.Glob(dbPath + "*")
 	for _, file := range files {
 		raw, e := os.ReadFile(file)
 		if e != nil {
 			t.Fatal(e)
 		}
-		if bytes.Contains(raw, []byte(token)) {
+		if bytes.Contains(raw, []byte(token)) || bytes.Contains(raw, []byte(tokenB)) {
 			t.Fatal("plaintext GitHub token in SQLite")
 		}
 	}
@@ -191,7 +248,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	if e = s.remote.Vault.Unlock(ctx, master); e != nil {
 		t.Fatal(e)
 	}
-	if restored := call("GET", "account", "", true, false, 200)["data"].(map[string]any); restored["connected"] != true || restored["login"] != "fixture-user" {
+	if restored := call("GET", "account", "", true, false, 200)["data"].(map[string]any); restored["connected"] != true || restored["login"] != "fixture-user-b" {
 		t.Fatal("encrypted account not restored")
 	}
 	call("POST", "logout", "{}", true, true, 200)
