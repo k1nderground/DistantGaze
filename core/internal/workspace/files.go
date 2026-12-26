@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -131,7 +132,8 @@ func (s *Space) history() (history, error) {
 	if e != nil {
 		return h, e
 	}
-	return h, json.Unmarshal([]byte(raw), &h)
+	e = json.Unmarshal([]byte(raw), &h)
+	return h, e
 }
 func (s *Space) saveHistory(h history) error {
 	if len(h.Undo) > 100 {
@@ -266,7 +268,7 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 				e = v.Close()
 			}
 		case "upload":
-			result, e = receive(f, r, stream)
+			result, e = s.receive(f, r, stream)
 		}
 	default:
 		i, err := checked(f, r.Path, r.Version)
@@ -359,7 +361,11 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 					e = f.Rename(r.Path, r.Dest)
 				}
 			} else {
-				tmp := path.Join(parent, ".dg-"+identity.ID())
+				tmp, clean, err := s.stage(f, parent)
+				if err != nil {
+					return nil, err
+				}
+				defer clean()
 				switch r.Action {
 				case "copy":
 					e = copyTree(f, r.Path, tmp)
@@ -369,7 +375,10 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 					_, e = zipRead(f, r, tmp)
 				}
 				if e == nil {
-					e = f.Rename(tmp, r.Dest)
+					e = absent(f, r.Dest)
+					if e == nil {
+						e = f.Rename(tmp, r.Dest)
+					}
 				}
 			}
 		default:
@@ -390,4 +399,52 @@ func (s *Space) mutate(f *sftp.Client, r Request, stream Stream) (any, error) {
 	h.Undo = append(h.Undo, op)
 	h.Redo = nil
 	return result, s.saveHistory(h)
+}
+
+// Stage only under a freshly created, owner-only directory on the destination
+// filesystem. Cleanup never follows links or recursively removes unknown data.
+func (s *Space) stage(f *sftp.Client, parent string) (string, func(), error) {
+	dir := path.Join(parent, ".dg-stage-"+identity.ID())
+	if !valid(dir) {
+		return "", nil, Invalid
+	}
+	if e := f.Mkdir(dir); e != nil {
+		return "", nil, e
+	}
+	if e := f.Chmod(dir, 0700); e != nil {
+		f.RemoveDirectory(dir)
+		return "", nil, e
+	}
+	if e := private(f, dir, s.uid); e != nil {
+		return "", nil, e
+	}
+	p := path.Join(dir, "item")
+	cleanup := func() {
+		clean := func(client *sftp.Client) bool {
+			i, e := client.Lstat(dir)
+			if e != nil {
+				return false
+			}
+			if !i.IsDir() || i.Mode().Perm() != 0700 || fmt.Sprint(entry(dir, i).UID) != s.uid {
+				return true
+			}
+			if v, e := client.Lstat(p); e == nil && v.Mode().IsRegular() {
+				client.Remove(p)
+			}
+			client.RemoveDirectory(dir)
+			return true
+		}
+		if clean(f) || s.ctx.Err() != nil {
+			return
+		}
+		// Cancellation may already have closed the transfer channel.
+		ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
+		defer cancel()
+		other, closeFS, e := s.open(ctx)
+		if e == nil {
+			defer closeFS()
+			clean(other)
+		}
+	}
+	return p, cleanup, nil
 }

@@ -60,3 +60,6 @@
 .emulator .xterm{width:100%;height:100%}
 .startTerm{margin:auto}
 @media(max-width:720px){.panes{display:flex;flex-direction:column;height:auto}.explorerPane,.rightPane{height:65vh}.divider{display:none}.workHead{flex-wrap:wrap}}
+.panes.left,.panes.bottom .rightPane{display:block}
+.panes.left .rightPane,.panes.bottom .inspector{height:100%}
+.panes.left .explorerPane,.panes.left .width,.panes.bottom .console,.panes.bottom .height{display:none}

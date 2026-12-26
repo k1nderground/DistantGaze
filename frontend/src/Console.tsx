@@ -10,7 +10,7 @@ import {run} from './files.ts'
 
 type Tab={id:number,path:string,mode:string}
 type Controller={change:(path:string)=>void,find:(text:string)=>void}
-type Log={module:string,operation:string,result:string,at:string,exit:number|null}
+type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
 type Props={t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void}
 function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report']}){
  const root=useRef<HTMLDivElement>(null)
@@ -24,13 +24,17 @@ function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remot
   term.parser.registerOscHandler(52,()=>true)
   const ws=workspaceSocket(remote.sid,remote.generation,{action:'terminal',path:tab.path,mode:tab.mode,cols:term.cols,rows:term.rows})
   const encoder=new TextEncoder()
+  let unsafeUntil=0
   let ready=false,pending='',disposed=false
   const send=(b:Uint8Array)=>{
-   if(!ready||pending||ws.readyState!==1)return
+   if(!ready||ws.readyState!==1)return
    if(ws.bufferedAmount>1048576||b.length>1048576){latest.current.report(latest.current.t.LIMIT);return}
    for(let i=0;i<b.length;i+=65536)ws.send(b.slice(i,i+65536))
   }
-  term.onData(data=>send(encoder.encode(data)))
+  term.onData(data=>{
+   if(/[\r\n\x03\x04\x1a]/.test(data))unsafeUntil=performance.now()+750
+   send(encoder.encode(data))
+  })
   term.onBinary(data=>send(Uint8Array.from(data,c=>c.charCodeAt(0))))
   term.attachCustomKeyEventHandler(e=>{
    const mac=/Mac/.test(navigator.platform)
@@ -47,7 +51,7 @@ function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remot
   const observer=new ResizeObserver(()=>{if(el.clientWidth>40&&el.clientHeight>32)fit.fit()})
   observer.observe(el)
   ws.onmessage=e=>{
-   if(e.data instanceof ArrayBuffer){term.write(new Uint8Array(e.data));return}
+   if(e.data instanceof ArrayBuffer){term.write(new Uint8Array(e.data),()=>{if(ws.readyState===1)ws.send(JSON.stringify({action:"ack"}))});return}
    const msg=JSON.parse(e.data)
    if(msg.error){latest.current.report(message(latest.current.t,msg.error));return}
    if(msg.type==='ready'){ready=true;term.focus();fit.fit()}
@@ -59,7 +63,7 @@ function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remot
   }
   ws.onclose=()=>{ready=false;if(!disposed)setEnded(true)}
   register({change:path=>{
-   if(!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
+   if(performance.now()<unsafeUntil||!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
    pending=path;ws.send(JSON.stringify({action:'cwd',path}))
   },find:value=>search.findNext(value)})
   return ()=>{disposed=true;register();observer.disconnect();ws.close();term.dispose()}
@@ -82,7 +86,7 @@ export function Console({remote,t,active,request,report}:Props){
   setTabs(old=>[...old,{id,path,mode}]);select(id);setActivity(false)
  }
  useEffect(()=>{
-  if(!request||request===last.current)return
+  if(!request||request===last.current||remote.stale)return
   last.current=request;setActivity(false)
   const controller=controllers.current.get(selected)
   if(controller)controller.change(request.path);else add(request.path)
@@ -109,7 +113,7 @@ export function Console({remote,t,active,request,report}:Props){
    <select aria-label={t.tab} value={split} onChange={e=>setSplit(e.target.value)}>{(['single','horizontal','vertical'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
    <input type="search" aria-label={t.find} placeholder={t.find} onKeyDown={e=>{if(e.key==='Enter')controllers.current.get(selected)?.find(e.currentTarget.value)}}/>
   </div>
-  {activity&&<div className="logs">{!logs.length?t.none:[...logs].reverse().map((l,i)=><div key={i}><time>{new Date(l.at).toLocaleTimeString()}</time> <bdi>{l.module} · {l.operation}</bdi> · {message(t,l.result)} {l.exit!==null&&t.exit+' '+l.exit}</div>)}</div>}
+  {activity&&<div className="logs">{!logs.length?t.none:[...logs].reverse().map((l,i)=><div key={i}><time>{new Date(l.at).toLocaleTimeString()}</time> <bdi>{l.module} · {l.operation} {l.arguments}</bdi> · {message(t,l.result)} {l.exit!==null&&t.exit+' '+l.exit}</div>)}</div>}
   {!activity&&!tabs.length&&<button className="startTerm" onClick={()=>add('')}>＋ {t.newTerm}</button>}
   <div className={'shells '+split} hidden={activity||!tabs.length}>
    {tabs.map(tab=><div key={tab.id} hidden={selected!==tab.id&&split==='single'} onPointerDown={()=>select(tab.id)}>

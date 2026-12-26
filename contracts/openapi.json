@@ -2188,10 +2188,284 @@
           }
         }
       }
+    },
+    "/connections/{sid}/streams/{id}": {
+      "get": {
+        "operationId": "workspaceStream",
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "description": "Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel.",
+        "x-hello": {
+          "$ref": "#/components/schemas/StreamHello"
+        },
+        "responses": {
+          "101": {
+            "description": "Workspace socket"
+          },
+          "default": {
+            "description": "Rejected"
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Entry": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "directory",
+              "file",
+              "link",
+              "special"
+            ]
+          },
+          "size": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "integer"
+          },
+          "gid": {
+            "type": "integer"
+          },
+          "modified": {
+            "type": "integer"
+          },
+          "access": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "type",
+          "size",
+          "mode",
+          "uid",
+          "gid",
+          "modified",
+          "access",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "Layout": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "favorites": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "view": {
+            "enum": [
+              "table",
+              "list",
+              "grid"
+            ]
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "size",
+              "modified",
+              "extension"
+            ]
+          },
+          "reverse": {
+            "type": "boolean"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "favorites",
+          "hidden",
+          "view",
+          "sort",
+          "reverse",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      "StreamRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "list",
+              "stat",
+              "search",
+              "size",
+              "create",
+              "mkdir",
+              "move",
+              "copy",
+              "trash",
+              "delete",
+              "chmod",
+              "undo",
+              "redo",
+              "history",
+              "restore",
+              "upload",
+              "download",
+              "preview",
+              "thumbnail",
+              "archive",
+              "extract",
+              "manifest",
+              "confirm",
+              "terminal",
+              "activity",
+              "load",
+              "save"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "dest": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "cols": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/Layout"
+          }
+        },
+        "required": [
+          "action",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "StreamHello": {
+        "type": "object",
+        "properties": {
+          "csrf": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "request": {
+            "$ref": "#/components/schemas/StreamRequest"
+          }
+        },
+        "required": [
+          "csrf",
+          "generation",
+          "request"
+        ],
+        "additionalProperties": false
+      },
+      "Directory": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            }
+          },
+          "path": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "home": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "path",
+          "cursor",
+          "home"
+        ],
+        "additionalProperties": false
+      },
       "Config": {
         "type": "object",
         "properties": {

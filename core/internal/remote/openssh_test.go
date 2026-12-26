@@ -224,6 +224,9 @@ func TestOpenSSH(t *testing.T) {
 	if first.ID == second.ID || first.ID == third.ID || third.Caps["user"] != userTwo || first.Caps["user"] != userOne || second.Caps["sftp"] != "available" {
 		t.Fatal("scope or capability")
 	}
+	if os.Getenv("DG_SSH_WORKSPACE") == "1" {
+		t.Run("workspace", func(t *testing.T) { exerciseWorkspace(t, m, first, second, third) })
+	}
 	bad := start(profile("bad", userOne, "password", portOne), Secret{Password: "incorrect-fixture"}, "error")
 	if bad.Code != "SSH_AUTH_FAILED" {
 		t.Fatal(bad.Code)

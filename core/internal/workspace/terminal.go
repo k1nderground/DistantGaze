@@ -81,7 +81,7 @@ __dg_change(){
 }
 bind -x '"\e[7913~":__dg_change'
 PROMPT_COMMAND+=(__dg_ready)
-PS0='$(command rm -f -- "$__dg_dir/idle")'
+PS0='$(: > "$__dg_dir/idle")'
 `
 
 func (t *Terminal) integration(ctx context.Context) (string, error) {
@@ -233,7 +233,7 @@ func (s *Space) Terminal(ctx context.Context, r Request) (*Terminal, error) {
 		cmd = "cd -- " + quote(dir) + " && " + cmd
 	}
 	e = ch.Start(cmd)
-	s.log("PTY", "pty-req / exec", e, nil)
+	s.log("PTY", "pty-req / exec", e, nil, fmt.Sprintf("xterm-256color %d×%d", r.Cols, r.Rows))
 	if e != nil {
 		return nil, e
 	}

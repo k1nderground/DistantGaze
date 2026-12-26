@@ -3,7 +3,7 @@ package workspace
 import (
 	"crypto/sha256"
 	"fmt"
-	"github.com/k1nderground/DistantGaze/core/internal/identity"
+
 	"github.com/pkg/sftp"
 	"io"
 	"path"
@@ -11,21 +11,27 @@ import (
 
 const chunk = 256 << 10
 
-func receive(f *sftp.Client, r Request, stream Stream) (any, error) {
+func (s *Space) receive(f *sftp.Client, r Request, stream Stream) (any, error) {
 	if r.Size < 0 || r.Size > 1<<40 {
 		return nil, Limit
 	}
-	temp := path.Join(path.Dir(r.Path), ".dg-upload-"+identity.ID())
+	parent, e := f.RealPath(path.Dir(r.Path))
+	if e != nil {
+		return nil, e
+	}
+	temp, clean, e := s.stage(f, parent)
+	if e != nil {
+		return nil, e
+	}
+	defer clean()
 	v, e := exclusive(f, temp)
 	if e != nil {
 		return nil, e
 	}
-	committed := false
+
 	defer func() {
 		v.Close()
-		if !committed {
-			f.Remove(temp)
-		}
+
 	}()
 	h := sha256.New()
 	for left := r.Size; left > 0; {
@@ -69,7 +75,7 @@ func receive(f *sftp.Client, r Request, stream Stream) (any, error) {
 	if e = f.Rename(temp, r.Path); e != nil {
 		return nil, e
 	}
-	committed = true
+
 	return Object{"sha256": digest}, nil
 }
 func sendFile(f *sftp.Client, r Request, stream Stream) (any, error) {

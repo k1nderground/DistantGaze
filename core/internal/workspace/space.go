@@ -39,6 +39,7 @@ type Object = map[string]any
 type Activity struct {
 	At        time.Time `json:"at"`
 	Module    string    `json:"module"`
+	Arguments string    `json:"arguments"`
 	Operation string    `json:"operation"`
 	Result    string    `json:"result"`
 	Exit      *int      `json:"exit"`
@@ -103,14 +104,14 @@ func (s *Space) reserve(id string) bool {
 	s.seen[id] = now.Add(10 * time.Minute)
 	return true
 }
-func (s *Space) log(module, operation string, err error, exit *int) {
+func (s *Space) log(module, operation string, err error, exit *int, args ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	result := "OK"
 	if err != nil {
 		result = Code(err)
 	}
-	s.activity = append(s.activity, Activity{time.Now().UTC(), module, operation, result, exit})
+	s.activity = append(s.activity, Activity{time.Now().UTC(), module, strings.Join(args, " "), operation, result, exit})
 	if len(s.activity) > 300 {
 		s.activity = s.activity[1:]
 	}
@@ -318,7 +319,7 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	if r.Action == "list" && r.Token != "" {
 		return s.list(ctx, nil, r)
 	}
-	read := r.Action == "list" || r.Action == "stat" || r.Action == "search" || r.Action == "size" || r.Action == "download" || r.Action == "preview" || r.Action == "manifest"
+	read := r.Action == "list" || r.Action == "stat" || r.Action == "search" || r.Action == "size" || r.Action == "download" || r.Action == "thumbnail" || r.Action == "preview" || r.Action == "manifest"
 	if !read {
 		if !s.reserve(r.ID) {
 			return nil, Conflict
@@ -330,13 +331,25 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 			return nil, ctx.Err()
 		}
 	}
-	op := map[string]string{"list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
+	op := map[string]string{"list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "thumbnail": "READ (bounded)", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
 	if op == "" {
 		return nil, Invalid
 	}
 	defer func() {
 		if r.Action != "history" && (r.Action != "list" || err != nil || r.Mode != "poll") {
-			s.log("SFTP", op, err, nil)
+			args := []string{}
+			for _, p := range []string{r.Path, r.Dest} {
+				if p != "" {
+					args = append(args, "#"+hash(p)[:10])
+				}
+			}
+			if r.Action == "upload" {
+				args = append(args, fmt.Sprintf("%d B", r.Size))
+			}
+			if r.Action == "chmod" && len(r.Mode) == 3 && strings.Trim(r.Mode, "01234567") == "" {
+				args = append(args, r.Mode)
+			}
+			s.log("SFTP", op, err, nil, args...)
 		}
 	}()
 	f, closeFS, e := s.open(ctx)
@@ -363,6 +376,8 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 		return v, e
 	case "search", "size":
 		return scan(f, r)
+	case "thumbnail":
+		return s.thumbnail(ctx, f, r, stream)
 	case "download", "preview":
 		return sendFile(f, r, stream)
 	case "manifest":
@@ -416,7 +431,9 @@ func scan(f *sftp.Client, r Request) (any, error) {
 	q := strings.ToLower(r.Query)
 	e := walk(f, r.Path, func(p string, i os.FileInfo) error {
 		count++
-		total += i.Size()
+		if i.Mode().IsRegular() {
+			total += i.Size()
+		}
 		if r.Action == "size" || p == r.Path {
 			return nil
 		}

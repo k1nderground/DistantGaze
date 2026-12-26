@@ -26,6 +26,8 @@ async function thumbnail(blob:Blob,url:string){
  canvas.getContext('2d')!.drawImage(el,0,0,canvas.width,canvas.height)
  return new Promise<Blob>((ok,fail)=>canvas.toBlob(b=>b?ok(b):fail(Error('UNSUPPORTED'))))
 }
+// Limit simultaneous thumbnail requests independently of the visible grid.
+let outstanding=0
 export function Preview({t,remote,entry,cache,small=false}:Props){
  const [value,set]=useState<{type:string,src:string}>()
  const container=useRef<HTMLDivElement>(null)
@@ -40,6 +42,17 @@ export function Preview({t,remote,entry,cache,small=false}:Props){
    const suffix=ext(entry.name)
    const mime=Object.hasOwn(raster,suffix)?raster[suffix]:Object.hasOwn(media,suffix)?media[suffix]:'text/plain'
    if(!cached){
+    if(small&&remote.capabilities.ffmpeg==='available'&&suffix!=='gif'){
+     const mem=memorySink(262144)
+     try{
+      await run(remote,{action:'thumbnail',...ref(entry)},{signal:abort.signal,sink:mem.sink})
+      if(abort.signal.aborted)return
+      const result=mem.blob('image/jpeg')
+      if(cache.size>=64)cache.delete(cache.keys().next().value!)
+      cache.set(key,result)
+      url=URL.createObjectURL(result);set({type:'image',src:url});return
+     }catch{if(abort.signal.aborted)return}
+    }
     const limit=small?4<<20:mime==='text/plain'?1<<20:25<<20
     if(Number(entry.size)>limit)throw Error('LIMIT')
     const mem=memorySink(limit)
@@ -64,10 +77,16 @@ export function Preview({t,remote,entry,cache,small=false}:Props){
    if(!abort.signal.aborted)set({type:small?'image':mime.split('/')[0],src:url})
   }
   set(undefined)
-  const start=()=>load().catch(e=>{if(!abort.signal.aborted)set({type:'error',src:e.message==='LIMIT'?'LIMIT':'UNSUPPORTED'})})
+  let timer=0
+  const start=()=>{
+   if(started||abort.signal.aborted)return
+   if(small&&outstanding>=2){clearTimeout(timer);timer=window.setTimeout(start,150);return}
+   outstanding++
+   void load().catch(e=>{if(!abort.signal.aborted)set({type:'error',src:e.message==='LIMIT'?'LIMIT':'UNSUPPORTED'})}).finally(()=>outstanding--)
+  }
   const observer=new IntersectionObserver(rows=>{if(rows.some(r=>r.isIntersecting))start()})
   observer.observe(container.current!)
-  return ()=>{observer.disconnect();abort.abort();if(url)URL.revokeObjectURL(url)}
+  return ()=>{clearTimeout(timer);observer.disconnect();abort.abort();if(url)URL.revokeObjectURL(url)}
  },[entry.path,entry.version,small,remote.sid])
  const fail=()=>set({type:'error',src:'UNSUPPORTED'})
  return <div ref={container} className={small?'thumb':'preview'}>

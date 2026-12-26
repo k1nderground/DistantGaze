@@ -1,0 +1,290 @@
+package remote
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k1nderground/DistantGaze/core/internal/identity"
+	"github.com/k1nderground/DistantGaze/core/internal/workspace"
+	"github.com/pkg/sftp"
+)
+
+type fixtureStream struct {
+	left  int
+	h     hash.Hash
+	stop  bool
+	count int
+}
+
+func (s *fixtureStream) ReadChunk() ([]byte, error) {
+	if s.stop && s.count > 0 {
+		return nil, context.Canceled
+	}
+	if s.left == 0 {
+		return fmt.Appendf(nil, "%x", s.h.Sum(nil)), nil
+	}
+	b := bytes.Repeat([]byte{byte(s.left % 251)}, min(s.left, 65536))
+	s.h.Write(b)
+	s.left -= len(b)
+	s.count += len(b)
+	return b, nil
+}
+func (s *fixtureStream) SendChunk(b []byte) error {
+	if len(b) > 256<<10 {
+		return workspace.Limit
+	}
+	s.h.Write(b)
+	s.count += len(b)
+	return nil
+}
+func decodeResult(t *testing.T, v any, out any) {
+	t.Helper()
+	raw, e := json.Marshal(v)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = json.Unmarshal(raw, out); e != nil {
+		t.Fatal(e)
+	}
+}
+func exerciseWorkspace(t *testing.T, m *Manager, first, second, third View) {
+	t.Helper()
+	get := func(v View) *workspace.Space { return m.Space("fixture", v.ID, v.Generation) }
+	s := get(first)
+	if s == nil || s == get(second) || s == get(third) || m.Space("other", first.ID, first.Generation) != nil || m.Space("fixture", first.ID, first.Generation+1) != nil {
+		t.Fatal("T46 scope")
+	}
+	m.mu.Lock()
+	conn := m.sessions[first.ID].client
+	m.mu.Unlock()
+	fs, e := sftp.NewClient(conn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer fs.Close()
+	root := path.Join(first.Caps["home"], "dg-fixture-"+identity.ID())
+	if !strings.HasPrefix(root, "/") {
+		t.Fatal("no absolute fixture home")
+	}
+	if e = fs.Mkdir(root); e != nil {
+		t.Fatal(e)
+	}
+	defer fs.RemoveAll(root)
+	if e = fs.Chmod(root, 0700); e != nil {
+		t.Fatal(e)
+	}
+	call := func(r workspace.Request, stream workspace.Stream) any {
+		t.Helper()
+		r.ID = identity.ID()
+		v, e := s.Run(t.Context(), r, stream)
+		if e != nil {
+			t.Fatal(r.Action, e)
+		}
+		return v
+	}
+	lookup := func(p string) workspace.Entry {
+		t.Helper()
+		var page struct{ Items []workspace.Entry }
+		decodeResult(t, call(workspace.Request{Action: "list", Path: path.Dir(p)}, nil), &page)
+		for _, v := range page.Items {
+			if v.Path == p {
+				return v
+			}
+		}
+		t.Fatal("missing entry")
+		return workspace.Entry{}
+	}
+	for _, other := range []View{second, third} {
+		if _, err := get(other).Run(t.Context(), workspace.Request{Action: "list", Path: root}, nil); err == nil {
+			t.Fatal("T07 private folder visible in wrong account or host")
+		}
+	}
+	dir := path.Join(root, "папка ' $()")
+	call(workspace.Request{Action: "mkdir", Path: dir}, nil)
+	name := path.Join(dir, "-a ' $(false)\nΩ.txt")
+	upload := &fixtureStream{left: 16 << 20, h: sha256.New()}
+	call(workspace.Request{Action: "upload", Path: name, Size: int64(upload.left)}, upload)
+	item := lookup(name)
+	download := &fixtureStream{h: sha256.New()}
+	call(workspace.Request{Action: "download", Path: name, Version: item.Version}, download)
+	if download.count != upload.count || !bytes.Equal(upload.h.Sum(nil), download.h.Sum(nil)) {
+		t.Fatal("T13 digest")
+	}
+	partial := path.Join(dir, "partial")
+	if _, e = s.Run(t.Context(), workspace.Request{Action: "upload", ID: identity.ID(), Path: partial, Size: 1 << 20}, &fixtureStream{left: 1 << 20, h: sha256.New(), stop: true}); e == nil {
+		t.Fatal("cancellation")
+	}
+	if _, e = fs.Stat(partial); !os.IsNotExist(e) {
+		t.Fatal("partial committed")
+	}
+	cp := path.Join(dir, "copy")
+	call(workspace.Request{Action: "copy", Path: name, Version: item.Version, Dest: cp}, nil)
+	copyItem := lookup(cp)
+	moved := path.Join(dir, "moved")
+	call(workspace.Request{Action: "move", Path: cp, Version: copyItem.Version, Dest: moved}, nil)
+	call(workspace.Request{Action: "trash", Path: moved, Version: lookup(moved).Version}, nil)
+	if _, e = fs.Stat(moved); !os.IsNotExist(e) {
+		t.Fatal("T09 trash")
+	}
+	call(workspace.Request{Action: "undo"}, nil)
+	call(workspace.Request{Action: "redo"}, nil)
+	call(workspace.Request{Action: "undo"}, nil)
+	v, e := fs.OpenFile(moved, os.O_WRONLY)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = v.WriteAt([]byte("edited"), 0); e != nil {
+		t.Fatal(e)
+	}
+	v.Close()
+	if _, e = s.Run(t.Context(), workspace.Request{Action: "redo", ID: identity.ID()}, nil); e != workspace.Conflict {
+		t.Fatal("T42 external edit lost", e)
+	}
+	call(workspace.Request{Action: "create", Path: path.Join(root, "small")}, nil)
+	small := lookup(path.Join(root, "small"))
+	chmod := workspace.Request{Action: "confirm", Query: "chmod", Path: small.Path, Version: small.Version, Mode: "600"}
+	chmod.Token = call(chmod, nil).(map[string]any)["token"].(string)
+	chmod.Action = "chmod"
+	call(chmod, nil)
+	if lookup(small.Path).Mode != "600" {
+		t.Fatal("T10 mode")
+	}
+	archive := path.Join(root, "example.zip")
+	call(workspace.Request{Action: "archive", Path: small.Path, Version: lookup(small.Path).Version, Dest: archive}, nil)
+	call(workspace.Request{Action: "extract", Path: archive, Version: lookup(archive).Version, Dest: path.Join(root, "extract")}, nil)
+	lookup(path.Join(root, "extract", "small"))
+	if e = fs.Symlink(small.Path, path.Join(root, "alias")); e != nil {
+		t.Fatal(e)
+	}
+	link := lookup(path.Join(root, "alias"))
+	if link.Type != "link" {
+		t.Fatal("T07 symlink")
+	}
+	if _, e = s.Run(t.Context(), workspace.Request{Action: "preview", Path: link.Path, Version: link.Version}, download); e == nil {
+		t.Fatal("followed symlink")
+	}
+	t.Run("PTY", func(t *testing.T) { exerciseTerminal(t, s, root, dir) })
+	if os.Getenv("DG_SSH_STRESS") == "1" {
+		big := path.Join(root, "many")
+		if e = fs.Mkdir(big); e != nil {
+			t.Fatal(e)
+		}
+		for i := range 10001 {
+			v, e := fs.Create(path.Join(big, fmt.Sprintf("item-%05d", i)))
+			if e != nil {
+				t.Fatal(e)
+			}
+			v.Close()
+		}
+		n := 0
+		cursor := ""
+		for {
+			var page struct {
+				Items  []workspace.Entry
+				Cursor string
+			}
+			decodeResult(t, call(workspace.Request{Action: "list", Path: big, Offset: n, Token: cursor}, nil), &page)
+			if len(page.Items) > 1000 {
+				t.Fatal("page bound")
+			}
+			n += len(page.Items)
+			cursor = page.Cursor
+			if cursor == "" {
+				break
+			}
+		}
+		if n != 10001 {
+			t.Fatal("T43 pagination", n)
+		}
+	}
+}
+func exerciseTerminal(t *testing.T, s *workspace.Space, root, dir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	term, e := s.Terminal(ctx, workspace.Request{ID: identity.ID(), Mode: "bash", Path: root, Cols: 90, Rows: 24})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer term.Close()
+	out := make(chan string, 32)
+	go func() {
+		defer close(out)
+		b := make([]byte, 4096)
+		for {
+			n, e := term.Out.Read(b)
+			if e != nil {
+				return
+			}
+			select {
+			case out <- string(b[:n]):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	wait := func(token string) {
+		t.Helper()
+		var text string
+		for !strings.Contains(text, token) {
+			select {
+			case chunk, ok := <-out:
+				if !ok {
+					t.Fatal("shell closed")
+				}
+				text += chunk
+				if len(text) > 1<<20 {
+					t.Fatal("output limit")
+				}
+			case <-ctx.Done():
+				t.Fatal("missing PTY evidence", token)
+			}
+		}
+	}
+	write := func(data string) {
+		if _, e := io.WriteString(term.In, data); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e = term.Resize(workspace.Request{Rows: 31, Cols: 98}); e != nil {
+		t.Fatal(e)
+	}
+	write("test -t 0 && stty size\r")
+	wait("31 98")
+	write("printf '<%s>\\n' ac\x1b[D")
+	if _, e = s.Run(ctx, workspace.Request{Action: "list", Path: root}, nil); e != nil {
+		t.Fatal(e)
+	}
+	if !term.Change(ctx, dir) {
+		t.Fatal("T15 missing idle Bash adapter")
+	}
+	write("b\rpwd\r")
+	wait("<abc>")
+	write("pwd\r")
+	wait(dir)
+	write("sleep 10\r")
+	time.Sleep(250 * time.Millisecond)
+	if term.Change(ctx, root) {
+		t.Fatal("busy shell changed directory")
+	}
+	write("\x03printf 'ok%s\\n' 42\r")
+	wait("ok42")
+	activity, e := s.Run(ctx, workspace.Request{Action: "activity"}, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	data, _ := json.Marshal(activity)
+	if !bytes.Contains(data, []byte("READDIR")) || bytes.Contains(data, []byte("printf")) {
+		t.Fatal("T16 activity")
+	}
+}

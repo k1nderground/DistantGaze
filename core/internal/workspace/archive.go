@@ -63,7 +63,7 @@ func safeZip(files []*zip.File) error {
 			return Unsafe
 		}
 		seen[name] = true
-		if item.Mode()&^os.ModePerm != 0 && !item.Mode().IsDir() {
+		if item.Mode().Type() != 0 && item.Mode().Type() != os.ModeDir {
 			return Unsafe
 		}
 		if item.UncompressedSize64 > 1<<30-total || item.UncompressedSize64 > 1024*item.CompressedSize64+1<<20 {
@@ -109,8 +109,20 @@ func zipRead(f *sftp.Client, r Request, dst string) (any, error) {
 		if item.Mode().IsDir() {
 			dir = name
 		}
-		if e = f.MkdirAll(dir); e != nil {
-			return nil, e
+		at := dst
+		for _, part := range strings.Split(strings.TrimPrefix(dir, dst), "/") {
+			if part == "" {
+				continue
+			}
+			at = path.Join(at, part)
+			current, err := f.Lstat(at)
+			if os.IsNotExist(err) {
+				if err = f.Mkdir(at); err != nil {
+					return nil, err
+				}
+			} else if err != nil || !current.IsDir() {
+				return nil, Unsafe
+			}
 		}
 		real, e := f.RealPath(dir)
 		if e != nil || real != dir {

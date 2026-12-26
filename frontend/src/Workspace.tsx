@@ -34,6 +34,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
+ const [collapsed,collapse]=useState('')
  const [scroll,setScroll]=useState(0)
  const [bounds,setBounds]=useState([420,480])
  const [summary,setSummary]=useState('')
@@ -57,19 +58,21 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    const next=await list(r,dir??currentLayout.current.path,ctrl.signal,poll)
    if(ctrl.signal.aborted)return
    if(next.path!==currentLayout.current.path||!poll){
-    setAddress(next.path);update({path:next.path});setResults(undefined);setSummary('')
+    setAddress(next.path);update({path:next.path});setResults(undefined);if(!poll&&next.path!==currentLayout.current.path)setSummary('')
     if(next.path!==currentLayout.current.path){
-     setSelected([]);setQuery('');if(viewport.current)viewport.current.scrollTop=0
+     setSelected([]);setQuery('');setHover(undefined);if(viewport.current)viewport.current.scrollTop=0
     }
    }
    setEntries(next.items);setHome(next.home)
-   setSelected(old=>old.filter(p=>next.items.some(e=>e.path===p)))
+   const present=new Set(next.items.map(e=>e.path));setSelected(old=>old.filter(p=>present.has(p)))
    if(!poll)setHistory(await run<History>(r,{action:'history'},{signal:ctrl.signal}))
   }catch(e){if(!ctrl.signal.aborted)setError(message(words(lang),e))}
   finally{if(reading.current===ctrl){reading.current=null;setLoading(false)}}
  },[lang])
  const transfers=useTransfers({remote,t,refresh,report:setError})
  useEffect(()=>{
+  if(remote.stale)return
+  cache.current.clear()
   const ctrl=new AbortController()
   run<Partial<Layout>>(current.current,{action:'load'},{signal:ctrl.signal}).then(l=>{
    if(ctrl.signal.aborted)return
@@ -77,9 +80,9 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    void refresh(l.path??'')
   }).catch(()=>{if(!ctrl.signal.aborted){setLoaded(true);void refresh()}})
   return ()=>{ctrl.abort();reading.current?.abort();operation.current?.abort();clearTimeout(timer.current)}
- },[remote.sid,remote.generation])
+ },[remote.sid,remote.generation,remote.stale])
  useEffect(()=>{
-  if(!ready){setClipboard(undefined);operation.current?.abort();return}
+  if(!ready){setRequest(undefined);setClipboard(undefined);operation.current?.abort();return}
   if(!active||!loaded)return
   const timer=setInterval(()=>{if(!document.hidden&&!busy&&!results)void refresh(undefined,true)},4500)
   return ()=>clearInterval(timer)
@@ -106,6 +109,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  },[entries,layout,results,query,content,lang])
  const picked=useMemo(()=>{const ids=new Set(selected);return rows.filter(e=>ids.has(e.path))},[rows,selected])
  const one=picked[0]
+ const selectedSet=useMemo(()=>new Set(selected),[selected])
  const height=view==='grid'?104:34,cols=view==='grid'?Math.max(1,Math.floor(bounds[0]/110)):1
  const begin=Math.max(0,Math.floor(scroll/height)-2)*cols,end=begin+(Math.ceil(bounds[1]/height)+4)*cols
  function go(dir:string,record=true){
@@ -124,7 +128,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
   catch(e){if(reload)await refresh();setError(message(t,e))}
   finally{setBusy(false);operation.current=null}
  }
- function terminal(p:string){setMenu(undefined);setFocus('');setRequest({path:p})}
+ function terminal(p:string){setMenu(undefined);setFocus('');collapse('');setRequest({path:p})}
  function batch(action:Command['action'],items:Entry[],dir=path){
   void perform(async signal=>{
    const errors:string[]=[]
@@ -145,7 +149,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
      try{await run(remote,cmd,{signal})}catch(err){
       if(!cmd.dest||!(err instanceof Error)||err.message!=='CONFLICT')throw err
       const name=prompt(t.CONFLICT+' · '+t.move,e.name)
-      if(!name||name.includes('/'))throw err
+      if(!name||name.includes('/')||name==='.'||name==='..')throw err
       await run(remote,{...cmd,dest:join(dir,name)},{signal})
      }
      if(action==='move')setClipboard(old=>old&&({...old,items:old.items.filter(i=>i.path!==e.path)}))
@@ -205,19 +209,21 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
  }
  const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled} onClick={fn}>{icon}</button>
  const menuAction=(label:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={()=>{setMenu(undefined);fn()}}>{label}</button>
- function drop(files:FileList,dir:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(picked.length)batch('move',picked,dir)}
+ function drop(files:FileList,dir:string,source?:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(source===remote.sid&&picked.length)batch('move',picked,dir)}
  const target=one?.type==='directory'?one.path:path
  const icon=(e:Entry)=>visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
  return <div className="work" onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
   <div className="bar workHead">
    <strong>{profile.username}@{profile.host}</strong>
    {!ready&&<span role="alert">{t.stale}</span>}
-   {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>setFocus(k==='normal'||focus===k?'':k)}>{t[k]}</button>)}
+   {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
+   {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
+   {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
    <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
    <button className="danger" onClick={disconnect}>{t.close} SSH</button>
   </div>
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
-  <div ref={root} className={'panes '+focus} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
+  <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
    <section className="explorerPane" onKeyDown={key}>
     <fieldset disabled={!ready||busy}>
      <div className="bar">
@@ -241,22 +247,22 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
       <label><input type="checkbox" checked={layout.hidden} onChange={e=>update({hidden:e.target.checked})}/>{t.hidden}</label>
      </div>
      <div className="bar">
-      <input type="search" placeholder={t.search} aria-label={t.search} value={query} onChange={e=>{setResults(undefined);setQuery(e.target.value)}}/>
+      <input type="search" placeholder={t.search} aria-label={t.search} value={query} onChange={e=>{setResults(undefined);setQuery(e.target.value);if(viewport.current)viewport.current.scrollTop=0}}/>
       <label><input type="checkbox" checked={content} onChange={e=>setContent(e.target.checked)}/>{t.content}</label>
-      <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setResults(data.items)},false)}>{t.recursive}</button>
+      <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setSelected([]);setResults(data.items)},false)}>{t.recursive}</button>
       {btn(t.actions,'•••',()=>setMenu({x:100,y:180}))}
      </div>
     </fieldset>
     <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>setScroll(e.currentTarget.scrollTop)}
-     onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path)}}
+     onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path,e.dataTransfer.getData('application/x-dg'))}}
      onContextMenu={e=>{e.preventDefault();setMenu({x:e.clientX,y:e.clientY})}}>
      {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
       {rows.slice(begin,end).map((e,j)=>{
        const i=j+begin
-       return <div role="option" key={e.path} aria-selected={selected.includes(e.path)} className={'fileRow '+view} title={e.path}
+       return <div role="option" key={e.path} aria-selected={selectedSet.has(e.path)} className={'fileRow '+view} title={e.path}
         style={{top:Math.floor(i/cols)*height,height,left:(i%cols)*100/cols+'%',width:100/cols+'%'}}
         draggable={ready} onDragStart={event=>{event.dataTransfer.setData('application/x-dg',remote.sid);if(!selected.includes(e.path))setSelected([e.path])}}
-        onDrop={event=>{if(e.type==='directory'&&ready){event.stopPropagation();event.preventDefault();drop(event.dataTransfer.files,e.path)}}}
+        onDrop={event=>{if(e.type==='directory'&&ready){event.stopPropagation();event.preventDefault();drop(event.dataTransfer.files,e.path,event.dataTransfer.getData('application/x-dg'))}}}
         onContextMenu={()=>{if(!selected.includes(e.path))setSelected([e.path])}}
         onClick={event=>{
          if(event.shiftKey)setSelected(rows.slice(Math.min(anchor.current,i),Math.max(anchor.current,i)+1).map(x=>x.path))
@@ -303,7 +309,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
       <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
     </section>
     {divider(true)}
-    <Console {...{remote,t,active,request,report:setError}}/>
+    {!remote.stale&&<Console key={remote.generation} {...{remote,t,active,request,report:setError}}/>}
    </div>
   </div>
   {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}

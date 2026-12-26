@@ -132,7 +132,7 @@ func (s *session) dial(ctx context.Context, secret Secret, trusted string, inspe
 // At most one outbound channel per transport. All commands are constant,
 // with no interpolation of profile fields or remote output.
 const infoCommand = `uname -s; uname -m; id -un; id -u; printf '%s\n' "$HOME" "$SHELL"
-for tool in git docker tmux; do if command -v "$tool" >/dev/null 2>&1; then echo available; else echo unavailable; fi; done
+for tool in git docker tmux ffmpeg; do if command -v "$tool" >/dev/null 2>&1; then echo available; else echo unavailable; fi; done
 if docker compose version >/dev/null 2>&1; then echo available; else echo unavailable; fi
 if test -r /etc/os-release; then sed -n 's/^PRETTY_NAME=//p' /etc/os-release; fi`
 
@@ -146,7 +146,7 @@ func (b *bounded) Write(p []byte) (int, error) {
 }
 func probe(client *ssh.Client) map[string]string {
 	result := map[string]string{"sftp": "unavailable"}
-	keys := []string{"os", "arch", "user", "uid", "home", "shell", "git", "docker", "tmux", "compose"}
+	keys := []string{"os", "arch", "user", "uid", "home", "shell", "git", "docker", "tmux", "ffmpeg", "compose"}
 	for _, k := range keys {
 		result[k] = "unknown"
 	}
@@ -161,8 +161,8 @@ func probe(client *ssh.Client) map[string]string {
 					break
 				}
 				value := lines[i]
-				if i == 0 && len(lines) > 10 {
-					value = strings.Trim(lines[10], "\"")
+				if i == 0 && len(lines) > len(keys) {
+					value = strings.Trim(lines[len(keys)], "\"")
 				}
 				if i >= 6 && value != "available" && value != "unavailable" {
 					continue

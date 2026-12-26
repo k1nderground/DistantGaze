@@ -13,8 +13,27 @@ Licensed under the [Apache License 2.0](LICENSE).
 Create a profile or select an SSH config file to preview explicit Host entries.
 Test the connection and verify the SHA-256 fingerprint independently before
 trusting a server. A changed key blocks login. Disconnect before resetting
-trust. A connection probes SFTP and basic system capabilities. There is no
-file manager or terminal yet. No server agent is required.
+trust. A connection probes SFTP and basic system capabilities. The explorer and
+interactive terminals use separate SSH channels. No server agent is required.
+
+## Files and terminals
+
+Use the context menu for file actions. Delete moves items to a private trash
+directory in the remote home when a same-filesystem rename is possible.
+Permanent removal is separate and limited to files, links and empty folders.
+Undo checks contents before reversal. External writes can still race an SFTP
+operation. Refresh after an interrupted operation before retrying. Staging
+directories may remain after loss of connectivity. Archive support is ZIP.
+
+Use + to start a PTY. Select Bash integration before starting a terminal to
+enable the Readline directory switch. It uses a temporary private directory
+in the remote home, Bash and readable Linux procfs. If the shell cannot be
+confirmed idle, a new terminal opens. Closing a tab or losing the SSH link
+ends its PTY. Choose tmux explicitly for persistent remote processes.
+Activity records protocol operations and opaque path references, not terminal
+input. FFmpeg is optional for thumbnails. Previews and downloads without a
+writable browser file picker are limited to 25 MiB. Use a browser with
+showSaveFilePicker support for larger downloads.
 
 Unlock the vault before choosing to remember credentials. System mode uses
 the OS credential store. In portable mode the first unlock creates a master

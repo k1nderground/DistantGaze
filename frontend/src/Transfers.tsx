@@ -20,6 +20,11 @@ export function useTransfers({remote,t,refresh,report}:Props){
  }
  useEffect(()=>()=>{mounted.current=false;running.current?.abort.abort()},[])
  useEffect(()=>{
+  if(remote.stale){
+   running.current?.abort.abort()
+   if(tasks.some(x=>x.state==='queued'))set(old=>old.map(x=>x.state==='queued'?{...x,state:'DISCONNECTED'}:x))
+   return
+  }
   if(running.current)return
   const task=tasks.find(x=>x.state==='queued');if(!task)return
   const {id,file,entry,path,size}=task
@@ -53,7 +58,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
     patch(id,{state:e instanceof Error?e.message:'IO_ERROR'})
    }finally{running.current=null}
   })()
- },[tasks])
+ },[tasks,remote.stale])
  function upload(dir:string,files:FileList){
   if(tasks.filter(x=>x.state==='queued').length+files.length>90){report(t.LIMIT);return}
   for(const file of files)enqueue(join(dir,file.name),file)

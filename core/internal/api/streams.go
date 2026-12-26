@@ -145,13 +145,23 @@ func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request) {
 	if c.send(obj{"type": "ready"}) != nil {
 		return
 	}
+	pending := make(chan struct{}, 8)
 	go func() {
 		defer c.ws.Close()
 		buf := make([]byte, 32768)
 		for {
 			n, e := t.Out.Read(buf)
-			if n > 0 && c.write(websocket.BinaryMessage, buf[:n]) != nil {
-				return
+			if n > 0 {
+				select {
+				case pending <- struct{}{}:
+				case <-c.ctx.Done():
+					return
+				case <-time.After(30 * time.Second):
+					return
+				}
+				if c.write(websocket.BinaryMessage, buf[:n]) != nil {
+					return
+				}
 			}
 			if e != nil {
 				t.Wait()
@@ -175,6 +185,12 @@ func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request) {
 			return
 		}
 		switch control.Action {
+		case "ack":
+			select {
+			case <-pending:
+			default:
+				return
+			}
 		case "resize":
 			if t.Resize(control) != nil {
 				return

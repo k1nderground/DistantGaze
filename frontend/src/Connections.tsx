@@ -153,7 +153,7 @@ export function Connections({lang,portable,notify}:Props){
    {sessions.map(r=>{
     const p=items.find(item=>item.id===r.profileId)
     if(!p||(!r.state.startsWith('ready')&&!r.stale))return null
-    return <div key={r.sid+'-'+r.generation} hidden={selected!==r.profileId}>
+    return <div key={r.sid} hidden={selected!==r.profileId}>
      <Workspace remote={r} profile={p} active={selected===r.profileId} lang={lang} disconnect={()=>void perform(()=>api.disconnect(r.sid,{}))}/>
     </div>
    })}
