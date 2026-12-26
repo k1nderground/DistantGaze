@@ -32,7 +32,7 @@ export function run<T=unknown>(remote:Remote,req:Command,opt:Options={}):Promise
      ws.send(new Uint8Array([1]));return
     }
     const msg=JSON.parse(data)
-    if(msg.type==='job'&&req.action==='docker'){opt.onJob?.(msg.jobId);return}
+    if(msg.type==='job'&&(req.action==='docker'||req.action==='browser')){opt.onJob?.(msg.jobId);return}
     if(msg.error){finish(msg.error);return}
     if(msg.type==='pull'&&opt.file){
      opt.progress?.(n)

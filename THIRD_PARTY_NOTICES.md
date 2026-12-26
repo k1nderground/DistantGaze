@@ -32,3 +32,5 @@ copyright/license texts are collected into the package alongside the code
 licenses. The dictionaries are loaded from bundled assets, never from a service.
 
 - gopkg.in/yaml.v3 v3.0.1 — MIT / Apache-2.0, YAML preflight before Compose normalization.
+
+- @novnc/novnc 1.6.0, noVNC authors, MPL-2.0 with bundled component notices. Unmodified library source available at https://github.com/novnc/noVNC/tree/v1.6.0 and in the pinned npm distribution. License files and AUTHORS accompany the application.

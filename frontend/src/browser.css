@@ -1,0 +1,6 @@
+.remoteChrome{display:flex;flex-direction:column;min-height:0;flex:1;background:var(--surface);overflow:auto}
+.remoteChrome fieldset{margin:0;border:0;min-width:0}
+.remoteChrome small,.remoteChrome [role=alert]{padding:5px 9px;overflow-wrap:anywhere}
+.remoteChrome [role=alert]{border-left:3px solid currentColor}
+.rfbScreen{min-height:90px;flex:1;overflow:auto;background:var(--surface-alt)}
+.remoteChrome:fullscreen{height:100vh;width:100vw}

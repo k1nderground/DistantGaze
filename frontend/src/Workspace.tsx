@@ -3,6 +3,7 @@ import {type Remote,type Entry,type Layout,type Profile,type GitStatus} from './
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
+import {BrowserPane} from './BrowserPane.tsx'
 import {DockerPane} from './DockerPane.tsx'
 import {GitPane} from "./GitPane.tsx"
 import {Console} from './Console.tsx'
@@ -15,7 +16,7 @@ import './workspace.css'
 import {adaptive,subscribe,watchState} from './sync.ts'
 import {Logs,Agent} from './Audit.tsx'
 
-const initial:Layout={bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+const initial:Layout={browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
 type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'
@@ -42,8 +43,9 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const editSeq=useRef(0)
  const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});setFocus("");collapse("")}
  const [gitStatus,setGitStatus]=useState<GitStatus>()
+ const [browsers,tabs]=useState<string[]>([])
  const [dockers,setDockers]=useState<string[]>([])
- const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|`docker-${string}`>('properties')
+ const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|`browser-${string}`|`docker-${string}`>('properties')
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
@@ -108,6 +110,7 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
   const ctrl=new AbortController()
   run<Partial<Layout>>(current.current,{action:'load'},{signal:ctrl.signal}).then(l=>{
    if(ctrl.signal.aborted)return
+   if(!loaded)tabs(Array.from({length:Math.min(4,l.browserTabs||0)},()=>crypto.randomUUID()))
    setLayout({...initial,...l,path:currentLayout.current.path,favorites:l.favorites??[]});setLoaded(true)
    void refresh(l.path??'')
   }).catch(()=>{if(!ctrl.signal.aborted){setLoaded(true);void refresh()}})
@@ -120,9 +123,9 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  },[ready,active,loaded,busy,results,refresh])
  useEffect(()=>{
   if(!loaded||!path||!ready)return
-  const id=setTimeout(()=>void run(current.current,{action:'save',layout}).catch(e=>setError(message(t,e))),400)
+  const id=setTimeout(()=>void run(current.current,{action:'save',layout:{...layout,browserTabs:browsers.length}}).catch(e=>setError(message(t,e))),400)
   return ()=>clearTimeout(id)
- },[layout,loaded,ready])
+ },[layout,loaded,ready,browsers])
  useEffect(()=>{
   if(!viewport.current)return
   const obs=new ResizeObserver(([r])=>setBounds([r.contentRect.width,r.contentRect.height]))
@@ -344,11 +347,14 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
       <button aria-pressed={tool==='logs'} onClick={()=>setTool('logs')}>{lang==='ru'?'Журналы':'Logs'}</button>
       <button aria-pressed={tool==='agent'} onClick={()=>setTool('agent')}>{lang==='ru'?'Агент':'Agent'} · {watching?'●':'SSH'}</button>
       {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker {i+1}</button><button aria-label={t.close+' Docker '+(i+1)} onClick={()=>{setDockers(old=>old.filter(x=>x!==id));if(tool==='docker-'+id)setTool('properties')}}>×</button></span>)}
-      <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>＋ Docker</button></div>
+      <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>＋ Docker</button>
+      {browsers.map((id,i)=><button key={id} aria-pressed={tool==='browser-'+id} onClick={()=>setTool(`browser-${id}`)}>Chrome {i+1}</button>)}
+      <button disabled={!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>＋ Chrome</button></div>
+     {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} show={active&&tool==='browser-'+id} close={()=>{tabs(old=>old.filter(x=>x!==id));setTool('properties')}}/>)}
      {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} show={tool==='docker-'+id} active={active}/>)}
      <GitPane remote={remote} path={path} lang={lang} show={tool==='git'} active={active} pinned={layout.gitPinned} onPin={p=>update({gitPinned:p})} onStatus={setGitStatus} edit={edit}/>
      <Editor track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs}/>
-     {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool==='git'||tool.startsWith('docker-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+     {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool==='git'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
       }}>{t.restore}</button></div>)}</div>:

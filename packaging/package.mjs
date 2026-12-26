@@ -29,6 +29,9 @@ for(const line of modules.trim().split(/\r?\n/)){
 }
 licenses('Go',execFileSync('go',['env','GOROOT'],{encoding:'utf8'}).trim())
 for(const name of ['react','react-dom','scheduler','@xterm/xterm','@xterm/addon-fit','@xterm/addon-search','@noble/hashes','monaco-editor','@vscode/diff','dompurify','marked','nspell','is-buffer','dictionary-en','dictionary-ru'])licenses(name,join('frontend/node_modules',name))
+licenses('@novnc/novnc','frontend/node_modules/@novnc/novnc')
+licenses('novnc-components','frontend/node_modules/@novnc/novnc/docs')
+copyFileSync('frontend/node_modules/@novnc/novnc/AUTHORS',join(licenseDir,'novnc-AUTHORS'))
 let launcher=join(dir,os==='windows'?'Start.exe':'Start')
 if(os==='darwin'){
  const contents=join(dir,'Start.app/Contents')
