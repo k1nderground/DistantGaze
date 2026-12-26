@@ -11,6 +11,8 @@ base = home / '.distantgaze-browser'
 runtime = Path('/run/user') / str(uid)
 live = runtime / 'dg-browser'
 unit = 'distantgaze-browser.service'
+profile_re = r'[A-Za-z0-9_-]{1,40}'
+session_re = r'[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
 chrome = '/usr/lib/chromium/chromium'
 vnc = '/usr/bin/Xtigervnc'
 python = '/usr/bin/python3'
@@ -48,20 +50,48 @@ def dependency():
         return 'RUNTIME_MISSING'
     return ''
 
+def private_file(p, kind=stat.S_ISREG):
+    s=p.lstat()
+    if not kind(s.st_mode) or s.st_uid!=uid or s.st_mode&0o077:
+        fail('UNSAFE')
+    return s
+
 @contextmanager
 def locked():
-    with (base/'control').open('a') as lock:
+    fd=os.open(base/'control',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    with os.fdopen(fd,'a') as lock:
+        st=os.fstat(lock.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=uid or st.st_mode&0o077:
+            fail('UNSAFE')
         fcntl.flock(lock,fcntl.LOCK_EX)
         yield lock
 
 def state():
     try:
-        v=json.loads((live/'state').read_text())
-        if Path('/proc',str(v['pid']),'cgroup').read_text()==v['group']:
+        p=live/'state'
+        private_file(p)
+        v=json.loads(p.read_text())
+        proc=Path('/proc',str(v['pid']))
+        if (type(v['pid']) is int and v['pid']>0 and proc.stat().st_uid==uid
+                and re.fullmatch(session_re,v['session']) and re.fullmatch(profile_re,v['profile'])
+                and re.fullmatch(r':[0-9]{1,5}',v['display']) and v['group'].endswith('/'+unit+'\n')
+                and (proc/'cgroup').read_text()==v['group']):
             return v
     except FileNotFoundError:
         pass
     return {}
+
+def authorized(v):
+    if not v:
+        return False
+    try:
+        private_file(live/(v['session']+'.accepted'))
+        private_file(live/(v['session']+'.rfb'),stat.S_ISSOCK)
+        private_file(live/(v['session']+'.auth'))
+        private(profiles/v['profile'])
+        return True
+    except FileNotFoundError:
+        return False
 
 def stamp(p):
     s=private(p).stat()
@@ -69,7 +99,14 @@ def stamp(p):
 
 def listing():
     v=state()
-    names=sorted(p.name for p in profiles.iterdir() if re.fullmatch('[A-Za-z0-9_-]{1,40}',p.name))
+    if not authorized(v):
+        v={}
+    names=[]
+    for p in profiles.iterdir():
+        if re.fullmatch(profile_re,p.name):
+            private(p)
+            names.append(p.name)
+    names.sort()
     emit(profiles=names,session=v.get('session',''),profile=v.get('profile',''),remaining=v.get('remaining',0),
          memory=v.get('memory',0),cpus=v.get('cpus',0),problem=dependency(),downloads=str(downloads),uid=str(uid))
 
@@ -79,20 +116,24 @@ def idle():
         raise RuntimeError()
     return int(r.stdout)//1000
 
-def renderer(group):
+def renderers(group):
+    count=0
     for line in (group/'cgroup.procs').read_text().splitlines():
         p=Path('/proc')/line
         try:
             args=(p/'cmdline').read_bytes().split(b'\0')
+            if any(a.startswith(b'--no-sandbox') or a.startswith(b'--remote-debugging-') for a in args):
+                fail('SANDBOX_REQUIRED')
             if b'--type=renderer' not in args:
                 continue
             fields=dict(x.split(':',1) for x in (p/'status').read_text().splitlines() if ':' in x)
-            if (fields['Seccomp'].strip()=='2' and fields['NoNewPrivs'].strip()=='1'
-                and len(fields['NSpid'].split())>1 and not any(a.startswith(b'--no-sandbox') for a in args)):
-                return True
+            if not (fields['Seccomp'].strip()=='2' and fields['NoNewPrivs'].strip()=='1'
+                    and len(fields['NSpid'].split())>1):
+                fail('SANDBOX_REQUIRED')
+            count+=1
         except (FileNotFoundError,ProcessLookupError):
             pass
-    return False
+    return count
 
 def no_listener(pid):
     proc=Path('/proc')/str(pid)
@@ -137,7 +178,7 @@ def worker():
         return p
     try:
         x=spawn(vnc,display,'-auth',str(auth),'-nolisten','tcp','-rfbport','-1','-rfbunixpath',str(sock),
-                '-rfbunixmode','0600','-SecurityTypes','None','-geometry','1440x900','-depth','24','-AlwaysShared','-AcceptSetDesktopSize=0','-SendCutText=0')
+                '-rfbunixmode','0600','-SecurityTypes','None','-geometry','1440x900','-depth','24','-AlwaysShared','-AcceptSetDesktopSize=0','-SendCutText=0','-AcceptCutText=1')
         for _ in range(80):
             if x.poll()!=None:
                 fail('DISPLAY_MISSING')
@@ -146,25 +187,44 @@ def worker():
             time.sleep(.1)
         else:
             fail('DISPLAY_MISSING')
-        if sock.stat().st_mode&0o077 or sock.stat().st_uid!=uid or not no_listener(x.pid):
+        private_file(sock,stat.S_ISSOCK)
+        private_file(auth)
+        if not no_listener(x.pid):
             fail('UNSAFE')
         default=private(data/'Default',True)
         prefs=default/'Preferences'
-        if not prefs.exists():
-            with prefs.open('x') as out:
-                json.dump({'download':{'default_directory':str(downloads),'prompt_for_download':False}},out)
+        # Reset the default for every launch, preserving ordinary profile
+        # settings. Never follow a replaced Preferences symlink.
+        try:
+            st=private_file(prefs)
+            if st.st_size>16*1048576:
+                fail('LIMIT')
+            settings=json.loads(prefs.read_text())
+        except FileNotFoundError:
+            settings={}
+        settings['download']=dict(settings.get('download',{}),default_directory=str(downloads),prompt_for_download=False)
+        temp=default/('Preferences.dg-'+secrets.token_hex(16))
+        try:
+            with temp.open('x') as out:
+                json.dump(settings,out)
+            temp.replace(prefs)
+        finally:
+            temp.unlink(missing_ok=True)
         browser=spawn(chrome,'--user-data-dir='+str(data),'--ozone-platform=x11','--no-first-run','--no-default-browser-check',
                       '--disable-background-networking','--disable-sync','--start-maximized','--window-size=1440,900','about:blank')
         for _ in range(100):
             if browser.poll()!=None:
                 fail('SANDBOX_REQUIRED')
-            if renderer(cg):
+            if renderers(cg) and no_listener(browser.pid):
                 break
             time.sleep(.1)
         else:
             fail('SANDBOX_REQUIRED')
         deadline=time.monotonic()+12
         while browser.poll()==None and x.poll()==None and not stop.exists():
+            renderers(cg)
+            if not no_listener(x.pid) or not no_listener(browser.pid):
+                fail('UNSAFE')
             left=1800-idle()
             if left<=0 or (not accepted.exists() and time.monotonic()>deadline):
                 break
@@ -258,7 +318,7 @@ def main():
             else:
                 stop.touch()
                 fail('LIMIT')
-        elif v.get('session')!=sid or v.get('profile')!=profile or not accepted.exists():
+        elif v.get('session')!=sid or v.get('profile')!=profile or not authorized(v):
             fail('DENIED')
         elif action=='clipboard':
             env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))
@@ -282,7 +342,7 @@ def main():
         elif action=='stop':
             stop.touch()
             for _ in range(120):
-                if not sock.exists():
+                if not sock.exists() and not state():
                     break
                 time.sleep(.1)
             else:
