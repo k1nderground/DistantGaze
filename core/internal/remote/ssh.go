@@ -15,6 +15,19 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
+// Network deadlines can fire before the context timer is observed. Preserve
+// timeout classification even when the underlying socket reports it first.
+func connectionFailure(ctx context.Context, err error, fallback string) string {
+	var nerr net.Error
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || (errors.As(err, &nerr) && nerr.Timeout()) {
+		return "SSH_TIMEOUT"
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return "SSH_TIMEOUT"
+	}
+	return fallback
+}
+
 func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Client, map[string]string, string) {
 	p := s.profile
 	s.mu.Lock()
@@ -24,7 +37,7 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 	var d net.Dialer
 	conn, e := d.DialContext(ctx, "tcp", p.Endpoint())
 	if e != nil {
-		return nil, nil, "DISCONNECTED"
+		return nil, nil, connectionFailure(ctx, e, "DISCONNECTED")
 	}
 	abort := context.AfterFunc(ctx, func() { conn.Close() })
 	defer abort()
@@ -85,7 +98,7 @@ func (s *session) dial(ctx context.Context, secret Secret, auto bool) (*ssh.Clie
 	transport, chans, requests, e := ssh.NewClientConn(conn, p.Endpoint(), &config)
 	if e != nil {
 		conn.Close()
-		return nil, nil, code
+		return nil, nil, connectionFailure(ctx, e, code)
 	}
 	client := ssh.NewClient(transport, chans, requests)
 	s.state("probing")

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -146,7 +147,22 @@ func TestOpenSSH(t *testing.T) {
 		t.Fatal(e)
 	}
 	m, j := fixture(t)
-	password := Secret{Password: "dg-fixture-only"}
+	fixtureValue := func(key, fallback string) string {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+		return fallback
+	}
+	fixturePort := func(key string, fallback int) int {
+		p, err := strconv.Atoi(fixtureValue(key, strconv.Itoa(fallback)))
+		if err != nil || p < 1 || p > 65535 {
+			t.Fatal("invalid fixture port")
+		}
+		return p
+	}
+	portOne, portTwo := fixturePort("DG_SSH_PORT_ONE", 22221), fixturePort("DG_SSH_PORT_TWO", 22222)
+	userOne, userTwo := fixtureValue("DG_SSH_USER_ONE", "dgone"), fixtureValue("DG_SSH_USER_TWO", "dgtwo")
+	password := Secret{Password: fixtureValue("DG_SSH_TEST_PASSWORD", "dg-fixture-only")}
 	start := func(p store.Profile, c Secret, want string) View {
 		t.Helper()
 		v, e := m.Start(t.Context(), "fixture", j, p, c, false, false)
@@ -168,15 +184,15 @@ func TestOpenSSH(t *testing.T) {
 		}
 		return await(t, m, v.ID, want)
 	}
-	one := profile("one", "dgone", "password", 22221)
+	one := profile("one", userOne, "password", portOne)
 	one.Reconnect = true
 	first := start(one, password, "ready")
-	second := start(profile("two", "dgone", "key", 22222), Secret{Key: string(pem.EncodeToMemory(plain))}, "ready")
-	third := start(profile("three", "dgtwo", "key", 22221), Secret{Key: string(pem.EncodeToMemory(protected)), Passphrase: "fixture-protected"}, "ready")
-	if first.ID == second.ID || first.ID == third.ID || third.Caps["user"] != "dgtwo" || first.Caps["user"] != "dgone" || second.Caps["sftp"] != "available" {
+	second := start(profile("two", userOne, "key", portTwo), Secret{Key: string(pem.EncodeToMemory(plain))}, "ready")
+	third := start(profile("three", userTwo, "key", portOne), Secret{Key: string(pem.EncodeToMemory(protected)), Passphrase: "fixture-protected"}, "ready")
+	if first.ID == second.ID || first.ID == third.ID || third.Caps["user"] != userTwo || first.Caps["user"] != userOne || second.Caps["sftp"] != "available" {
 		t.Fatal("scope or capability")
 	}
-	bad := start(profile("bad", "dgone", "password", 22221), Secret{Password: "incorrect-fixture"}, "error")
+	bad := start(profile("bad", userOne, "password", portOne), Secret{Password: "incorrect-fixture"}, "error")
 	if bad.Code != "SSH_AUTH_FAILED" {
 		t.Fatal(bad.Code)
 	}
@@ -221,7 +237,7 @@ func TestOpenSSH(t *testing.T) {
 			}
 		}()
 		// Do not touch the user's ssh-agent.
-		v, e := m.Start(t.Context(), "fixture", j, profile("agent", "dgone", "agent", 22221), Secret{}, true, false)
+		v, e := m.Start(t.Context(), "fixture", j, profile("agent", userOne, "agent", portOne), Secret{}, true, false)
 		if e != nil {
 			t.Fatal(e)
 		}
