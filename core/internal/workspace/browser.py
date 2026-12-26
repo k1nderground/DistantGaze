@@ -121,8 +121,15 @@ def renderers(group):
     for line in (group/'cgroup.procs').read_text().splitlines():
         p=Path('/proc')/line
         try:
-            args=(p/'cmdline').read_bytes().split(b'\0')
-            if any(a.startswith(b'--no-sandbox') or a.startswith(b'--remote-debugging-') for a in args):
+            # Chromium can rewrite argv into a single space-delimited
+            # setproctitle. Verify its actual executable before treating
+            # that representation as flags; never parse arbitrary titles.
+            if os.readlink(p/'exe')!=chrome:
+                continue
+            args=(p/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            if len(args)==1:
+                args=args[0].split()
+            if any(a==b'--no-sandbox' or a.startswith(b'--no-sandbox=') or a.startswith(b'--remote-debugging-') for a in args):
                 fail('SANDBOX_REQUIRED')
             if b'--type=renderer' not in args:
                 continue

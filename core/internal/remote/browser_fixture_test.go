@@ -313,15 +313,56 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 		}
 		renderers := 0
 		for _, pid := range strings.Fields(string(read(path.Join(group, "cgroup.procs")))) {
-			args := read(path.Join("/proc", pid, "cmdline"))
-			if bytes.Contains(args, []byte("--no-sandbox\x00")) || bytes.Contains(args, []byte("--remote-debugging-")) {
-				t.Fatal("unsafe Chromium launch flag")
-			}
-			if !bytes.Contains(args, []byte("--type=renderer\x00")) {
+			proc := path.Join("/proc", pid)
+			exe, err := files[i].ReadLink(path.Join(proc, "exe"))
+			if os.IsNotExist(err) || exe != "/usr/lib/chromium/chromium" {
 				continue
 			}
+			if err != nil {
+				t.Fatal("inspect actual Chromium executable", err)
+			}
+			file, err := files[i].Open(path.Join(proc, "cmdline"))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(io.LimitReader(file, 65536))
+			file.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+			if len(argv) == 1 {
+				argv = strings.Fields(argv[0])
+			}
+			isRenderer := false
+			for _, arg := range argv {
+				if arg == "--no-sandbox" || strings.HasPrefix(arg, "--no-sandbox=") || strings.HasPrefix(arg, "--remote-debugging-") {
+					t.Fatal("unsafe Chromium launch flag")
+				}
+				if arg == "--type=renderer" {
+					isRenderer = true
+				}
+			}
+			if !isRenderer {
+				continue
+			}
+			file, err = files[i].Open(path.Join(proc, "status"))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err = io.ReadAll(io.LimitReader(file, 65536))
+			file.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
 			fields := map[string]string{}
-			for _, line := range strings.Split(string(read(path.Join("/proc", pid, "status"))), "\n") {
+			for _, line := range strings.Split(string(raw), "\n") {
 				k, val, ok := strings.Cut(line, ":")
 				if ok {
 					fields[k] = strings.TrimSpace(val)
