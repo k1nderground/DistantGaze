@@ -99,12 +99,24 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	space := s.remote.Space(a.owner, parts[2], hello.Generation)
-	if space == nil || !space.Acquire() {
+	if space == nil {
 		ws.WriteJSON(obj{"error": "DISCONNECTED"})
 		return
 	}
-	defer space.Release()
 	req := hello.Request
+	if req.Control() {
+		if !space.AcquireControl() {
+			ws.WriteJSON(obj{"error": "QUOTA_EXCEEDED"})
+			return
+		}
+		defer space.ReleaseControl()
+	} else {
+		if !space.Acquire() {
+			ws.WriteJSON(obj{"error": "QUOTA_EXCEEDED"})
+			return
+		}
+		defer space.Release()
+	}
 	limit := 3 * time.Minute
 	if req.Action == "docker" {
 		limit = 45 * time.Second

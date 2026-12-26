@@ -65,6 +65,7 @@ type Space struct {
 	editorSubject                  string
 	gitHost                        string
 	slots                          chan struct{}
+	controlSlots                   chan struct{}
 	write                          chan struct{}
 	mu                             sync.Mutex
 	activity                       []Activity
@@ -82,6 +83,7 @@ type Space struct {
 	transferInstance               string
 	transferMu                     sync.Mutex
 	transferActive                 map[string]*transferLease
+	transferWaiting                map[string]context.CancelFunc
 	transferGate                   transferGate
 }
 type confirmation struct {
@@ -103,13 +105,14 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	if start == "" {
 		start = home
 	}
-	s := &Space{attempts: Attempts(db, id, endpoint, user).Scope, user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	s := &Space{attempts: Attempts(db, id, endpoint, user).Scope, user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 6), controlSlots: make(chan struct{}, 2), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
 	s.tunnels = map[string]*localForward{}
 	s.tunnelConnections = make(chan struct{}, 16)
 	s.tunnelDials = make(chan struct{}, 8)
 	context.AfterFunc(ctx, s.closeTunnels)
 	s.transferInstance = identity.ID()
 	s.transferActive = map[string]*transferLease{}
+	s.transferWaiting = map[string]context.CancelFunc{}
 	transferInstances.Store(s.transferInstance, true)
 	context.AfterFunc(ctx, func() { transferInstances.Delete(s.transferInstance) })
 	register(ctx, s.editorSubject)
@@ -126,6 +129,22 @@ func (s *Space) Acquire() bool {
 	}
 }
 func (s *Space) Release() { <-s.slots }
+
+// Reserve two of the eight workspace WS admissions for bounded control requests,
+// so active streams cannot prevent cancellation or stopping a listener.
+func (s *Space) AcquireControl() bool {
+	select {
+	case s.controlSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+func (s *Space) ReleaseControl() { <-s.controlSlots }
+func (r Request) Control() bool {
+	return r.Action == "transfer" && r.Transfer != nil && member("list cancel configure skip forget", r.Transfer.Op) || r.Action == "tunnel" && r.Tunnel != nil && member("list stop", r.Tunnel.Op)
+}
+
 func (s *Space) reserve(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

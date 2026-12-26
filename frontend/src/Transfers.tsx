@@ -56,7 +56,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
   if(!ready||data!==snapshot.data)return
   for(const task of data.items){
    if(task.state!=='queued'||running.current.has(task.id)||running.current.size>=data.parallel)continue
-   const source=sources.current.get(task.id);if(!source)continue
+   const source=sources.current.get(task.id);if(!source||localErrors[task.id])continue
    const abort=new AbortController(),id=task.id;running.current.set(id,abort)
    updateLocal(id,'');const start=performance.now();let last=0
    const measured=(n:number)=>{const now=performance.now();if(now-last>125||n===task.size){last=now;setPatch(id,{bytes:n,rate:Math.round(n*1000/Math.max(1,now-start)),verifying:n===task.size})}}
@@ -98,7 +98,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
  }
  const panel=<div className="queue transferQueue">
   <div className="bar"><label>{l('Параллельных передач','Parallel transfers')} <select value={data.parallel} disabled={!ready} onChange={e=>void control({op:'configure',parallel:Number(e.target.value)})}>{[1,2,3,4].map(n=><option key={n}>{n}</option>)}</select></label><button disabled={!ready} onClick={()=>void sync()}>{t.reload}</button></div>
-  <p className="muted">{l('Очередь сохраняется для этого аккаунта. Возобновление с позиции не поддерживается: повтор начинает файл заново. Неизвестный результат требует проверки.','Queue metadata is saved for this account. Byte-offset resume is unavailable: retry starts from the beginning. An unknown result requires reconciliation.')}</p>
+  <p className="muted">{l('Очередь сохраняется для этого аккаунта. Передачи допускаются в порядке запросов; загрузки пишутся по очереди (активная может ждать предыдущую запись). Возобновление с позиции не поддерживается. Неизвестный результат требует проверки.','Queue metadata is saved for this account. Files are admitted in request order; uploads serialize writes (a running upload may wait for the previous write). Byte-offset resume is unavailable. Reconcile unknown results before retrying.')}</p>
   {!data.items.length?t.none:data.items.map(x=>{
    const pending=active(x),p=progress[x.id],n=pending?Math.max(x.bytes,p?.bytes??0):x.bytes,rate=pending?p?.rate??0:0,eta=rate>0?Math.ceil(Math.max(0,x.size-n)/rate):null
    const sourceError=localErrors[x.id],status=x.state==='succeeded'&&x.code==='DELIVERED'?t.delivered:labels[x.state]
@@ -113,7 +113,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
    {retry.task.direction==='upload'?<><label>{l('Локальный исходный файл','Local source file')}<input type="file" onChange={e=>{const file=e.target.files?.[0];if(file)setRetry(r=>r?{...r,source:{file}}:r)}}/></label><p>{retry.source.file?`${retry.source.file.name} · ${retry.source.file.size.toLocaleString()} B`:l('Выберите исходный файл','Choose a source file')}</p>
      <p>{retry.inspection?.exists?l('Назначение уже существует.','Destination already exists.') : l('Назначение отсутствует.','Destination does not exist.')}</p><label><input type="radio" checked={retry.choice==='restart'} disabled={retry.inspection?.exists} onChange={()=>setRetry(r=>r?{...r,choice:'restart'}:r)}/>{l('Записать в исходный путь','Write to original path')}</label><label><input type="radio" checked={retry.choice==='rename'} onChange={()=>setRetry(r=>r?{...r,choice:'rename'}:r)}/>{l('Новое имя','Rename destination')}</label>{retry.choice==='rename'&&<input aria-label={t.name} value={retry.name} maxLength={255} onChange={e=>setRetry(r=>r?{...r,name:e.target.value}:r)}/>}
      {retry.inspection?.entry?.type==='file'&&<label><input type="radio" checked={retry.choice==='overwrite'} onChange={()=>setRetry(r=>r?{...r,choice:'overwrite'}:r)}/>{t.overwrite}</label>}</>:<p>{retry.inspection?.entry?`${l('Текущий источник','Current source')}: ${retry.inspection.entry.size} B · ${new Date(retry.inspection.entry.modified*1000).toLocaleString()}`:t.MISSING}{retry.inspection?.entry?.version!==retry.task.version?' · '+l('Версия изменилась','Version changed'):''}</p>}
-     {retry.error&&<p role="alert">{message(t,retry.error)}</p>}</>}
+     {retry.task.direction==='download'&&<small>{l('Повтор скачивает текущие байты. Совпадающие размер и время не гарантируют прежнее содержимое; SHA-256 будет рассчитан заново.','Retry downloads the current bytes. Matching size and timestamp do not prove identical content; SHA-256 will be calculated anew.')}</small>}{retry.error&&<p role="alert">{message(t,retry.error)}</p>}</>}
    <div className="bar"><button disabled={retry.busy} onClick={()=>setRetry(undefined)}>{t.cancel}</button><button disabled={retry.busy||!retry.inspection||retry.task.direction==='upload'&&!retry.source.file||retry.task.direction==='download'&&retry.inspection.entry?.type!=='file'} onClick={()=>void submitRetry()}>{l('Подтвердить повтор','Confirm retry')}</button></div></>}</dialog>
  </div>
  return {upload,download,panel,count:data.items.filter(active).length}

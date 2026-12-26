@@ -305,6 +305,9 @@ func (s *Space) transferAction(ctx context.Context, r Request) (any, error) {
 		if e == nil {
 			switch v.State {
 			case "queued", "paused":
+				if cancel := s.transferWaiting[g.ID]; cancel != nil {
+					cancel()
+				}
 				_, e = s.db.Exec("UPDATE transfer_tasks SET state='canceled',code='CANCELED',updated=? WHERE scope=? AND instance=? AND id=? AND state IN ('queued','paused')", now, s.scope, s.transferInstance, g.ID)
 			case "running", "cancel_requested":
 				_, e = s.db.Exec("UPDATE transfer_tasks SET state='cancel_requested',updated=? WHERE scope=? AND instance=? AND id=? AND state IN ('running','cancel_requested')", now, s.scope, s.transferInstance, g.ID)
@@ -358,6 +361,24 @@ func (s *Space) claimTransfer(ctx context.Context, id, dir, p, version string, s
 	s.transferLimit()
 	ctx, cancel := context.WithCancel(ctx)
 	detach := context.AfterFunc(s.ctx, cancel)
+	if id != "" {
+		if !legacyID.MatchString(id) || s.db == nil {
+			detach()
+			cancel()
+			return nil, Invalid
+		}
+		s.transferMu.Lock()
+		v, e := s.transferRecord(id)
+		if e != nil || v.Direction != dir || v.Path != p || v.Version != version || v.Size != size || v.State != "queued" || s.transferWaiting[id] != nil {
+			s.transferMu.Unlock()
+			detach()
+			cancel()
+			return nil, Conflict
+		}
+		s.transferWaiting[id] = cancel
+		s.transferMu.Unlock()
+		defer func() { s.transferMu.Lock(); delete(s.transferWaiting, id); s.transferMu.Unlock() }()
+	}
 	release, e := s.transferGate.acquire(ctx)
 	if e != nil {
 		detach()
