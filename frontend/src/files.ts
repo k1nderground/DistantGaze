@@ -4,7 +4,7 @@ import type {Remote,StreamRequest,Directory,Entry} from './generated.ts'
 import {workspaceSocket} from './api.ts'
 export type Command=Omit<StreamRequest,'id'>
 export type Sink={write:(chunk:Uint8Array<ArrayBuffer>)=>Promise<void>,close:()=>Promise<void>,abort:()=>Promise<void>}
-type Options={signal?:AbortSignal,file?:File,sink?:Sink,progress?:(n:number)=>void}
+type Options={onLog?:(data:Uint8Array)=>void,signal?:AbortSignal,file?:File,sink?:Sink,progress?:(n:number)=>void}
 export function run<T=unknown>(remote:Remote,req:Command,opt:Options={}):Promise<T>{
  return new Promise((resolve,reject)=>{
   if(opt.signal?.aborted){reject(Error('CANCELED'));return}
@@ -24,6 +24,7 @@ export function run<T=unknown>(remote:Remote,req:Command,opt:Options={}):Promise
   ws.onmessage=async({data})=>{
    try{
     if(data instanceof ArrayBuffer){
+     if(opt.onLog){opt.onLog(new Uint8Array(data));ws.send(new Uint8Array([1]));return}
      if(!opt.sink)throw Error()
      const b=new Uint8Array(data)
      hash.update(b);await opt.sink.write(b)

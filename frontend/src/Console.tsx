@@ -9,11 +9,11 @@ import {message,type Words} from './words.ts'
 import {shellMode} from './shell.ts'
 import {run} from './files.ts'
 
-type Tab={id:number,path:string,mode:string}
+type Tab={docker?:import('./generated.ts').DockerRequest,id:number,path:string,mode:string}
 type Controller={change:(path:string)=>void,find:(text:string)=>void}
 type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
 type Props={consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void}
-function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report']}){
+export function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report']}){
  const root=useRef<HTMLDivElement>(null)
  const [ended,setEnded]=useState(false)
  const latest=useRef({t,report,fallback});latest.current={t,report,fallback}
@@ -23,7 +23,7 @@ function Emulator({tab,t,remote,register,fallback,report}:{tab:Tab,t:Words,remot
   const fit=new FitAddon(),search=new SearchAddon()
   term.loadAddon(fit);term.loadAddon(search);term.open(el);fit.fit()
   term.parser.registerOscHandler(52,()=>true)
-  const ws=workspaceSocket(remote.sid,remote.generation,{action:'terminal',path:tab.path,mode:tab.mode,cols:term.cols,rows:term.rows})
+  const ws=workspaceSocket(remote.sid,remote.generation,{action:tab.docker?'docker-exec':'terminal',docker:tab.docker,path:tab.path,mode:tab.mode,cols:term.cols,rows:term.rows})
   const encoder=new TextEncoder()
   let unsafeUntil=0
   let ready=false,pending='',disposed=false

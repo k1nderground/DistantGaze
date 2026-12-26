@@ -3,6 +3,7 @@ import {type Remote,type Entry,type Layout,type Profile,type GitStatus} from './
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
+import {DockerPane} from './DockerPane.tsx'
 import {GitPane} from "./GitPane.tsx"
 import {Console} from './Console.tsx'
 import {Preview,visual,type Cache} from './Preview.tsx'
@@ -39,7 +40,8 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
  const editSeq=useRef(0)
  const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});setFocus("");collapse("")}
  const [gitStatus,setGitStatus]=useState<GitStatus>()
- const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'>('properties')
+ const [dockers,setDockers]=useState<string[]>([])
+ const [tool,setTool]=useState<'properties'|'preview'|'transfers'|'bin'|'editor'|'git'|`docker-${string}`>('properties')
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
  const [focus,setFocus]=useState('')
@@ -320,10 +322,13 @@ export function Workspace({profile,remote,active,lang,disconnect,disconnected,on
    {divider(false)}
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
-     <div className="bar">{(['properties','preview','transfers','bin','editor','git'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):k==='git'?'Git':t[k]}</button>)}</div>
+     <div className="bar">{(['properties','preview','transfers','bin','editor','git'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):k==='git'?'Git':t[k]}</button>)}
+      {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker {i+1}</button><button aria-label={t.close+' Docker '+(i+1)} onClick={()=>{setDockers(old=>old.filter(x=>x!==id));if(tool==='docker-'+id)setTool('properties')}}>×</button></span>)}
+      <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>＋ Docker</button></div>
+     {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} show={tool==='docker-'+id} active={active}/>)}
      <GitPane remote={remote} path={path} lang={lang} show={tool==='git'} active={active} pinned={layout.gitPinned} onPin={p=>update({gitPinned:p})} onStatus={setGitStatus} edit={edit}/>
      <Editor remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs}/>
-     {tool==='editor'||tool==='git'?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+     {tool==='editor'||tool==='git'||tool.startsWith('docker-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
       }}>{t.restore}</button></div>)}</div>:
