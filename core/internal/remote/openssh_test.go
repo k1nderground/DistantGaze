@@ -17,6 +17,7 @@ import (
 
 	"github.com/k1nderground/DistantGaze/core/internal/jobs"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -146,21 +147,53 @@ func TestOpenSSH(t *testing.T) {
 		m, j := fixture(t)
 		p := profile("delayed", userOne, "password", portOne)
 		p.Timeout = 2
+		delay := 2200 * time.Millisecond
+		if value := os.Getenv("DG_SSH_TEST_HUMAN_DELAY_MS"); value != "" {
+			ms, err := strconv.Atoi(value)
+			if err != nil || ms <= 2000 || ms > 30000 {
+				t.Fatal("invalid human delay fixture")
+			}
+			delay = time.Duration(ms) * time.Millisecond
+		}
 		v, err := m.Start(t.Context(), "fixture", j, p, Secret{}, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		h := await(t, m, v.ID, "awaitingHostKey")
-		time.Sleep(2200 * time.Millisecond)
+		time.Sleep(delay)
 		if err = m.Answer("fixture", v.ID, "host-key", Answer{Challenge: h.Challenge, Accept: true, Fingerprint: h.Fingerprint}); err != nil {
 			t.Fatal(err)
 		}
 		c := await(t, m, v.ID, "awaitingCredentials")
-		time.Sleep(2200 * time.Millisecond)
+		time.Sleep(delay)
 		if err = m.Answer("fixture", v.ID, "credentials", Answer{Challenge: c.Challenge, Secret: password}); err != nil {
 			t.Fatal(err)
 		}
-		await(t, m, v.ID, "ready")
+		ready := await(t, m, v.ID, "ready")
+		// Check real I/O after the original network deadline, not just login.
+		time.Sleep(2300 * time.Millisecond)
+		m.mu.Lock()
+		transport := m.sessions[v.ID].client
+		m.mu.Unlock()
+		fs, err := sftp.NewClient(transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fs.Close()
+		home := ready.Caps["home"]
+		entries, err := fs.ReadDir(home)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("SFTP listing after timeout: %v", err)
+		}
+		file, err := fs.Open(home + "/.profile")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		buf := make([]byte, 32)
+		if n, err := file.Read(buf); n == 0 || err != nil {
+			t.Fatalf("SFTP read after timeout: %v", err)
+		}
 	})
 	start := func(p store.Profile, c Secret, want string) View {
 		t.Helper()
