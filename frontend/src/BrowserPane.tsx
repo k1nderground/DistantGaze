@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import type RFB from '@novnc/novnc/lib/rfb.js'
+import type RFB from '@novnc/novnc'
 import {api,workspaceSocket} from './api.ts'
 import {run} from './files.ts'
 import type {Remote,Profile,BrowserState,BrowserPlan} from './generated.ts'
@@ -51,7 +51,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
   let disposed=false,ws:WebSocket|undefined
   status(l('Подключение','Connecting'))
   const query=state.profile
-  void import('@novnc/novnc/lib/rfb.js').then(({default:RFB})=>{
+  void import('@novnc/novnc').then(({default:RFB})=>{
    if(disposed||!screen.current)return
    ws=workspaceSocket(remote.sid,remote.generation,{action:'browser-stream',mode:'attach',query,dest:target})
    const channel=ws
