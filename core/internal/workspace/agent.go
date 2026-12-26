@@ -94,6 +94,11 @@ func (s *Space) agentFile(f *sftp.Client, file, digest string) error {
 	if digest == "" {
 		return Invalid
 	}
+	dir := path.Dir(file)
+	parent, err := f.Lstat(dir)
+	if err != nil || !parent.IsDir() || parent.Mode().Perm() != 0700 || fmt.Sprint(entry(dir, parent).UID) != s.uid {
+		return Unsafe
+	}
 	real, e := f.RealPath(file)
 	if e != nil || real != file {
 		return Unsafe
@@ -283,9 +288,13 @@ func (s *Space) agentRequest(ctx context.Context, r Request) (any, error) {
 		if a.stop != nil {
 			a.stop()
 			a.stop = nil
+			a.capabilities = nil
 		}
 		for _, d := range []string{prev, digest} {
 			if d != "" {
+				if _, err := f.Lstat(bin(d)); os.IsNotExist(err) {
+					continue
+				}
 				if e = s.agentFile(f, bin(d), d); e != nil {
 					return nil, e
 				}

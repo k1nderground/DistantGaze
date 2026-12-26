@@ -331,7 +331,13 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 		return s.journal().Read(time.Now(), r.Query, r.Offset)
 	}
 	if finish := s.beginEvent(r); finish != nil {
-		defer func() { finish(err) }()
+		defer func() {
+			if v, ok := result.(GitActionResult); ok && (v.Code != "OK" || v.Exit != 0) {
+				finish(GitFailed)
+				return
+			}
+			finish(err)
+		}()
 	}
 	if strings.HasPrefix(r.Action, "audit-") {
 		return s.auditRequest(ctx, r)

@@ -71,7 +71,11 @@ func (l Log) Begin(now time.Time, module, action string, passive bool) (Span, er
 	if e != nil {
 		return span, e
 	}
-	span = Span{l, day, Event{now.UTC(), l.User, id, "DistantGaze", module, action, "started", identity.ID(), identity.ID()}}
+	source := "DistantGaze"
+	if module == "auditd" || module == "shell" || module == "agent" {
+		source = module
+	}
+	span = Span{l, day, Event{now.UTC(), l.User, id, source, module, action, "started", identity.ID(), identity.ID()}}
 	return span, span.write(tx, "start")
 }
 func (s Span) End(now time.Time, result string) error {
@@ -95,23 +99,30 @@ func (s Span) write(tx *sql.Tx, phase string) error {
 	if e != nil {
 		return e
 	}
-	_, e = tx.Exec("INSERT OR IGNORE INTO log_events(session,correlation,phase,line) VALUES(?,?,?,?)", s.event.Session, s.event.Correlation, phase, string(b))
+	insert, e := tx.Exec("INSERT OR IGNORE INTO log_events(session,correlation,phase,line) VALUES(?,?,?,?)", s.event.Session, s.event.Correlation, phase, string(b))
 	if e != nil {
 		return e
+	}
+	if n, err := insert.RowsAffected(); err != nil || n == 0 {
+		return err
 	}
 	if phase == "end" {
 		if _, e = tx.Exec("UPDATE log_sessions SET completed=max(completed,?) WHERE id=?", s.event.Time.UnixMilli(), s.event.Session); e != nil {
 			return e
 		}
 	}
-	_, e = tx.Exec("INSERT OR IGNORE INTO log_dirty VALUES(?,?)", s.log.Scope, s.day)
+	marker, e := tx.Exec("INSERT OR IGNORE INTO log_dirty VALUES(?,?)", s.log.Scope, s.day)
 	if e != nil {
 		return e
 	}
 	if e = tx.Commit(); e != nil {
 		return e
 	}
-	return materialize(s.log.DB, s.log.Scope, s.day)
+	// A pre-existing marker means the previous append may be partial.
+	if n, err := marker.RowsAffected(); err == nil && n == 1 {
+		return project(s.log.DB, s.log.Scope, s.day, string(b))
+	}
+	return project(s.log.DB, s.log.Scope, s.day, "")
 }
 func root(db *sql.DB) (*os.Root, error) {
 	var n int
@@ -124,7 +135,7 @@ func root(db *sql.DB) (*os.Root, error) {
 	}
 	return os.OpenRoot(filepath.Dir(file))
 }
-func materialize(db *sql.DB, scope, day string) error {
+func project(db *sql.DB, scope, day, line string) error {
 	r, e := root(db)
 	if e != nil {
 		return e
@@ -135,6 +146,31 @@ func materialize(db *sql.DB, scope, day string) error {
 		return e
 	}
 	dest := filepath.Join(dir, day+".jsonl")
+	if line != "" {
+		if info, err := r.Lstat(dest); err == nil {
+			if !info.Mode().IsRegular() || info.Mode().Perm()&0027 != 0 {
+				return os.ErrPermission
+			}
+			f, err := r.OpenFile(dest, os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				return err
+			}
+			if _, err = f.WriteString(line + "\n"); err == nil {
+				err = f.Sync()
+			}
+			closeErr := f.Close()
+			if err != nil {
+				return err
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			_, err = db.Exec("DELETE FROM log_dirty WHERE scope=? AND day=?", scope, day)
+			return err
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	tmp := dest + ".pending"
 	if e = r.Remove(tmp); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
@@ -238,7 +274,7 @@ func Maintain(db *sql.DB, now time.Time, restart bool) error {
 				return e
 			}
 		} else if v.dirty {
-			if e = materialize(db, v.scope, v.day); e != nil {
+			if e = project(db, v.scope, v.day, ""); e != nil {
 				return e
 			}
 		}

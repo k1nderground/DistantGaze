@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/sftp"
 )
 
+var recoveredID = regexp.MustCompile("^[a-f0-9]{32}$")
 var syscallAction = regexp.MustCompile("^syscall-[0-9]{1,5}$")
 
 type tracking struct {
@@ -143,7 +144,7 @@ func (s *Space) auditRequest(ctx context.Context, r Request) (any, error) {
 				continue
 			}
 			var event journal.Event
-			if json.Unmarshal(reader.Bytes(), &event) != nil || event.Module != p.Source || event.User != p.User || !legacyID.MatchString(event.Session) || !legacyID.MatchString(event.Correlation) || !member("started OK FAILED UNKNOWN", event.Result) {
+			if json.Unmarshal(reader.Bytes(), &event) != nil || (!legacyID.MatchString(event.ID) && !recoveredID.MatchString(event.ID)) || event.Module != p.Source || event.User != p.User || !legacyID.MatchString(event.Session) || !legacyID.MatchString(event.Correlation) || !member("started OK FAILED UNKNOWN", event.Result) {
 				continue
 			}
 			if !member("command file-change", event.Action) && !syscallAction.MatchString(event.Action) {

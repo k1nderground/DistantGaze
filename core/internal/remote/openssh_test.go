@@ -224,6 +224,9 @@ func TestOpenSSH(t *testing.T) {
 	if first.ID == second.ID || first.ID == third.ID || third.Caps["user"] != userTwo || first.Caps["user"] != userOne || second.Caps["sftp"] != "available" {
 		t.Fatal("scope or capability")
 	}
+	if os.Getenv("DG_SSH_E07") == "1" {
+		t.Run("agent", func(t *testing.T) { exerciseAgent(t, m, first, second, third, portOne, userOne, password) })
+	}
 	if os.Getenv("DG_SSH_DOCKER") == "disposable" {
 		t.Run("docker", func(t *testing.T) { exerciseDocker(t, m, first, second, third) })
 	}
