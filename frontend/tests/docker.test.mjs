@@ -50,3 +50,18 @@ test('Docker identifiers compact image digests while preserving their repository
  assert.equal(shortIdentifier(digest),'a'.repeat(12)+'…')
  assert.equal(shortIdentifier('alpine:3'),'alpine:3')
 })
+
+test('Docker job announcement does not complete the stream or convert an unknown outcome to success',async t=>{
+ const previous=globalThis.WebSocket
+ let socket,task,closed=false
+ globalThis.WebSocket=class{constructor(){socket=this}close(){closed=true}}
+ globalThis.location={host:'127.0.0.1'}
+ t.after(()=>{globalThis.WebSocket=previous;delete globalThis.location})
+ const pending=run({sid:'demo',generation:1},{action:'docker',docker:{op:'build',confirm:true}},{onJob:id=>task=id})
+ await socket.onmessage({data:JSON.stringify({type:'job',jobId:'synthetic'})})
+ assert.equal(task,'synthetic')
+ assert.equal(closed,false)
+ await socket.onmessage({data:JSON.stringify({error:'DOCKER_UNKNOWN'})})
+ await assert.rejects(pending,/DOCKER_UNKNOWN/)
+ assert.equal(closed,true)
+})

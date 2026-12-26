@@ -2991,7 +2991,7 @@
           "$ref": "#/components/schemas/StreamHello"
         },
         "x-docker": {
-          "description": "docker + docker.op. contexts lists remote context names. inventory binds context to daemon and returns the version. Mutations require confirm and current inventory version, unique stream id, live generation and daemon. inspect returns a masked config and digest required as target for update/recreate. services requires name=compose action, explicit project/file and version. Single-use digest is target for that action only, within 120s. The same daemon, inventory version, resource ownership, file and immutable configuration are required. Build and pull send sanitized binary progress lines with byte 1 ACK. events waits for invalidation. logs sends binary chunks with byte 1 ACK, last 500 lines then optional follow. Close to cancel and reconcile unknown writes. docker-exec uses PTY frames with docker.resource ID and target shell.",
+          "description": "docker + docker.op. contexts lists remote context names. inventory binds context to daemon and returns the version. Mutations require confirm and current inventory version, unique stream id, live generation and daemon. inspect returns a masked config and digest required as target for update/recreate. services requires name=compose action, explicit project/file and version. Single-use digest is target for that action only, within 120s. The same daemon, inventory version, resource ownership, file and immutable configuration are required. Confirmed requests announce {type: job, jobId} before progress. Cancel via POST /jobs/{id}/cancel. DOCKER_UNKNOWN blocks competing writes with DOCKER_BUSY. After independent reconciliation recover requires confirm, current version and inventory.recovery as target. Unlock never establishes cancellation. Build and pull send sanitized binary progress lines with byte 1 ACK. events waits for invalidation. logs sends binary chunks with byte 1 ACK, last 500 lines then optional follow. Close to cancel and reconcile unknown writes. docker-exec uses PTY frames with docker.resource ID and target shell.",
           "inventory": {
             "$ref": "#/components/schemas/DockerInventory"
           },
@@ -3102,6 +3102,7 @@
           },
           "op": {
             "enum": [
+              "recover",
               "contexts",
               "inventory",
               "events",
@@ -3297,6 +3298,12 @@
       "DockerInventory": {
         "type": "object",
         "properties": {
+          "uncertain": {
+            "type": "boolean"
+          },
+          "recovery": {
+            "type": "string"
+          },
           "daemon": {
             "type": "string"
           },
@@ -3395,6 +3402,8 @@
           }
         },
         "required": [
+          "uncertain",
+          "recovery",
           "daemon",
           "api",
           "engine",

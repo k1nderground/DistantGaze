@@ -359,8 +359,5 @@ func (d *engine) compose(q *DockerRequest) (any, error) {
 		return nil, Conflict
 	}
 	_, e = d.invoke(p.snapshot, action == "compose-pull" || action == "compose-build", append(base, args...)...)
-	if d.ctx.Err() != nil {
-		return nil, dockerUnknown
-	}
 	return Object{}, e
 }

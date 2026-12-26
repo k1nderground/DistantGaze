@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {Emulator} from './Console.tsx'
+import {api} from './api.ts'
 import {run} from './files.ts'
 import type {Remote,DockerInventory as Inventory,DockerRequest as Q,DockerContainer as Container} from './generated.ts'
 import {words,message} from './words.ts'
@@ -32,6 +33,16 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  const [panel,open]=useState<{mode:string,c?:Container}>()
  const [shell,pick]=useState('/bin/sh')
  const [term,attach]=useState<{id:number,path:string,mode:string,docker:Q}>()
+ const task=useRef('')
+ const [canceling,requestCancel]=useState(false)
+ function cancelJob(ctrl:AbortController){
+  const id=task.current
+  requestCancel(true)
+  report(l('Запрошена отмена…','Cancellation requested…'))
+  if(!id){ctrl.abort();return}
+  void api.cancel(id,{}).catch(()=>{if(jobRef.current===ctrl)ctrl.abort()})
+  window.setTimeout(()=>{if(jobRef.current===ctrl)ctrl.abort()},1800)
+ }
  const jobRef=useRef<AbortController|undefined>(undefined)
  const scope=dockerScope(remote,context,data?.daemon??'')
  const visible=active&&show&&!remote.stale
@@ -48,6 +59,7 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    COMPOSE_MISSING:l('Compose недоступен','Compose unavailable'),
    DOCKER_MISSING:l('Docker CLI не найден','Docker CLI missing'),
    DOCKER_FAILED:l('Docker отклонил запрос. Проверьте конфигурацию и права.','Docker rejected the request. Check configuration and permissions.'),
+   DOCKER_BUSY:l('Docker занят или ожидает сверки. Чтение доступно.','Docker busy or awaiting reconciliation. Reads remain available.'),
    DOCKER_UNKNOWN:l('Результат неизвестен. Сверьте состояние перед повтором.','Outcome unknown. Reconcile before retrying.'),
    UNSAFE:l('Недопустимый путь, контекст или параметр','Unsafe path, context or option'),
    DENIED:l('Нет доступа к Docker или каталогу','Docker or directory access denied')
@@ -92,6 +104,8 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
  const base={context,daemon:data?.daemon,version:data?.version}
  async function act(q:Q,summary:string){
   if(disabled||jobRef.current)return
+  if(data?.uncertain&&q.op!=='recover'&&q.op!=='services'){error(Error('DOCKER_BUSY'));return}
+  requestCancel(false);task.current=''
   if(q.op==='update'||q.op==='recreate'){
    const read=new AbortController()
    busy(read);jobRef.current=read
@@ -108,14 +122,14 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    output('')
    if(q.op==='services')preview(undefined)
    const decoder=new TextDecoder()
-   const result=await run<Plan>(remote,{action:'docker',docker:{...base,...q,confirm:true}},{signal:ctrl.signal,onLog:chunk=>{
+   const result=await run<Plan>(remote,{action:'docker',docker:{...base,...q,confirm:true}},{signal:ctrl.signal,onJob:id=>{if(jobRef.current===ctrl)task.current=id},onLog:chunk=>{
     const line=decoder.decode(chunk,{stream:true})
     output(old=>(old+line).slice(-16384))
    }})
    if(q.op==='services')preview(result)
-   else{open(undefined);preview(undefined);report(t.OK)}
-  }catch(e){preview(undefined);mark(true);error(ctrl.signal.aborted?Error('DOCKER_UNKNOWN'):e)}
-  finally{busy(undefined);jobRef.current=undefined;invalidateDocker(scope)}
+   else{open(undefined);preview(undefined);report(q.op==='recover'?l('Запись разрешена вручную. Исход операции не подтверждён.','Writes manually enabled. Prior outcome unconfirmed.'):t.OK)}
+  }catch(e){preview(undefined);mark(true);error(ctrl.signal.aborted||e instanceof Error&&e.message==='DISCONNECTED'?Error('DOCKER_UNKNOWN'):e)}
+  finally{task.current='';requestCancel(false);busy(undefined);jobRef.current=undefined;invalidateDocker(scope)}
  }
  const create=(op:Q['op'])=>{
   const name=prompt(t.name)
@@ -145,8 +159,10 @@ export function DockerPane({remote,show,active,lang,edit}:Props){
    </select>
    <button onClick={()=>{report('');refresh()}}>{t.reload}</button>
    {data&&<small>Docker {data.engine} · {data.api} {data.rootless?'rootless':''} · {data.daemon.slice(0,8)}</small>}
-   {job&&<button onClick={()=>job.abort()}>{t.cancel}…</button>}
+   {job&&<button disabled={canceling} onClick={()=>cancelJob(job)}>{canceling?l('Отмена запрошена','Cancel requested'):t.cancel}</button>}
   </div>
+  {data?.uncertain&&<div className="dgNotice" role="status">{l('Итог операции неизвестен. Запись заблокирована.','Operation outcome unknown. Writes blocked.')}
+   {data.recovery&&<button disabled={disabled} onClick={()=>void act({op:'recover',target:data.recovery},l('Подтвердите, что самостоятельно сверили состояние Docker. Разрешить запись, даже если операция ещё выполняется?','Confirm that you independently reviewed Docker. Allow writes even if the operation may still be running?'))}>{l('Разрешить запись вручную','Manually enable writes')}</button>}</div>}
   {progress&&<pre className="dgProgress" role="log" ref={el=>{if(el)el.scrollTop=el.scrollHeight}}>{progress}</pre>}
   {issue&&<div role="alert">{issue} <button onClick={()=>report('')}>×</button></div>}
   {(remote.stale||stale)&&<div role="status">{data||remote.stale?l('Данные устарели','Stale data'):issue?'':t.loading}</div>}

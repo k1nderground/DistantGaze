@@ -13,16 +13,21 @@ import (
 )
 
 type streamSocket struct {
-	ws       *websocket.Conn
-	mu       sync.Mutex
-	ctx      context.Context
-	incoming chan []byte
+	ws        *websocket.Conn
+	mu        sync.Mutex
+	ctx       context.Context
+	incoming  chan []byte
+	dockerJob bool
 }
 
 func (c *streamSocket) write(kind int, b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ws.SetWriteDeadline(time.Now().Add(20 * time.Second))
+	limit := 20 * time.Second
+	if c.dockerJob {
+		limit = time.Second
+	}
+	c.ws.SetWriteDeadline(time.Now().Add(limit))
 	return c.ws.WriteMessage(kind, b)
 }
 func (c *streamSocket) send(v any) error {
@@ -129,7 +134,6 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		c.terminal(space, req)
 		return
 	}
-	go c.readChunks(cancel)
 	var data any
 	if req.Action == "docker" && req.Docker != nil && req.Docker.Confirm {
 		type outcome struct {
@@ -137,21 +141,46 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 			err    error
 		}
 		done := make(chan outcome, 1)
-		_, e = a.jobs.Start("docker", limit, func(job context.Context) error {
-			stop := context.AfterFunc(job, cancel)
+		// Job cancellation must unblock progress ACKs without closing the socket
+		// used to report the final (possibly unknown) outcome.
+		work, stopWork := context.WithCancel(ctx)
+		defer stopWork()
+		c.ctx = work
+		c.dockerJob = true
+		go c.readChunks(cancel)
+		ready := make(chan struct{})
+		task, startErr := a.jobs.Start("docker", limit, func(job context.Context) error {
+			<-ready
+			stop := context.AfterFunc(job, stopWork)
 			defer stop()
-			result, err := space.Run(ctx, req, c)
+			if job.Err() != nil {
+				stopWork()
+			}
+			var result any
+			err := work.Err()
+			if err == nil {
+				result, err = space.Run(work, req, c)
+			}
+			if work.Err() != nil && err != nil && workspace.Code(err) != "DOCKER_UNKNOWN" {
+				err = context.Canceled
+			}
 			done <- outcome{result, err}
 			if workspace.Code(err) == "DOCKER_UNKNOWN" {
 				return context.DeadlineExceeded
 			}
 			return err
 		})
+		e = startErr
 		if e == nil {
+			if c.send(obj{"type": "job", "jobId": task.ID}) != nil {
+				stopWork()
+			}
+			close(ready)
 			res := <-done
 			data, e = res.result, res.err
 		}
 	} else {
+		go c.readChunks(cancel)
 		data, e = space.Run(ctx, req, c)
 	}
 	if e != nil {

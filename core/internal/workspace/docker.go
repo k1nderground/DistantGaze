@@ -38,6 +38,8 @@ func dockerSocket(endpoint, uid string) string {
 }
 
 type engine struct {
+	late                                    <-chan error
+	dispatched                              bool
 	s                                       *Space
 	ctx                                     context.Context
 	socket, api, identity, daemonID, plugin string
@@ -67,28 +69,55 @@ func (d *engine) cli(args ...string) ([]byte, error) {
 	return d.invoke(nil, false, args...)
 }
 func (d *engine) invoke(input []byte, progress bool, args ...string) ([]byte, error) {
+	if err := d.ctx.Err(); err != nil {
+		return nil, err
+	}
 	if args[0] == "compose" && d.plugin == "" {
 		return nil, dockerCompose
 	}
+	// A canceled call releases its API slot immediately. Keep the separate
+	// channel budget until SSH has really reaped this worker.
+	select {
+	case d.s.cliSlots <- struct{}{}:
+	default:
+		return nil, dockerBusy
+	}
+	release := func() { <-d.s.cliSlots }
 	ch, e := d.s.ssh.NewSession()
 	if e != nil {
+		release()
 		return nil, e
 	}
-	defer ch.Close()
-	stop := context.AfterFunc(d.ctx, func() { ch.Close() })
-	defer stop()
 	out, stderr := &capWriter{limit: 2 << 20}, &capWriter{limit: 4096}
 	ch.Stdout = out
 	ch.Stderr = stderr
 	if input != nil {
-		ch.Stdin = bytes.NewReader(input)
+		// A canceled Compose invocation can outlive the preview's buffer.
+		ch.Stdin = bytes.NewReader(bytes.Clone(input))
 	}
 	if progress && d.stream != nil {
 		p := &dockerProgress{stream: d.stream, cancel: func() { ch.Close() }}
 		ch.Stdout = &progressWriter{p: p}
 		ch.Stderr = &progressWriter{p: p}
 	}
-	e = ch.Run(d.command(args...))
+	mutation := progress || args[0] == "compose" && input != nil && args[len(args)-1] != "json"
+	if err := d.ctx.Err(); err != nil {
+		ch.Close()
+		release()
+		return nil, err
+	}
+	if mutation {
+		d.dispatched = true
+	}
+	e, late := waitOwnedCLI(d.ctx, ch, d.command(args...), release)
+	if late != nil {
+		d.s.log("Docker", "docker "+args[0], e, nil)
+		if mutation {
+			d.late = late
+			return nil, dockerUnknown
+		}
+		return nil, e
+	}
 	var status *int
 	if e == nil {
 		n := 0
@@ -98,11 +127,8 @@ func (d *engine) invoke(input []byte, progress bool, args ...string) ([]byte, er
 		status = &n
 	}
 	d.s.log("Docker", "docker "+args[0], e, status)
-	if d.ctx.Err() != nil {
-		if progress {
-			return nil, dockerUnknown
-		}
-		return nil, d.ctx.Err()
+	if mutation && e != nil && (status == nil || d.ctx.Err() != nil) {
+		return nil, dockerUnknown
 	}
 	if status != nil && *status == 127 {
 		return nil, dockerMissing
@@ -161,15 +187,29 @@ func (d *engine) request(method, route string, body any, consume func(io.Reader)
 	req.Close = true
 	req.Header.Set("Content-Type", "application/json")
 	defer func() { d.s.log("Docker", method+" "+strings.Split(route, "?")[0], err, nil) }()
+	if err := d.ctx.Err(); err != nil {
+		return err
+	}
+	if method != "GET" {
+		d.dispatched = true
+	}
 	if e = req.Write(in); e != nil {
 		return dockerUnknown
 	}
 	resp, e := http.ReadResponse(bufio.NewReader(out), req)
 	if e != nil {
 		ch.Close()
-		ch.Wait()
 		if d.ctx.Err() != nil {
 			return d.ctx.Err()
+		}
+		waited := make(chan struct{})
+		go func() { ch.Wait(); close(waited) }()
+		select {
+		case <-waited:
+		case <-d.ctx.Done():
+			return d.ctx.Err()
+		case <-time.After(time.Second):
+			return dockerUnknown
 		}
 		if strings.Contains(strings.ToLower(stderr.b.String()), "permission denied") {
 			return Denied
@@ -237,7 +277,7 @@ func (s *Space) dockerEngine(ctx context.Context, q *DockerRequest) (*engine, er
 	}
 	return d, nil
 }
-func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, error) {
+func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	q := r.Docker
 	if q == nil {
 		return nil, Invalid
@@ -296,20 +336,18 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, e
 	if !q.Confirm || !s.reserve(r.ID) {
 		return nil, Conflict
 	}
-	select {
-	case s.write <- struct{}{}:
-		defer func() { <-s.write }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	gate := daemonGate(d.daemonID)
 	select {
 	case gate <- struct{}{}:
 		defer func() { <-gate }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	default:
+		return nil, dockerBusy
 	}
-	// Re-resolve after the writer queue: the context may have been repointed.
+	pending := pendingWrite(d.daemonID)
+	if pending != nil && q.Op != "recover" {
+		return nil, dockerBusy
+	}
+	// Re-resolve under the writer gate: the context may have been repointed.
 	d, e = s.dockerEngine(ctx, q)
 	if e != nil {
 		return nil, e
@@ -322,6 +360,19 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, e
 	if snapshot["version"] != q.Version {
 		return nil, Conflict
 	}
+	if q.Op == "recover" {
+		if pending == nil || q.Target == "" || snapshot["recovery"] != q.Target || !uncertain.CompareAndDelete(d.daemonID, pending) {
+			return nil, Conflict
+		}
+		d.s.log("Docker", "manual write unlock", nil, nil)
+		return Object{}, nil
+	}
+	defer func() {
+		if d.dispatched && (err == dockerUnknown || err != nil && ctx.Err() != nil) {
+			err = dockerUnknown
+			d.quarantine(q)
+		}
+	}()
 	if q.Op == "network-create" || q.Op == "volume-create" {
 		kind := "networks"
 		if q.Op == "volume-create" {
@@ -342,9 +393,6 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, e
 		return d.compose(q)
 	}
 	e = d.change(q)
-	if ctx.Err() != nil {
-		return nil, dockerUnknown
-	}
 	return Object{}, e
 }
 
@@ -436,5 +484,6 @@ func (d *engine) inventory() (Object, error) {
 	}
 	raw, _ := json.Marshal(result)
 	result["version"] = hash(string(raw))
+	d.describeFence(result)
 	return result, nil
 }

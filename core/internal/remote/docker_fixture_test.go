@@ -243,6 +243,25 @@ func exerciseDocker(t *testing.T, m *Manager, first, second, third View) {
 		t.Fatal("down deleted data")
 	}
 	mutate(Q{Op: "volume-remove", Resource: name + "_data"})
+	// Run last: the deliberately unknown result must not silently unlock
+	// other mutations, including writes from a different browser.
+	write("Dockerfile", "FROM dg-e06:local\nLABEL nonce="+name+"\nRUN sleep 8\n")
+	before := snapshot()
+	build := Q{Context: "default", Daemon: daemon, Op: "build", Confirm: true, Image: name + ":slow", File: root, Version: before["version"].(string)}
+	started := time.Now()
+	deadline, stopBuild := context.WithTimeout(ctx, 2*time.Second)
+	_, err = s.Run(deadline, workspace.Request{ID: identity.ID(), Action: "docker", Docker: &build}, nil)
+	stopBuild()
+	if time.Since(started) > 6*time.Second || workspace.Code(err) != "DOCKER_UNKNOWN" {
+		t.Fatal("Build deadline", time.Since(started), err)
+	}
+	after := snapshot()
+	if after["uncertain"] != true {
+		t.Fatal("unknown write did not fence daemon")
+	}
+	if _, err = run(s, Q{Op: "volume-create", Name: name + "-busy", Daemon: daemon, Version: after["version"].(string), Confirm: true}); workspace.Code(err) != "DOCKER_BUSY" {
+		t.Fatal("competing mutation", err)
+	}
 	events, e := s.Run(ctx, workspace.Request{Action: "activity"}, nil)
 	if e != nil {
 		t.Fatal(e)
