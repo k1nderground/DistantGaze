@@ -68,6 +68,10 @@ type Space struct {
 	seen                           map[string]time.Time
 	confirmations                  map[string]confirmation
 	pages                          map[string]snapshot
+	monitorMu                      sync.Mutex
+	monitorAt                      time.Time
+	monitorRaw                     monitorRaw
+	monitorSample                  MonitorSample
 }
 type confirmation struct {
 	digest string
@@ -332,6 +336,9 @@ type Stream interface {
 func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
+	}
+	if r.Action == "monitor" {
+		return s.monitor(ctx)
 	}
 	if r.Action == "browser" {
 		return s.browser(ctx, r)
