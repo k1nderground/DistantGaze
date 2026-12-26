@@ -41,7 +41,7 @@ func TestMigrationAndCAS(t *testing.T) {
 	if err != nil || len(notices) != 1 {
 		t.Fatal(notices, err)
 	}
-	if _, err = s.Exec("UPDATE schema_migrations SET version=99 WHERE version=4"); err != nil {
+	if _, err = s.Exec("UPDATE schema_migrations SET version=99 WHERE version=5"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -56,7 +56,7 @@ func TestMigrationRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err = s.migrate(5, "CREATE TABLE partial(x); BAD SQL"); err == nil {
+	if err = s.migrate(6, "CREATE TABLE partial(x); BAD SQL"); err == nil {
 		t.Fatal("accepted invalid SQL")
 	}
 	if _, err = s.Exec("CREATE TABLE partial(x)"); err != nil {

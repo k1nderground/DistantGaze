@@ -115,6 +115,8 @@ func sendFile(f *sftp.Client, r Request, stream Stream) (any, error) {
 }
 
 func (s *Space) Download(ctx context.Context, p, version string, size int64, send func(string, io.Reader) error) (err error) {
+	finish := s.beginEvent(Request{Action: "download"})
+	defer func() { finish(err) }()
 	defer func() { s.log("SFTP", "READ / SHA256", err, nil, "#"+hash(p)[:10]) }()
 	f, closeFS, e := s.open(ctx)
 	if e != nil {

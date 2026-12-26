@@ -38,6 +38,7 @@ func dockerSocket(endpoint, uid string) string {
 }
 
 type engine struct {
+	intent                                  string
 	late                                    <-chan error
 	dispatched                              bool
 	s                                       *Space
@@ -305,6 +306,16 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (result
 	}
 	switch q.Op {
 	case "inventory":
+		gate := daemonGate(d.daemonID)
+		select {
+		case gate <- struct{}{}:
+			err := d.restorePending()
+			<-gate
+			if err != nil {
+				return nil, err
+			}
+		default:
+		}
 		return d.inventory()
 	case "events":
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -344,6 +355,12 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (result
 		return nil, dockerBusy
 	}
 	pending := pendingWrite(d.daemonID)
+	if pending == nil {
+		if err := d.restorePending(); err != nil {
+			return nil, err
+		}
+		pending = pendingWrite(d.daemonID)
+	}
 	if pending != nil && q.Op != "recover" {
 		return nil, dockerBusy
 	}
@@ -361,14 +378,20 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (result
 		return nil, Conflict
 	}
 	if q.Op == "recover" {
-		if pending == nil || q.Target == "" || snapshot["recovery"] != q.Target || !uncertain.CompareAndDelete(d.daemonID, pending) {
+		if pending == nil || q.Target == "" || snapshot["recovery"] != q.Target || !d.resolvePending(pending) {
 			return nil, Conflict
 		}
 		d.s.log("Docker", "manual write unlock", nil, nil)
 		return Object{}, nil
 	}
+	if e = d.beginPending(); e != nil {
+		return nil, e
+	}
 	defer func() {
 		if d.dispatched && (err == dockerUnknown || err != nil && ctx.Err() != nil) {
+			err = dockerUnknown
+			d.quarantine(q)
+		} else if !d.resolvePending(&uncertainWrite{id: d.intent}) {
 			err = dockerUnknown
 			d.quarantine(q)
 		}

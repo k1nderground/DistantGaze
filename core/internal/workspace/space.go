@@ -47,6 +47,7 @@ type Activity struct {
 	Exit      *int      `json:"exit"`
 }
 type Space struct {
+	user, arch                     string
 	cliSlots                       chan struct{}
 	previews                       map[string]*composePreview
 	ctx                            context.Context
@@ -83,7 +84,9 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	if start == "" {
 		start = home
 	}
-	return &Space{cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	s := &Space{user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	register(ctx, s.editorSubject)
+	return s
 }
 func (s *Space) DraftScope() string       { return s.scope }
 func (s *Space) Context() context.Context { return s.ctx }
@@ -319,6 +322,15 @@ type Stream interface {
 func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
+	}
+	if r.Action == "sync" {
+		return s.syncWait(ctx, r)
+	}
+	if r.Action == "logs" {
+		return s.journal().Read(time.Now(), r.Query, r.Offset)
+	}
+	if finish := s.beginEvent(r); finish != nil {
+		defer func() { finish(err) }()
 	}
 	if r.Action == "docker" {
 		return s.dockerRun(ctx, r, stream)

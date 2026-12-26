@@ -201,6 +201,7 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 					return nil
 				}
 				s.space = workspace.New(s.ctx, client, s.db.DB, s.profile.ID, s.profile.Endpoint(), s.profile.Username, s.view.Fingerprint, caps, s.profile.Path)
+				s.space.Connection("connected", retrying || auto)
 				s.client = client
 				s.view.State = "ready"
 				if caps["sftp"] != "available" {
@@ -273,6 +274,7 @@ func (s *session) monitor(client *ssh.Client) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.space.Connection("disconnected", true)
 	s.space.Close()
 	s.space = nil
 	s.client = nil

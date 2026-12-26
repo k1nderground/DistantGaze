@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k1nderground/DistantGaze/core/internal/identity"
+	"github.com/k1nderground/DistantGaze/core/internal/journal"
 	_ "modernc.org/sqlite"
 )
 
@@ -26,6 +27,9 @@ var third string
 
 //go:embed 004.sql
 var fourth string
+
+//go:embed 005.sql
+var fifth string
 var ErrConflict = errors.New("stale revision")
 var ErrInput = errors.New("invalid preference")
 
@@ -69,6 +73,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = journal.Maintain(db, time.Now(), true); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 func (s *Store) init() error {
@@ -88,10 +96,10 @@ func (s *Store) init() error {
 	if err := s.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 4 {
+	if version < 1 || version > 5 {
 		return errors.New("unsupported schema")
 	}
-	for i, script := range []string{initial, second, third, fourth} {
+	for i, script := range []string{initial, second, third, fourth, fifth} {
 		if i >= version {
 			if err := s.migrate(i+1, script); err != nil {
 				return err

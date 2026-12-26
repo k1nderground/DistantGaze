@@ -42,6 +42,9 @@ func (d *engine) describeFence(result Object) {
 
 func (d *engine) quarantine(q *DockerRequest) {
 	p := &uncertainWrite{id: identity.Token(), owner: d.identity, recoverAfter: time.Now().Add(12 * time.Second)}
+	if d.intent != "" {
+		p.id = d.intent
+	}
 	uncertain.Store(d.daemonID, p)
 	// A changed tag or a quiet event stream cannot prove which client wrote it.
 	// Only a successful exit for this exact invocation can clear it automatically.
@@ -61,7 +64,7 @@ func (d *engine) reconcile(scope DockerRequest, p *uncertainWrite) {
 		case e := <-late:
 			late = nil
 			if e == nil {
-				uncertain.CompareAndDelete(d.daemonID, p)
+				d.resolvePending(p)
 				return
 			}
 		case <-tick.C:

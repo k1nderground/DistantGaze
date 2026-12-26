@@ -1,0 +1,66 @@
+package workspace
+
+import (
+	"github.com/k1nderground/DistantGaze/core/internal/journal"
+	"strings"
+	"time"
+)
+
+func (s *Space) journal() journal.Log { return journal.Log{DB: s.db, Scope: s.scope, User: s.user} }
+func (s *Space) Connection(action string, passive bool) {
+	span, e := s.journal().Begin(time.Now(), "SSH", action, passive)
+	if e == nil {
+		span.End(time.Now(), "OK")
+	}
+}
+func member(list, v string) bool {
+	return v != "" && !strings.ContainsAny(v, " \t\r\n") && strings.Contains(" "+list+" ", " "+v+" ")
+}
+
+// Only fixed operation codes cross the persistence boundary. No request,
+// path, terminal input, raw command or error detail is serialized.
+func (s *Space) beginEvent(r Request) func(error) {
+	module, action := "SFTP", r.Action
+	write := true
+	switch {
+	case member("create mkdir copy move upload delete chmod restore trash undo redo extract archive", action):
+	case member("download search size", action) || action == "list" && r.Mode != "poll" && r.Token == "":
+		write = false
+	case action == "editor-save":
+		module = "Editor"
+	case action == "git-action" && r.Git != nil:
+		module = "Git"
+		action = r.Git.Operation
+		if !member("init clone stage unstage applyHunk commit amend checkout createBranch renameBranch deleteBranch stashCreate stashApply stashPop stashDrop tagCreate tagDelete tagPush remoteAdd remoteEdit remoteRemove fetch pull push merge rebase cherryPick revert reset restorePath resolveConflict continue abort", action) {
+			action = "git-action"
+		}
+	case action == "docker" && r.Docker != nil:
+		module = "Docker"
+		action = r.Docker.Op
+		if member("inventory events contexts stats", action) {
+			return nil
+		}
+		if !member("create recreate start stop restart remove update build pull tag image-remove volume-create volume-remove network-create network-remove connect disconnect recover services inspect logs", action) && composeActions[action] == nil {
+			return nil
+		}
+		write = !member("services inspect logs", action)
+	case member("agent-install agent-remove agent-stop agent-start agent-rollback audit-enable audit-remove", action):
+		module = "Agent"
+	default:
+		return nil
+	}
+	span, e := s.journal().Begin(time.Now(), module, action, false)
+	return func(err error) {
+		if write {
+			invalidate(s.editorSubject)
+		}
+		if e != nil {
+			return
+		}
+		result := "OK"
+		if err != nil {
+			result = Code(err)
+		}
+		span.End(time.Now(), result)
+	}
+}
