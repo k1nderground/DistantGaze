@@ -34,6 +34,7 @@ type Request struct {
 	Layout  json.RawMessage `json:"layout"`
 	Cols    int             `json:"cols"`
 	Rows    int             `json:"rows"`
+	Git     *GitRequest     `json:"git"`
 }
 type Object = map[string]any
 type Activity struct {
@@ -51,6 +52,7 @@ type Space struct {
 	db                             *sql.DB
 	scope, home, start, shell, uid string
 	editorSubject                  string
+	gitHost                        string
 	slots                          chan struct{}
 	write                          chan struct{}
 	mu                             sync.Mutex
@@ -78,7 +80,7 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	if start == "" {
 		start = home
 	}
-	return &Space{ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	return &Space{ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
 }
 func (s *Space) DraftScope() string       { return s.scope }
 func (s *Space) Context() context.Context { return s.ctx }
@@ -132,7 +134,7 @@ var (
 )
 
 func Code(e error) string {
-	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable} {
+	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing} {
 		if errors.Is(e, v) {
 			return v.Error()
 		}
@@ -311,6 +313,9 @@ type Stream interface {
 func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
+	}
+	if strings.HasPrefix(r.Action, "git-") {
+		return s.gitDispatch(ctx, r)
 	}
 	if r.Action == "activity" {
 		s.mu.Lock()
