@@ -117,7 +117,7 @@ def idle():
     return int(r.stdout)//1000
 
 def renderers(group):
-    count=0
+    count=unsafe=0
     for line in (group/'cgroup.procs').read_text().splitlines():
         p=Path('/proc')/line
         try:
@@ -129,11 +129,11 @@ def renderers(group):
             fields=dict(x.split(':',1) for x in (p/'status').read_text().splitlines() if ':' in x)
             if not (fields['Seccomp'].strip()=='2' and fields['NoNewPrivs'].strip()=='1'
                     and len(fields['NSpid'].split())>1):
-                fail('SANDBOX_REQUIRED')
+                unsafe+=1
             count+=1
         except (FileNotFoundError,ProcessLookupError):
             pass
-    return count
+    return count,unsafe
 
 def no_listener(pid):
     proc=Path('/proc')/str(pid)
@@ -215,14 +215,25 @@ def worker():
         for _ in range(100):
             if browser.poll()!=None:
                 fail('SANDBOX_REQUIRED')
-            if renderers(cg) and no_listener(browser.pid):
+            count,unsafe=renderers(cg)
+            if count and not unsafe and no_listener(browser.pid):
                 break
             time.sleep(.1)
         else:
             fail('SANDBOX_REQUIRED')
         deadline=time.monotonic()+12
+        unsafe_since=None
         while browser.poll()==None and x.poll()==None and not stop.exists():
-            renderers(cg)
+            _,unsafe=renderers(cg)
+            if unsafe:
+                # A freshly forked renderer can be observed just before its
+                # sandbox initialization. Never accept a persistent bypass.
+                if unsafe_since is None:
+                    unsafe_since=time.monotonic()
+                if time.monotonic()-unsafe_since>=1:
+                    fail('SANDBOX_REQUIRED')
+            else:
+                unsafe_since=None
             if not no_listener(x.pid) or not no_listener(browser.pid):
                 fail('UNSAFE')
             left=1800-idle()
