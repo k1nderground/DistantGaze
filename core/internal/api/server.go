@@ -34,6 +34,7 @@ type record struct {
 }
 type Server struct {
 	host, mode string
+	cookieName string
 	root       context.Context
 	stop       context.CancelFunc
 	assets     http.Handler
@@ -49,7 +50,7 @@ type Server struct {
 }
 
 func New(root context.Context, stop context.CancelFunc, host, mode string, db *store.Store, assets http.Handler) *Server {
-	s := &Server{root: root, stop: stop, host: host, mode: mode, db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}, sockets: make(chan struct{}, 32)}
+	s := &Server{root: root, stop: stop, host: host, mode: mode, cookieName: "dg_" + identity.ID(), db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}, sockets: make(chan struct{}, 32)}
 	s.events = stream{epoch: identity.ID(), changed: make(chan struct{})}
 	s.Jobs = jobs.New(root, db, func(j jobs.Job) { s.events.publish("job.updated", j) })
 	go func() {
@@ -97,7 +98,7 @@ func (s *Server) authenticate(r *http.Request, ticket string) (string, *session)
 	now := time.Now()
 	s.prune(now)
 	id := ""
-	if cookie, err := r.Cookie("dg"); err == nil {
+	if cookie, err := r.Cookie(s.cookieName); err == nil {
 		id = cookie.Value
 	}
 	a := s.sessions[id]
@@ -246,7 +247,7 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ticket != "" {
-		http.SetCookie(out, &http.Cookie{Name: "dg", Value: id, Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(out, &http.Cookie{Name: s.cookieName, Value: id, Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		w.ok(obj{"csrf": a.csrf})
 		return
 	}
@@ -331,7 +332,7 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			delete(s.sessions, id)
 			a.revoke()
 			s.auth.Unlock()
-			http.SetCookie(out, &http.Cookie{Name: "dg", Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+			http.SetCookie(out, &http.Cookie{Name: s.cookieName, Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 		case path == "/shutdown":
 			w.ok(result)
 			s.stop()
