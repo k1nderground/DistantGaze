@@ -2,6 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react'
 import type {Remote,GitRepo,GitStatus,GitDiscovery,GitEntry,GitDiff,GitHistory,GitCommit,GitReferences,GitRequest,GitActionResult,GitConflict,GitRef} from './generated.ts'
 import {run,join} from './files.ts'
 import {gitGraph} from './gitGraph.ts'
+import {GitHubPane} from './GitHubPane.tsx'
 import {publishGit,subscribeGit} from './gitStore.ts'
 import './git.css'
 
@@ -204,9 +205,9 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
   if(operation==='push'&&!force&&confirm(t('Установить upstream для текущей ветки?','Set upstream for current branch?')))mode='upstream'
   void mutate(operation,{remote:remoteName,ref:branch,mode,expectedRemote,expectedRef},operation+' '+remoteName+'/'+branch+(expectedRemote?' · '+expectedRemote:''))
  }
- function newRepo(operation:'init'|'clone'){
+ function newRepo(operation:'init'|'clone',providedURL?:string){
   if(operation==='init'){void mutate('init',{},t('Создать Git-репозиторий здесь','Initialize Git repository here'));return}
-  const url=prompt(t('HTTPS/SSH URL или абсолютный локальный путь','HTTPS/SSH URL or absolute local path'));if(!url)return
+  const url=providedURL??prompt(t('HTTPS/SSH URL или абсолютный локальный путь','HTTPS/SSH URL or absolute local path'));if(!url)return
   const folder=prompt(t('Имя новой папки','New folder name'),url.split('/').at(-1)?.replace(/\.git$/,'')??'repo');if(!folder)return
   void mutate('clone',{url,dest:join(path,folder)},t('Клонировать в новую папку','Clone into a new directory')+' '+folder)
  }
@@ -264,7 +265,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
    {tab==='remotes'&&<div className="gitList"><div className="bar">{toolButton(t('Добавить remote','Add remote'),()=>{const n=prompt('Remote','origin'),u=n&&prompt('URL');if(n&&u)void mutate('remoteAdd',{name:n,url:u})},!writable)}{toolButton('Force-with-lease',()=>remoteAction('push',undefined,true),!refsReady)}{toolButton(t('Новый тег','New tag'),()=>{const n=prompt('Tag');if(n)void mutate('tagCreate',{name:n})},!writable)}</div>
     {refs.remotes.map(r=><div className="gitListRow" key={r.name}><div><b>{r.name}{!r.safe?' ⚠':''}</b><small>{r.url}</small></div>{toolButton(t('Изменить','Edit'),()=>{const url=prompt('URL',r.url);if(url)void mutate('remoteEdit',{name:r.name,url})},!refsReady)}{toolButton(t('Удалить','Remove'),()=>void mutate('remoteRemove',{name:r.name}),!refsReady)}</div>)}
     {refs.refs.filter(r=>r.name.startsWith('refs/tags/')).map(r=><div className="gitListRow" key={r.name}><div><b>{branchName(r)}</b><small>{short(r.sha)}</small></div>{toolButton('Push tag',()=>remoteAction('tagPush',branchName(r),false,r.sha),!refsReady)}{toolButton(t('Удалить тег','Delete tag'),()=>void mutate('tagDelete',{ref:branchName(r),expectedRef:r.sha}),!refsReady)}</div>)}
-    <p>{t('GitHub API не подключён; обычные Git remotes работают независимо.','GitHub API is not connected; standard Git remotes work independently.')}</p>
+    <GitHubPane lang={lang} branch={status?.branch??''} canAdd={writable} onClone={url=>newRepo('clone',url)} onAdd={url=>{const n=prompt('Remote','origin');if(n)void mutate('remoteAdd',{name:n,url})}}/>
    </div>}
    </div></>:<p>{discovering?t('Поиск репозитория…','Discovering repositories…'):t('Выберите папку с Git-репозиторием, Init или Clone.','Choose a folder with a Git repository, Init or Clone.')}</p>}
  </div>

@@ -122,3 +122,17 @@ func (v *Local) Delete(ctx context.Context, id string) error {
 	_, e := v.db.ExecContext(ctx, "DELETE FROM vault WHERE id=?", "secret:"+id)
 	return e
 }
+
+// ReplaceGitHub stores one local account. This is independent of every SSH
+// credential or workspace; ciphertext is authenticated to this fixed identity.
+func (v *Local) ReplaceGitHub(ctx context.Context, data []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	const id = "github-account-v1"
+	sealed, e := crypt(v.key, id, data, true)
+	if e != nil {
+		return e
+	}
+	_, e = v.db.ExecContext(ctx, "INSERT INTO vault VALUES(?,?) ON CONFLICT(id) DO UPDATE SET ciphertext=excluded.ciphertext", "secret:"+id, sealed)
+	return e
+}

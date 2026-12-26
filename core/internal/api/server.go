@@ -42,6 +42,7 @@ type record struct {
 }
 type Server struct {
 	remote     *remote.Manager
+	githubHTTP *http.Client
 	host, mode string
 	cookieName string
 	root       context.Context
@@ -61,6 +62,7 @@ type Server struct {
 func New(root context.Context, stop context.CancelFunc, host, mode string, db *store.Store, assets http.Handler) *Server {
 	s := &Server{root: root, stop: stop, host: host, mode: mode, cookieName: "dg_" + identity.ID(), db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}, sockets: make(chan struct{}, 32)}
 	s.remote = remote.New(db, mode)
+	s.githubHTTP = newGitHubHTTP()
 	s.events = stream{epoch: identity.ID(), changed: make(chan struct{})}
 	s.Jobs = jobs.New(root, db, func(j jobs.Job) { s.events.publish("job.updated", j) })
 	go func() {
@@ -284,6 +286,8 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch path {
+		case "/github/account":
+			w.result(s.githubState(a.ctx))
 		case "/auth/session":
 			w.ok(obj{"csrf": a.csrf})
 		case "/ws":
@@ -345,6 +349,8 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	var err error
 	if path == "/downloads" || strings.HasPrefix(path, "/downloads/") {
 		result, err = s.downloadAction(a, r.Method, path, raw)
+	} else if strings.HasPrefix(path, "/github/") {
+		result, err = s.githubMutation(a, r.Method, path, raw)
 	} else if strings.HasPrefix(path, "/profiles") || strings.HasPrefix(path, "/connections/") || strings.HasPrefix(path, "/vault/") || strings.HasPrefix(path, "/workspaces/") {
 		result, err = s.remoteMutation(a, r.Method, path, raw)
 	} else if r.Method == "PATCH" && path == "/settings" {
@@ -413,6 +419,18 @@ func (w response) result(v any, err error) {
 		w.fail(403, "VAULT_LOCKED")
 	case store.ErrInput:
 		w.fail(400, "INPUT_INVALID")
+	case githubUnauthorized:
+		w.fail(403, "GITHUB_UNAUTHORIZED")
+	case githubForbidden:
+		w.fail(403, "GITHUB_FORBIDDEN")
+	case githubRateLimited:
+		w.fail(429, "GITHUB_RATE_LIMITED")
+	case githubRejected:
+		w.fail(422, "GITHUB_REJECTED")
+	case githubUnavailable:
+		w.fail(502, "GITHUB_UNAVAILABLE")
+	case githubUncertain:
+		w.fail(502, "GITHUB_UNCERTAIN")
 	default:
 		if errors.Is(err, context.Canceled) {
 			w.fail(503, "DISCONNECTED")

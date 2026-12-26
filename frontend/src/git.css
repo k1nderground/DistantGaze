@@ -43,3 +43,9 @@
 .gitPane b{background:transparent;color:var(--text);padding:0}
 .gitSummary b,.gitDecoration{background:var(--selected);color:var(--text);border:1px solid var(--border);padding:1px 5px;border-radius:4px}
 .gitSummary b{flex-shrink:0}
+.githubPane{display:grid;gap:6px;padding:8px;border-top:1px solid var(--border)}
+.githubPane p{padding:4px 0;margin:0}
+.githubRepoChoice,.githubPull{display:block;text-align:left;width:100%;overflow-wrap:anywhere}
+.githubFields{display:grid;gap:6px;min-width:0;border:1px solid var(--border);padding:8px;margin:6px 0}
+.githubFields input,.githubFields textarea{width:100%;min-width:0}
+.githubSelected{display:grid;gap:5px;border-top:1px solid var(--border);padding-top:6px}

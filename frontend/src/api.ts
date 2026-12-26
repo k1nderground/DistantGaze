@@ -12,7 +12,7 @@ export const api = client(async <T>(method:string,path:string,body?:object):Prom
   }
   const response=await fetch('/api/v1'+path,{
     method,headers,body:JSON.stringify(body),redirect:'error',cache:'no-store',
-    signal:AbortSignal.timeout(10000)
+    signal:AbortSignal.timeout(path.startsWith('/github/')?15000:10000)
   })
   const value=await response.json()
   if(!response.ok) throw new Error((value as Failure).error.code)

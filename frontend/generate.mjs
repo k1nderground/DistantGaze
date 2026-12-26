@@ -14,6 +14,16 @@ const revision={expectedRevision:integer}
 const streamActions=['git-discover','git-status','git-diff','git-history','git-refs','git-conflict','git-action',"draft-grant","lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
 const gitOperations=choice('init','clone','stage','unstage','applyHunk','commit','amend','checkout','createBranch','renameBranch','deleteBranch','stashCreate','stashApply','stashPop','stashDrop','tagCreate','tagDelete','tagPush','remoteAdd','remoteEdit','remoteRemove','fetch','pull','push','merge','rebase','cherryPick','revert','reset','restorePath','resolveConflict','continue','abort')
 const schemas = {
+ GitHubState:object({connected:boolean,locked:boolean,login:string,scopes:array(string),verifiedAt:string}),
+ GitHubToken:object({token:string}),
+ GitHubRepo:object({fullName:string,private:boolean,defaultBranch:string,cloneURL:string,sshURL:string,htmlURL:string}),
+ GitHubRepos:object({items:array(ref('GitHubRepo')),nextPage:integer}),
+ GitHubPage:object({page:integer}),
+ GitHubPublish:object({name:string,visibility:choice('private','public'),confirm:boolean}),
+ GitHubPull:object({number:integer,title:string,state:string,head:string,base:string,htmlURL:string}),
+ GitHubPulls:object({items:array(ref('GitHubPull')),nextPage:integer}),
+ GitHubPullQuery:object({owner:string,repo:string,page:integer}),
+ GitHubPullCreate:object({owner:string,repo:string,head:string,base:string,title:string,body:string,confirm:boolean}),
  GitRequest:object({repo:string,operation:gitOperations,path:string,expected:string,ref:string,remote:string,name:string,message:string,description:string,url:string,dest:string,mode:string,hunk:string,line:integer,offset:integer,limit:integer,parent:string,expectedRemote:string,expectedRef:string,confirm:boolean,trust:boolean},[]),
  GitRepo:object({id:string,root:string,gitDir:string,commonDir:string,bare:boolean}),
  GitDiscovery:object({items:array(ref('GitRepo')),partial:boolean}),
@@ -64,6 +74,14 @@ const schemas = {
   Failure:object({error:object({code:string,messageKey:string,requestId:string,retryable:boolean,requiresAction:boolean,args:object({})})})
 }
 const routes = [
+ ['githubState','get','/github/account','GitHubState'],
+ ['githubConnect','post','/github/connect','GitHubState','GitHubToken'],
+ ['githubRefresh','post','/github/refresh','GitHubState','Empty'],
+ ['githubLogout','post','/github/logout','Empty','Empty'],
+ ['githubRepos','post','/github/repos','GitHubRepos','GitHubPage'],
+ ['githubPublish','post','/github/publish','GitHubRepo','GitHubPublish'],
+ ['githubPulls','post','/github/pulls','GitHubPulls','GitHubPullQuery'],
+ ['githubPullCreate','post','/github/pull-create','GitHubPull','GitHubPullCreate'],
  ['grant','post','/downloads','Grant','DownloadInput'],['downloadState','get','/downloads/{id}','DownloadState'],['cancelDownload','post','/downloads/{id}/cancel','Empty','Empty'],
  ['profiles','get','/profiles','Profiles'],['profile','get','/profiles/{id}','Profile'],
  ['create','post','/profiles','Profile','SaveProfile'],['edit','patch','/profiles/{id}','Profile','SaveProfile'],
