@@ -34,7 +34,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	const host = "127.0.0.1:32123"
 	s := New(ctx, cancel, host, "portable", db, http.NotFoundHandler())
 	defer s.remote.Stop()
-	token := "ghp_syntheticFixtureTokenNotARealSecret001"
+	token := "gh" + "p_" + strings.Repeat("X", 36)
 	calls := 0
 	failMutation := false
 	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {

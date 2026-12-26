@@ -35,6 +35,49 @@ input. FFmpeg is optional for thumbnails. Previews and downloads without a
 writable browser file picker are limited to 25 MiB. Use a browser with
 showSaveFilePicker support for larger downloads.
 
+## Editor and Git
+
+Double-click a text file or choose Editor from the context menu. Monaco keeps
+one buffer per verified SSH resource. Save compares a content version; Save As
+never silently replaces an existing file. External changes require review.
+UTF-8 and BOM-marked UTF-16 are supported up to 8 MiB; binary or unsupported
+text is available through Preview/Download. Existing-file replacement needs
+the server's system Python 3 metadata probe and refuses ACLs, extended
+attributes or hard links rather than losing them. Save As is still available.
+Optional encrypted drafts require an unlocked vault; active buffers survive
+an SSH disconnect. A Core restart requires reconnection and vault unlock
+before protected recovery.
+
+Git uses the selected SSH account's actual Git executable and repository
+identity. Follow selects the containing worktree; Pin keeps a chosen repo.
+The Git tool provides Changes, History, Graph, Branches, Stashes, Remotes/Tags
+and conflict operations. Review the current diff and confirm executable or
+destructive Git actions. Branch switching is clean-worktree only: commit or
+stash first. Read probes suppress external diff, signing verification and
+fsmonitor, and refuse executable filter configuration. Nested submodule state
+is conservative: parent destructive operations are blocked until handled
+separately. Bare repositories have history but no editable worktree.
+
+Mutation versions include Git refs, index, effective configuration and tracked
+file bytes (bounded to 2,048 paths, 16 MiB per file and 64 MiB total). A larger
+or inaccessible worktree may display status but refuse mutation. Requests
+within this Core serialize per Git common directory; an independent terminal,
+Core or SSH client can still race the final Git operation. Refresh and
+reconcile before retrying an interrupted operation. The default pull is
+fast-forward only, and force push requires an explicit expected remote SHA.
+
+GitHub is optional. The Remotes/Tags panel can verify a classic or fine-grained
+personal access token (PAT) over HTTPS to api.github.com, storing it only in the
+local encrypted vault. Browse authorized repos and PRs, explicitly create a
+private-by-default repository or PR, then add a Git remote and push separately.
+The Core never forwards that token to SSH/Git. Remote clone/push require the
+server account's own access; credential helpers, arbitrary transport protocols,
+URL rewrites and automatic agent forwarding are not used by the adapter.
+Removing the local token is not server-side revocation; follow the GitHub token
+settings link to revoke it. OAuth device sign-in is not configured in this
+development build; the PAT fallback is optional. Real GitHub account tests
+require a separately authorized test account.
+
 Unlock the vault before choosing to remember credentials. System mode uses
 the OS credential store. In portable mode the first unlock creates a master
 password. Losing it prevents recovery. Leave storage disabled to enter

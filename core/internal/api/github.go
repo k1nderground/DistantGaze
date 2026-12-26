@@ -165,7 +165,7 @@ func (s *Server) githubRequest(ctx context.Context, token, method, endpoint stri
 		return nil, githubUnavailable
 	}
 	defer clear(raw)
-	if json.Unmarshal(raw, out) != nil {
+	if bytes.Contains(raw, []byte(token)) || json.Unmarshal(raw, out) != nil {
 		return nil, githubUnavailable
 	}
 	return resp.Header, nil
@@ -224,7 +224,7 @@ func (s *Server) githubVerify(ctx context.Context, token string) (githubState, e
 	scopes := []string{}
 	for _, value := range strings.Split(headers.Get("X-OAuth-Scopes"), ",") {
 		v := strings.TrimSpace(value)
-		if v != "" && len(v) < 100 {
+		if v != "" && len(v) < 100 && !strings.Contains(v, token) {
 			scopes = append(scopes, v)
 		}
 	}

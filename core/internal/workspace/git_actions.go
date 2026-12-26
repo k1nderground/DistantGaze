@@ -181,6 +181,30 @@ func (s *Space) gitExpectedRef(ctx context.Context, repo GitRepo, g GitRequest) 
 	}
 	return nil
 }
+func gitActivityCommand(args []string) string {
+	var command []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-c" {
+			i++
+			continue
+		}
+		if len(command) == 0 {
+			command = append(command, "git", a)
+			continue
+		}
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			key, _, _ := strings.Cut(a, "=")
+			command = append(command, key)
+		} else if len(command) == 2 && (command[1] == "remote" || command[1] == "stash") {
+			command = append(command, a)
+		}
+	}
+	return strings.Join(command, " ")
+}
 func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id string, g GitRequest) (any, error) {
 	if repo.Bare {
 		return nil, Unsupported
@@ -543,7 +567,7 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 		args = append([]string{"-c", "user.name=" + name, "-c", "user.email=" + email}, args...)
 	}
 	result := s.gitCommand(ctx, repo.Root, true, input, args...)
-	s.log("Git", g.Operation, result.err, &result.exit, "#"+repo.ID[:10])
+	s.log("Git", gitActivityCommand(args), result.err, &result.exit, "#"+repo.ID[:10])
 	code := "OK"
 	if result.err != nil {
 		code = Code(result.err)
