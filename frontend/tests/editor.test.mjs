@@ -69,3 +69,17 @@ test('LSP initializes fixed workspace without unsupported dynamic folder request
  assert.deepEqual(init.capabilities.general.positionEncodings,['utf-16'])
  assert.deepEqual(init.capabilities.textDocument.completion.completionItem.resolveSupport.properties,['documentation','detail'])
 })
+
+import {RevealQueue} from '../src/editorReveal.ts'
+test('Definition and Problems navigation wait for the exact target model before consuming cursor position',()=>{
+ const pending=new RevealQueue()
+ const original={},target={},unrelated={}
+ const position={lineNumber:2,column:9}
+ pending.request(target,position)
+ assert.equal(pending.take(original),undefined)
+ assert.equal(pending.take(unrelated),undefined)
+ assert.deepEqual(pending.take(target),position)
+ assert.equal(pending.take(target),undefined)
+ pending.request(target,position);pending.clear(target)
+ assert.equal(pending.take(target),undefined)
+})

@@ -3,6 +3,8 @@ import type {Remote,EditorRead,EditorSave} from './generated.ts'
 import type {Words} from './words.ts'
 import {run,memorySink,parent} from './files.ts'
 import {decodeText,encodeText,editorLanguage,type TextFormat} from './editorEncoding.ts'
+import {RevealQueue} from './editorReveal.ts'
+import type {IRange,IPosition,editor as MonacoEditor} from 'monaco-editor'
 import monaco from './monaco.ts'
 import {LspSession,lspLanguages,lspFamily,modelAuthority,type RenameEdit} from './lsp.ts'
 import SpellWorker from './spell.worker.ts?worker'
@@ -60,6 +62,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const docs=useRef(new Map<string,Doc>())
  const host=useRef<HTMLDivElement>(null)
  const editor=useRef<import('monaco-editor').editor.IStandaloneCodeEditor|null>(null)
+ const reveal=useRef(new RevealQueue<Model,IRange|IPosition>())
  const ready=remote.state==='ready'&&!remote.stale
  const selected=active?docs.current.get(active):undefined
  const lsp=selected?[...sessions.current.values()].find(x=>x.owns(selected.model)):undefined
@@ -68,6 +71,29 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const current=useRef({remote,ready,active,drafts,autosave,lang,root});current.current={remote,ready,active,drafts,autosave,lang,root}
  const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);nowDocs.current?.(docs.current.size>0);redraw()}
  const openRef=useRef<(p:string)=>Promise<Doc|undefined>>(async()=>undefined);openRef.current=open
+ function applyReveal(instance:MonacoEditor.ICodeEditor){
+  const selection=reveal.current.take(instance.getModel());if(!selection)return
+  if('startLineNumber' in selection){instance.setSelection(selection);instance.revealLineInCenter(selection.startLineNumber)}
+  else{instance.setPosition(selection);instance.revealLineInCenter(selection.lineNumber)}
+  instance.focus()
+ }
+ function requestReveal(d:Doc,selection:IRange|IPosition){
+  reveal.current.request(d.model,selection);setActive(d.path)
+  if(editor.current)applyReveal(editor.current)
+ }
+ async function editorAction(id:string){
+  const instance=editor.current,model=instance?.getModel(),selection=instance?.getSelection()
+  if(!instance||!model)return
+  // Clicking a toolbar button moves focus away from Monaco. Its own actions
+  // may then be disabled by editorTextFocus, despite a live LSP provider.
+  instance.focus()
+  if(selection)instance.setSelection(selection)
+  await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
+  if(instance.getModel()!==model)return
+  const action=instance.getAction(id)
+  if(!action||!action.isSupported()){setLspStatus(text(current.current.lang,'Действие редактора недоступно для этого файла.','Editor action unavailable for this file.'));return}
+  try{await action.run()}catch{setLspStatus(errorText(current.current.lang,Error('LSP_REQUEST_FAILED')))}
+ }
  function attach(d:Doc){for(const session of sessions.current.values())session.attach(d.model)}
  function detach(d:Doc){for(const session of sessions.current.values())session.detach(d.model)}
  const saveRef=useRef<()=>void>(()=>{});saveRef.current=()=>{if(selected)void save(selected)}
@@ -80,7 +106,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
   const opener=monaco.editor.registerEditorOpener({openCodeEditor:async(source,resource,selection)=>{
    if(source!==instance||resource.scheme!=='dg'||resource.authority!==modelAuthority(current.current.remote)||![...sessions.current.values()].some(s=>s.active&&s.contains(resource.path)))return false
    const d=await openRef.current(resource.path);if(!d)return false
-   requestAnimationFrame(()=>{if(instance.getModel()!==d.model)return;if(selection){if('startLineNumber' in selection){instance.setSelection(selection);instance.revealLineInCenter(selection.startLineNumber)}else{instance.setPosition(selection);instance.revealLineInCenter(selection.lineNumber)}}instance.focus()})
+   if(selection)requestReveal(d,selection);else instance.focus()
    return true
   }})
   const cursor=instance.onDidChangeCursorPosition(e=>setPosition(e.position))
@@ -100,6 +126,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
    if(selected?.viewState)e.restoreViewState(selected.viewState)
   }
   if(selected)attach(selected)
+  applyReveal(e)
   e.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent,ariaLabel:selected?.path??'Remote text editor'})
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
@@ -210,7 +237,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  }
  function disposeDoc(d:Doc){
   if(renamePreview?.some(x=>x.doc===d))setRenamePreview(undefined)
-  clearTimeout(d.draftTimer);detach(d);const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
+  clearTimeout(d.draftTimer);detach(d);reveal.current.clear(d.model);const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
   docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1])
   if(editor.current?.getModel()===d.model)editor.current.setModel(null)
   d.model.dispose();sync();setCloseIntent(undefined)
@@ -401,12 +428,12 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
    <span title={lsp?.root}>{lsp?'Remote LSP · '+lsp.version:builtin?text(lang,'Встроенные подсказки Monaco','Monaco built-in intelligence'):text(lang,'Подсветка Monaco · LSP не активен','Monaco syntax · LSP inactive')}</span>
    {lsp?<button onClick={()=>void lsp.stop()}>{text(lang,'Остановить LSP','Stop LSP')}</button>:<button disabled={!ready||!lspSupported||!![...sessions.current.values()].find(x=>!x.active)} onClick={()=>void startLsp()}>{text(lang,'Подключить LSP','Connect LSP')}</button>}
    {lsp&&<>
-    <button disabled={!lsp.capabilities.completionProvider} onClick={()=>editor.current?.trigger('toolbar','editor.action.triggerSuggest',{})}>{text(lang,'Подсказки','Complete')}</button>
-    <button disabled={!lsp.capabilities.hoverProvider} onClick={()=>void editor.current?.getAction('editor.action.showHover')?.run()}>Hover</button>
-    <button disabled={!lsp.capabilities.definitionProvider} onClick={()=>void editor.current?.getAction('editor.action.revealDefinition')?.run()}>{text(lang,'Определение','Definition')}</button>
-    <button disabled={!lsp.capabilities.referencesProvider} onClick={()=>void editor.current?.getAction('editor.action.referenceSearch.trigger')?.run()}>{text(lang,'Ссылки','References')}</button>
-    <button disabled={!lsp.capabilities.signatureHelpProvider} onClick={()=>editor.current?.trigger('toolbar','editor.action.triggerParameterHints',{})}>{text(lang,'Сигнатура','Signature')}</button>
-    <button disabled={selected.readonly||!lsp.capabilities.documentFormattingProvider} onClick={()=>void editor.current?.getAction('editor.action.formatDocument')?.run()}>{text(lang,'Формат','Format')}</button>
+    <button disabled={!lsp.capabilities.completionProvider} onClick={()=>void editorAction('editor.action.triggerSuggest')}>{text(lang,'Подсказки','Complete')}</button>
+    <button disabled={!lsp.capabilities.hoverProvider} onClick={()=>void editorAction('editor.action.showHover')}>Hover</button>
+    <button disabled={!lsp.capabilities.definitionProvider} onClick={()=>void editorAction('editor.action.revealDefinition')}>{text(lang,'Определение','Definition')}</button>
+    <button disabled={!lsp.capabilities.referencesProvider} onClick={()=>void editorAction('editor.action.referenceSearch.trigger')}>{text(lang,'Ссылки','References')}</button>
+    <button disabled={!lsp.capabilities.signatureHelpProvider} onClick={()=>void editorAction('editor.action.triggerParameterHints')}>{text(lang,'Сигнатура','Signature')}</button>
+    <button disabled={selected.readonly||!lsp.capabilities.documentFormattingProvider} onClick={()=>void editorAction('editor.action.formatDocument')}>{text(lang,'Формат','Format')}</button>
     <button disabled={selected.readonly||!lsp.capabilities.renameProvider} onClick={()=>void renameSymbol()}>{text(lang,'Имя символа','Rename symbol')}</button>
    </>}
    <label><input type="checkbox" checked={spell} onChange={e=>setSpell(e.target.checked)}/>Spell RU/EN</label>
@@ -439,7 +466,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
    <select aria-label="Encoding" value={selected.format.encoding} onChange={e=>{selected.format.encoding=e.target.value as TextFormat['encoding'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE'].map(x=><option key={x}>{x}</option>)}</select>
    <select aria-label="EOL" value={selected.format.eol} onChange={e=>{selected.format.eol=e.target.value as TextFormat['eol'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['LF','CRLF','CR','mixed'].map(x=><option key={x}>{x}</option>)}</select>
   </div>}
-  {problemPanel&&<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;setActive(d.path);requestAnimationFrame(()=>{editor.current?.setPosition({lineNumber:m.startLineNumber,column:m.startColumn});editor.current?.revealLineInCenter(m.startLineNumber);editor.current?.focus()})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>}
+  {problemPanel&&<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;requestReveal(d,{lineNumber:m.startLineNumber,column:m.startColumn})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>}
  </div>
 }
 function ConflictView({doc,lang}:{doc:Doc,lang:'ru'|'en'}){
