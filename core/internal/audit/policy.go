@@ -39,6 +39,9 @@ func (p Policy) Parse(line string) (string, string, bool) {
 		}
 		return v.Action, v.Result, true
 	}
+	// auditd enriched records append interpreted fields after ASCII Group Separator.
+	// Scope and attribution must come only from the original kernel fields.
+	line, _, _ = strings.Cut(line, "\x1d")
 	fields := map[string]string{}
 	for _, word := range strings.Fields(line) {
 		k, v, ok := strings.Cut(word, "=")
