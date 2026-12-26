@@ -96,7 +96,7 @@ export function Logs({remote,lang}:Props){
    <div className="bar"><select aria-label={l('Источник','Source')} value={key} onChange={e=>reset(e.target.value)}>
     <option value="">DistantGaze</option><option value=":attempts">{l('Ошибки подключения профиля','Profile connection failures')}</option>{sources.map(s=><option key={s.policy.key} value={s.policy.key}>{s.name} · {s.policy.user}</option>)}</select>
     <button onClick={()=>void change(false)}>＋ {l('Профиль','Profile')}</button>
-    {key&&key!==':attempts'&&<button onClick={()=>void change(true)}>{t.delete}</button>}
+    {key&&key!==':attempts'&&<button onClick={()=>void change(true)}>{l('Отключить просмотр','Disable viewing')}</button>}
     <button onClick={()=>refresh(v=>v+1)}>{t.reload}</button></div>
    {policy?<p>{policy.source} · UID {policy.uid} · {policy.directory} · {l('Частичный аудит.','Partial coverage.')} {policy.source==='auditd'?l('UID из Linux Audit','Linux Audit UID'):l('Сообщение источника, автор не подтверждён','Source report, actor unverified')}</p>:<p>{l('Активные сессии','Active sessions')} · {data?.active.map(id=>id.slice(0,8)).join(', ')||'—'}</p>}
    <div className="bar"><select aria-label={l('Дата','Date')} value={day} onChange={e=>{date(e.target.value);page(0)}}>{data?.dates.map(v=><option key={v}>{v}</option>)}</select>
