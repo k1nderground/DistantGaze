@@ -70,6 +70,10 @@ type draft struct {
 	FormatChanged bool   `json:"formatChanged"`
 }
 
+func validDraftEncoding(v string) bool {
+	return v == "UTF-8" || v == "UTF-8 BOM" || v == "UTF-16 LE" || v == "UTF-16 BE"
+}
+func validDraftEOL(v string) bool { return v == "LF" || v == "CRLF" || v == "CR" || v == "mixed" }
 func (s *Server) editorDraft(c *streamSocket, scope string, r workspace.Request) {
 	v := s.remote.Vault
 	key := "draft:" + scope + ":" + r.Token
@@ -144,7 +148,7 @@ func (s *Server) editorDraft(c *streamSocket, scope string, r workspace.Request)
 			return
 		}
 		var d draft
-		if !decode(raw, &d) || !strings.HasPrefix(d.Path, "/") || path.Clean(d.Path) != d.Path || strings.ContainsRune(d.Path, 0) || len(d.Path) > 4096 || len(d.Base) > workspace.EditorLimit || len(d.Text) > workspace.EditorLimit || len(d.Version) > 128 || len(d.Encoding) > 16 || len(d.EOL) > 2 {
+		if !decode(raw, &d) || !strings.HasPrefix(d.Path, "/") || path.Clean(d.Path) != d.Path || strings.ContainsRune(d.Path, 0) || len(d.Path) > 4096 || len(d.Base) > workspace.EditorLimit || len(d.Text) > workspace.EditorLimit || len(d.Version) > 128 || !validDraftEncoding(d.Encoding) || !validDraftEOL(d.EOL) {
 			fail("INVALID")
 			return
 		}

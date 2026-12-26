@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/gorilla/websocket"
 	"github.com/k1nderground/DistantGaze/core/internal/workspace"
+	"math"
 	"sync"
 	"time"
 )
@@ -19,6 +20,51 @@ var lspClientMethods = map[string]bool{
 func rpcError(id any, message string) map[string]any {
 	return obj{"jsonrpc": "2.0", "id": id, "error": obj{"code": -32602, "message": message}}
 }
+
+// A cancelled or expired RPC ID is retired immediately. Monotonic numeric
+// client IDs prevent a late response from being mistaken for a new request.
+type lspRequests struct {
+	mu      sync.Mutex
+	high    float64
+	pending map[float64]time.Time
+}
+
+func (r *lspRequests) start(id any, now time.Time) bool {
+	n, ok := id.(float64)
+	if !ok || n <= 0 || n > 9007199254740991 || math.Trunc(n) != n {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n <= r.high {
+		return false
+	}
+	r.high = n
+	if r.pending == nil {
+		r.pending = map[float64]time.Time{}
+	}
+	for k, deadline := range r.pending {
+		if !deadline.After(now) {
+			delete(r.pending, k)
+		}
+	}
+	if len(r.pending) >= 64 {
+		return false
+	}
+	r.pending[n] = now.Add(30 * time.Second)
+	return true
+}
+func (r *lspRequests) retire(id any, now time.Time) bool {
+	n, ok := id.(float64)
+	if !ok {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	deadline, ok := r.pending[n]
+	delete(r.pending, n)
+	return ok && deadline.After(now)
+}
 func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 	proc, e := space.LSP(c.ctx, r)
 	if e != nil {
@@ -30,9 +76,7 @@ func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 		return
 	}
 	c.ws.SetReadLimit(workspace.LSPMessageLimit)
-	var mu sync.Mutex
-	outstanding := map[string]bool{}
-	idKey := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	var outstanding lspRequests
 	go func() {
 		defer c.ws.Close()
 		for {
@@ -68,16 +112,11 @@ func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 					continue
 				}
 			} else {
-				key := idKey(msg["id"])
-				mu.Lock()
-				pending := outstanding[key]
-				delete(outstanding, key)
-				mu.Unlock()
-				if !pending {
+				if !outstanding.retire(msg["id"], time.Now()) {
 					continue
 				}
 			}
-			if !workspace.LSPScoped(proc.Root(), msg) {
+			if !space.CheckLSPPaths(c.ctx, proc.Root(), msg) {
 				if id, ok := msg["id"]; ok {
 					if c.send(rpcError(id, "Outside authorized workspace")) != nil {
 						return
@@ -102,7 +141,7 @@ func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 			return
 		}
 		method, ok := msg["method"].(string)
-		if !ok || !lspClientMethods[method] || !workspace.LSPScoped(proc.Root(), msg) {
+		if !ok || !lspClientMethods[method] || !space.CheckLSPPaths(c.ctx, proc.Root(), msg) {
 			if id, ok := msg["id"]; ok {
 				c.send(rpcError(id, "Unsupported or outside workspace"))
 			}
@@ -124,16 +163,16 @@ func (c *streamSocket) lsp(space *workspace.Space, r workspace.Request) {
 		} else if method == "initialize" {
 			return
 		}
+		if method == "$/cancelRequest" {
+			if p, ok := msg["params"].(map[string]any); ok {
+				outstanding.retire(p["id"], time.Now())
+			}
+		}
 		if id, has := msg["id"]; has {
-			key := idKey(id)
-			mu.Lock()
-			if len(outstanding) >= 64 || outstanding[key] {
-				mu.Unlock()
-				c.send(rpcError(id, "Too many requests"))
+			if !outstanding.start(id, time.Now()) {
+				c.send(rpcError(id, "Invalid or too many requests"))
 				continue
 			}
-			outstanding[key] = true
-			mu.Unlock()
 		}
 		if proc.Write(raw) != nil {
 			return

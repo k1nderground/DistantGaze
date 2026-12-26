@@ -30,7 +30,7 @@ async function load(remote:Remote,path:string,signal?:AbortSignal){
 }
 function errorText(lang:'ru'|'en',e:unknown){
  const code=e instanceof Error?e.message:'IO_ERROR'
- return ({METADATA_UNSAFE:text(lang,'Файл содержит ACL, расширенные атрибуты или жёсткие ссылки. Чтобы не потерять метаданные, используйте «Сохранить как».','File has ACLs, extended attributes or hardlinks. Use Save as to preserve its metadata.'),METADATA_UNAVAILABLE:text(lang,'Без безопасной проверки метаданных исходник не заменяется. Требуется системный /usr/bin/python3 на сервере. Используйте «Сохранить как».','Existing file cannot be replaced without a safe metadata probe. Server /usr/bin/python3 is required. Use Save as.'),BINARY:text(lang,'Двоичный файл. Используйте предпросмотр или скачивание.','Binary file. Use Preview or Download.'),UNSUPPORTED_ENCODING:text(lang,'Неизвестная кодировка. Скачайте файл вместо редактирования.','Unknown encoding. Download instead of editing.'),VAULT_LOCKED:text(lang,'Хранилище закрыто. Черновики не сохраняются.','Vault locked. Drafts are not saved.'),LIMIT:text(lang,'Лимит редактора 8 МиБ; скачайте файл.','Editor limit 8 MiB; download the file instead.'),MIXED_EOL:text(lang,'Выберите окончания строк перед записью.','Choose line endings before saving.'),CONFLICT:text(lang,'Файл изменён извне. Сравните версии.','File changed outside this editor. Compare versions.'),MISSING:text(lang,'Файл удалён. Локальный буфер сохранён.','File deleted. Local buffer retained.'),UNSAFE:text(lang,'Небезопасный путь.','Unsafe path.'),UNSUPPORTED:text(lang,'Недоступно для редактирования.','Cannot edit this file.'),DENIED:text(lang,'Нет прав на запись.','Write permission denied.'),DISCONNECTED:text(lang,'Соединение потеряно. Буфер сохранён.','Disconnected. Buffer retained.') } as Record<string,string>)[code]??code
+ return ({UNVERIFIED_RENAME_TARGET:text(lang,'Переименование затрагивает неоткрытый или изменённый файл. Откройте его в редакторе и повторите запрос.','Rename touches an unopened or changed file. Open it in Editor and retry.'),METADATA_UNSAFE:text(lang,'Файл содержит ACL, расширенные атрибуты или жёсткие ссылки. Чтобы не потерять метаданные, используйте «Сохранить как».','File has ACLs, extended attributes or hardlinks. Use Save as to preserve its metadata.'),METADATA_UNAVAILABLE:text(lang,'Без безопасной проверки метаданных исходник не заменяется. Требуется системный /usr/bin/python3 на сервере. Используйте «Сохранить как».','Existing file cannot be replaced without a safe metadata probe. Server /usr/bin/python3 is required. Use Save as.'),BINARY:text(lang,'Двоичный файл. Используйте предпросмотр или скачивание.','Binary file. Use Preview or Download.'),UNSUPPORTED_ENCODING:text(lang,'Неизвестная кодировка. Скачайте файл вместо редактирования.','Unknown encoding. Download instead of editing.'),VAULT_LOCKED:text(lang,'Хранилище закрыто. Черновики не сохраняются.','Vault locked. Drafts are not saved.'),LIMIT:text(lang,'Лимит редактора 8 МиБ; скачайте файл.','Editor limit 8 MiB; download the file instead.'),MIXED_EOL:text(lang,'Выберите окончания строк перед записью.','Choose line endings before saving.'),CONFLICT:text(lang,'Файл изменён извне. Сравните версии.','File changed outside this editor. Compare versions.'),MISSING:text(lang,'Файл удалён. Локальный буфер сохранён.','File deleted. Local buffer retained.'),UNSAFE:text(lang,'Небезопасный путь.','Unsafe path.'),UNSUPPORTED:text(lang,'Недоступно для редактирования.','Cannot edit this file.'),DENIED:text(lang,'Нет прав на запись.','Write permission denied.'),DISCONNECTED:text(lang,'Соединение потеряно. Буфер сохранён.','Disconnected. Buffer retained.') } as Record<string,string>)[code]??code
 }
 export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const [active,setActive]=useState<string>()
@@ -48,7 +48,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const [markers,setMarkers]=useState<import('monaco-editor').editor.IMarker[]>([])
  const [problemPanel,setProblemPanel]=useState(false)
  const [lspStatus,setLspStatus]=useState('')
- const [renamePreview,setRenamePreview]=useState<{doc:Doc,modelVersion:number,edits:RenameEdit['edits']}[]>()
+ const [renamePreview,setRenamePreview]=useState<{doc:Doc,modelVersion:number,remoteVersion:string,edits:RenameEdit['edits']}[]>()
  const [spell,setSpell]=useState(false)
  const [spellStatus,setSpellStatus]=useState('')
  const [customWords,setCustomWords]=useState<string[]>([])
@@ -209,6 +209,7 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
   if(dest)void save(d,dest)
  }
  function disposeDoc(d:Doc){
+  if(renamePreview?.some(x=>x.doc===d))setRenamePreview(undefined)
   clearTimeout(d.draftTimer);detach(d);const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
   docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1])
   if(editor.current?.getModel()===d.model)editor.current.setModel(null)
@@ -289,27 +290,51 @@ export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
   const d=selected,p=editor.current?.getPosition();if(!d||!p||!lsp||d.readonly)return
   const name=prompt(text(lang,'Новое имя символа','New symbol name'),d.model.getWordAtPosition(p)?.word??'')
   if(!name||name.length>200)return
+  const sourceVersion=d.model.getVersionId(),r=current.current.remote
   try{
+   // Load referenced files *before* asking the server for edits. An unversioned
+   // edit can then only target a known, verified and unchanged model snapshot.
+   const refs=await lsp.referencePaths(d.model,p),unopened=refs.filter(path=>!docs.current.has(path))
+   if(unopened.length){
+    if(docs.current.size+unopened.length>16)throw Error('LIMIT')
+    if(!confirm(text(lang,'Открыть затронутые файлы для проверки переименования?','Open referenced files to verify rename?')+'\n'+unopened.join('\n')))return
+    for(const path of unopened){if(!await open(path))throw Error('UNVERIFIED_RENAME_TARGET')}
+   }
+   const known=new Map<string,{doc:Doc,modelVersion:number,remoteVersion:string}>()
+   for(const doc of docs.current.values()){
+    if(!lsp.contains(doc.path)||doc.readonly||doc.conflict!==undefined)continue
+    const modelVersion=doc.model.getVersionId(),remoteVersion=doc.version
+    const latest=await load(r,doc.path)
+    if(latest.version!==remoteVersion||doc.model.getVersionId()!==modelVersion)throw Error('CONFLICT')
+    known.set(doc.path,{doc,modelVersion,remoteVersion})
+   }
+   if(d.model.getVersionId()!==sourceVersion||current.current.remote.generation!==r.generation)throw Error('CONFLICT')
    const proposed=await lsp.rename(d.model,p,name)
-   const edits:{doc:Doc,modelVersion:number,edits:RenameEdit['edits']}[]=[]
+   const edits:{doc:Doc,modelVersion:number,remoteVersion:string,edits:RenameEdit['edits']}[]=[]
    for(const item of proposed){
-    const doc=await open(item.path)
-    if(!doc||doc.readonly||doc.conflict!==undefined||item.version!==undefined&&item.version!==doc.model.getVersionId())throw Error('CONFLICT')
+    const snapshot=known.get(item.path)
+    if(!snapshot||snapshot.doc.model.isDisposed()||snapshot.doc.model.getVersionId()!==snapshot.modelVersion||snapshot.doc.version!==snapshot.remoteVersion||item.version!==undefined&&item.version!==snapshot.modelVersion)throw Error('UNVERIFIED_RENAME_TARGET')
+    const doc=snapshot.doc
+    const ranges:{start:number,end:number}[]=[]
     for(const e of item.edits){
      const valid=doc.model.validateRange(e.range)
      for(const key of ['startLineNumber','startColumn','endLineNumber','endColumn'] as const)if(valid[key]!==e.range[key])throw Error('INVALID')
+     ranges.push({start:doc.model.getOffsetAt(valid.getStartPosition()),end:doc.model.getOffsetAt(valid.getEndPosition())})
     }
-    edits.push({doc,modelVersion:doc.model.getVersionId(),edits:item.edits})
+    ranges.sort((a,b)=>a.start-b.start)
+    if(ranges.some((a,i)=>i>0&&a.start<=ranges[i-1].start||i>0&&a.start<ranges[i-1].end))throw Error('INVALID')
+    edits.push({...snapshot,edits:item.edits})
    }
    setActive(d.path);setRenamePreview(edits)
   }catch(e){setError(errorText(lang,e))}
  }
  async function applyRename(){
   if(!renamePreview||!ready)return
-  if(renamePreview.some(x=>x.doc.model.isDisposed()||x.doc.model.getVersionId()!==x.modelVersion||x.doc.readonly||x.doc.conflict!==undefined)){setError(t.CONFLICT);setRenamePreview(undefined);return}
+  const r=current.current.remote
+  if(renamePreview.some(x=>x.doc.model.isDisposed()||x.doc.model.getVersionId()!==x.modelVersion||x.doc.version!==x.remoteVersion||x.doc.readonly||x.doc.conflict!==undefined)){setError(t.CONFLICT);setRenamePreview(undefined);return}
   try{
-   for(const x of renamePreview){const snapshot=await load(remote,x.doc.path);if(snapshot.version!==x.doc.version||x.doc.model.getVersionId()!==x.modelVersion)throw Error('CONFLICT')}
-   if(renamePreview.some(x=>x.doc.model.isDisposed()||x.doc.model.getVersionId()!==x.modelVersion||x.doc.conflict!==undefined))throw Error('CONFLICT')
+   for(const x of renamePreview){const snapshot=await load(r,x.doc.path);if(snapshot.version!==x.remoteVersion||x.doc.model.getVersionId()!==x.modelVersion)throw Error('CONFLICT')}
+   if(current.current.remote.generation!==r.generation||current.current.remote.sid!==r.sid||!current.current.ready||renamePreview.some(x=>x.doc.model.isDisposed()||x.doc.model.getVersionId()!==x.modelVersion||x.doc.version!==x.remoteVersion||x.doc.conflict!==undefined))throw Error('CONFLICT')
   }catch(e){setError(errorText(lang,e));setRenamePreview(undefined);return}
   for(const x of renamePreview){
    x.doc.model.pushStackElement();x.doc.model.pushEditOperations([],x.edits.map(e=>({range:monaco.Range.lift(e.range),text:e.text})),()=>null);x.doc.model.pushStackElement()

@@ -94,6 +94,7 @@ export class LspSession {
    })
    if(!result?.capabilities||result.capabilities.positionEncoding&&result.capabilities.positionEncoding!=='utf-16')throw Error('UNSUPPORTED')
    this.capabilities=result.capabilities
+   this.version=String(result.serverInfo?.version??this.version).slice(0,100)
    this.notify('initialized',{});this.active=true;clearTimeout(this.startTimer);this.register()
    this.status('ready');this.startResolve?.();this.startResolve=undefined;this.startReject=undefined
   }catch(e){this.fail(e instanceof Error?e.message:'LSP_FAILED')}
@@ -121,7 +122,7 @@ export class LspSession {
  target(raw:string){
   try{
    const u=monaco.Uri.parse(raw)
-   if(u.scheme!=='file'||u.authority||u.query||u.fragment||!this.contains(u.path)||u.path.split('/').some(p=>p==='.'||p==='..'))return
+   if(u.scheme!=='file'||u.authority||u.query||u.fragment||!this.contains(u.path)||u.path.split('/').some(p=>p==='.'||p==='..'||p==='.distantgaze-trash'||p.startsWith('.dg-stage-')||p.startsWith('.dg-shell-')))return
    return monaco.Uri.from({scheme:'dg',authority:modelAuthority(this.remote),path:u.path})
   }catch{return}
  }
@@ -220,13 +221,23 @@ export class LspSession {
   }))
   if(cap.documentFormattingProvider)this.providers.push(monaco.languages.registerDocumentFormattingEditProvider(selector,{displayName:'Remote LSP',provideDocumentFormattingEdits:async(model,options,token)=>array(await this.forModel('textDocument/formatting',model,{options},token)).map(edit).filter((x):x is NonNullable<ReturnType<typeof edit>>=>!!x)}))
  }
+ async referencePaths(model:Model,p:Position):Promise<string[]>{
+  if(!this.capabilities.referencesProvider)return []
+  const result=await this.forModel('textDocument/references',model,{position:position(p),context:{includeDeclaration:true}})
+  const paths=new Set<string>()
+  for(const item of array(result)){const uri=this.target(item.uri??item.targetUri);if(uri)paths.add(uri.path)}
+  return [...paths]
+ }
  async rename(model:Model,p:Position,newName:string):Promise<RenameEdit[]>{
   if(!this.capabilities.renameProvider||!this.owns(model))throw Error('UNSUPPORTED')
   const version=model.getVersionId()
   const x=await this.forModel('textDocument/rename',model,{position:position(p),newName})
   if(!x||model.getVersionId()!==version)throw Error('LSP_REQUEST_FAILED')
   const result:RenameEdit[]=[]
+  const seen=new Set<string>()
+  if(x.changes&&x.documentChanges)throw Error('UNSUPPORTED')
   function append(path:string,edits:any,version?:number){
+   if(seen.has(path))throw Error('UNSUPPORTED');seen.add(path)
    if(!Array.isArray(edits)||edits.length>500)throw Error('LIMIT')
    const parsed=edits.map(edit);if(parsed.some(e=>!e))throw Error('UNSUPPORTED')
    result.push({path,version,edits:parsed as RenameEdit['edits']})

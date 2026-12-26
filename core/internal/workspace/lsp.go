@@ -108,14 +108,18 @@ func (s *Space) LSP(ctx context.Context, r Request) (*LSP, error) {
 		return nil, Unsupported
 	}
 	version := "unknown"
-	if a.version != "" {
+	probePath, probeArgs := executable, a.version
+	if r.Query == "python" {
+		probePath, probeArgs = path.Join(path.Dir(executable), "pyright"), " --version"
+	}
+	if probeArgs != "" {
 		probe, cancel := context.WithTimeout(ctx, 4*time.Second)
 		if ps, err := s.ssh.NewSession(); err == nil {
 			stop := context.AfterFunc(probe, func() { ps.Close() })
 			var out limitedOutput
 			ps.Stdout = &out
 			ps.Stderr = io.Discard
-			if ps.Run(quote(executable)+a.version) == nil {
+			if ps.Run(quote(probePath)+probeArgs) == nil {
 				version = strings.TrimSpace(out.b.String())
 			}
 			stop()
@@ -237,46 +241,92 @@ func readLSP(r *bufio.Reader) ([]byte, error) {
 // is no generic server-command endpoint; external URI-bearing results are refused.
 func LSPURI(root, raw string) bool {
 	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "file" || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || !valid(u.Path) {
+	if e != nil || u.Scheme != "file" || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || !valid(u.Path) || (&Space{}).protected(u.Path) {
 		return false
 	}
 	return u.Path == root || strings.HasPrefix(u.Path, root+"/")
 }
-func LSPScoped(root string, v any) bool {
-	switch m := v.(type) {
-	case map[string]any:
-		for k, val := range m {
-			switch k {
-			case "uri", "rootUri", "targetUri", "oldUri", "newUri", "documentUri", "scopeUri":
-				if val == nil && k == "rootUri" {
-					return false
-				}
-				u, ok := val.(string)
-				if !ok || !LSPURI(root, u) {
-					return false
-				}
-			case "rootPath":
-				if val != nil && val != root {
-					return false
-				}
-			case "changes":
-				if items, ok := val.(map[string]any); ok {
-					for uri := range items {
-						if !LSPURI(root, uri) {
-							return false
+func LSPScoped(root string, v any) bool { _, ok := collectLSPPaths(root, v); return ok }
+func collectLSPPaths(root string, v any) (map[string]bool, bool) {
+	paths := map[string]bool{}
+	add := func(raw string) bool {
+		if !LSPURI(root, raw) {
+			return false
+		}
+		u, _ := url.Parse(raw)
+		paths[u.Path] = true
+		return len(paths) <= 64
+	}
+	var visit func(any) bool
+	visit = func(v any) bool {
+		switch m := v.(type) {
+		case map[string]any:
+			for k, val := range m {
+				switch k {
+				case "uri", "rootUri", "targetUri", "oldUri", "newUri", "documentUri", "scopeUri":
+					u, ok := val.(string)
+					if !ok || !add(u) {
+						return false
+					}
+				case "rootPath":
+					if val != nil && val != root {
+						return false
+					}
+					if val == root {
+						paths[root] = true
+					}
+				case "changes":
+					if items, ok := val.(map[string]any); ok {
+						for uri := range items {
+							if !add(uri) {
+								return false
+							}
 						}
 					}
 				}
+				if !visit(val) {
+					return false
+				}
 			}
-			if !LSPScoped(root, val) {
-				return false
+		case []any:
+			for _, item := range m {
+				if !visit(item) {
+					return false
+				}
 			}
 		}
-	case []any:
-		for _, item := range m {
-			if !LSPScoped(root, item) {
-				return false
-			}
+		return true
+	}
+	ok := visit(v)
+	return paths, ok
+}
+
+// The lexical filter also requires canonical SFTP identity for each unique
+// URI. The trusted remote process itself is not a filesystem sandbox; the
+// application will not navigate to or apply edits to linked/external paths.
+func (s *Space) CheckLSPPaths(ctx context.Context, root string, v any) bool {
+	paths, ok := collectLSPPaths(root, v)
+	if !ok {
+		return false
+	}
+	if len(paths) == 0 {
+		return true
+	}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	f, closeFS, e := s.open(probe)
+	if e != nil {
+		return false
+	}
+	defer closeFS()
+	for p := range paths {
+		real, e := f.RealPath(p)
+		if e != nil || real != p {
+			return false
+		}
+		info, e := f.Lstat(p)
+		if e != nil || !info.IsDir() && !info.Mode().IsRegular() {
+			return false
 		}
 	}
 	return true
