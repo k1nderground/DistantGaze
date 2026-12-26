@@ -50,6 +50,7 @@ type Space struct {
 	ssh                            *ssh.Client
 	db                             *sql.DB
 	scope, home, start, shell, uid string
+	editorSubject                  string
 	slots                          chan struct{}
 	write                          chan struct{}
 	mu                             sync.Mutex
@@ -77,7 +78,7 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	if start == "" {
 		start = home
 	}
-	return &Space{ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	return &Space{ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
 }
 func (s *Space) Context() context.Context { return s.ctx }
 func (s *Space) Acquire() bool {
@@ -319,7 +320,7 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	if r.Action == "list" && r.Token != "" {
 		return s.list(ctx, nil, r)
 	}
-	read := r.Action == "list" || r.Action == "stat" || r.Action == "search" || r.Action == "size" || r.Action == "download" || r.Action == "thumbnail" || r.Action == "preview" || r.Action == "manifest"
+	read := r.Action == "editor-open" || r.Action == "list" || r.Action == "stat" || r.Action == "search" || r.Action == "size" || r.Action == "download" || r.Action == "thumbnail" || r.Action == "preview" || r.Action == "manifest"
 	if !read {
 		if !s.reserve(r.ID) {
 			return nil, Conflict
@@ -331,7 +332,7 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 			return nil, ctx.Err()
 		}
 	}
-	op := map[string]string{"list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "thumbnail": "READ (bounded)", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "overwrite": "LSTAT / READ", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
+	op := map[string]string{"editor-open": "Editor read", "editor-save": "Editor save", "list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "thumbnail": "READ (bounded)", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "overwrite": "LSTAT / READ", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
 	if op == "" {
 		return nil, Invalid
 	}
@@ -364,6 +365,10 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 		return nil, Invalid
 	}
 	switch r.Action {
+	case "editor-open":
+		return s.editorOpen(f, r, stream)
+	case "editor-save":
+		return s.editorSave(f, r, stream)
 	case "stat":
 		i, e := checked(f, r.Path, r.Version)
 		if e != nil {

@@ -2499,6 +2499,42 @@
   },
   "components": {
     "schemas": {
+      "EditorRead": {
+        "type": "object",
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "readonly": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sha256",
+          "version",
+          "readonly"
+        ],
+        "additionalProperties": false
+      },
+      "EditorSave": {
+        "type": "object",
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "version"
+        ],
+        "additionalProperties": false
+      },
       "DownloadInput": {
         "type": "object",
         "properties": {
@@ -2738,6 +2774,8 @@
           },
           "action": {
             "enum": [
+              "editor-open",
+              "editor-save",
               "list",
               "stat",
               "search",
