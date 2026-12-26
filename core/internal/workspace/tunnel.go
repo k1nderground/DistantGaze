@@ -95,8 +95,12 @@ func (t *localForward) close(code string) {
 	t.cancel()
 	t.listener.Close()
 	for conn := range t.clients {
-		conn.Close()
+		if local, ok := conn.(*net.TCPConn); ok {
+			local.Close()
+		}
 	}
+	// The canceled context independently closes SSH channels; never block
+	// local listener/clients on a stalled SSH channel-close packet.
 }
 func (s *Space) closeTunnels() {
 	s.tunnelMu.Lock()
@@ -119,7 +123,7 @@ func (s *Space) tunnelList() []TunnelInfo {
 	sort.Slice(items, func(i, j int) bool { return items[i].OpenedAt < items[j].OpenedAt })
 	return items
 }
-func (s *Space) tunnel(ctx context.Context, r Request) (any, error) {
+func (s *Space) tunnel(ctx context.Context, r Request) (result any, err error) {
 	g := r.Tunnel
 	if g == nil {
 		return nil, Invalid
@@ -136,6 +140,17 @@ func (s *Space) tunnel(ctx context.Context, r Request) (any, error) {
 	if !g.Confirm || !s.reserve(r.ID) {
 		return nil, Denied
 	}
+	if g.Op != "start" && g.Op != "stop" {
+		return nil, Invalid
+	}
+	span, _ := s.journal().Begin(time.Now(), "SSH", "Local forward "+g.Op, false)
+	defer func() {
+		code := "OK"
+		if err != nil {
+			code = Code(err)
+		}
+		span.End(time.Now(), code)
+	}()
 	if g.Op == "stop" {
 		if !legacyID.MatchString(g.ID) || g.Host != "" || g.Port != 0 || g.LocalPort != 0 {
 			return nil, Invalid
@@ -260,15 +275,15 @@ func (s *Space) dialForward(ctx context.Context, address string) (net.Conn, erro
 	}
 }
 
-type idleTCP struct{ *net.TCPConn }
+type idleTCP struct{ conn *net.TCPConn }
 
 func (c idleTCP) Read(b []byte) (int, error) {
-	_ = c.SetDeadline(time.Now().Add(5 * time.Minute))
-	return c.TCPConn.Read(b)
+	_ = c.conn.SetDeadline(time.Now().Add(5 * time.Minute))
+	return c.conn.Read(b)
 }
 func (c idleTCP) Write(b []byte) (int, error) {
-	_ = c.SetDeadline(time.Now().Add(5 * time.Minute))
-	return c.TCPConn.Write(b)
+	_ = c.conn.SetDeadline(time.Now().Add(5 * time.Minute))
+	return c.conn.Write(b)
 }
 
 type countedWriter struct {

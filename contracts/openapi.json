@@ -2987,6 +2987,8 @@
           }
         ],
         "description": "Authenticated WebSocket v1. Send StreamHello within 5s with matching request id. One operation per stream. JSON data or error. Upload replies to pull with binary chunks up to 256 KiB then SHA-256 hex. Download acknowledges each binary frame with byte 1. Terminal uses binary PTY with JSON ack after each output frame, plus resize and cwd controls. Close to cancel. Cookie, Origin, CSRF, owner and live SSH generation required. Absolute POSIX path and source version for existing entries. copy/move use dest, upload uses path and size. overwrite with query copy/move/upload and identical parameters issues a single-use token bound to the current target for 60 seconds. confirm with query delete/chmod binds version and mode. Restore uses trash id as token and requires absolute dest for unknown origins. ZIP only.",
+        "x-monitor": "MonitorSample reads bounded procfs, statvfs and sysfs under active SSH identity; CPU and network deltas are null until actual interval, bytes decimal strings, no automatic agent or shell. Frontend bounded ring and visible cadence.",
+        "x-tunnel": "TunnelRequest list/start/stop; explicit confirm and target host/port, localPort=0 auto, strict IPv4 loopback listener bound to live SID/generation. Local socket has no app authentication; separate service auth, no automatic open/reconnect, no credential injection. Returns TunnelList; close on disconnect/logout. Browser open link uses localhost distinct from Core host 127.0.0.1.",
         "x-browser": "browser mode status/create/start/stop/resize/clipboard/clipboard-write/plan/delete. query profile, dest session, size MiB, offset CPUs, version resolution or purge revision, token single-use purge consent. Returns BrowserState or BrowserPlan for plan. Explicit clipboard returns BrowserClipboard; clipboard-write takes clipboard UTF-8 text up to 16 KiB, sends after helper verifies owner through SSH stdin, returns BrowserClipboardWrite only after read-back. RFB clipboard is disabled. Start sends job first, status exposes only accepted owned session; BROWSER_UNKNOWN after acceptance means fetch status before retrying. browser-stream mode attach requires verified UID/profile/session and query and dest, raw binary RFB after authorized hello. Close detaches.",
         "x-hello": {
           "$ref": "#/components/schemas/StreamHello"
@@ -3067,6 +3069,311 @@
   },
   "components": {
     "schemas": {
+      "MonitorMemory": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "available": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "used": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "total",
+          "available",
+          "used",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorDisk": {
+        "type": "object",
+        "properties": {
+          "mount": {
+            "type": "string"
+          },
+          "fs": {
+            "type": "string"
+          },
+          "total": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "used": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "available": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mount",
+          "fs",
+          "total",
+          "used",
+          "available",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorNetwork": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "rx": {
+            "type": "string"
+          },
+          "tx": {
+            "type": "string"
+          },
+          "rxRate": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "txRate": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "rx",
+          "tx",
+          "rxRate",
+          "txRate",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorTemperature": {
+        "type": "object",
+        "properties": {
+          "sensor": {
+            "type": "string"
+          },
+          "celsius": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "sensor",
+          "celsius"
+        ],
+        "additionalProperties": false
+      },
+      "MonitorSample": {
+        "type": "object",
+        "properties": {
+          "sampledAt": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "cpu": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cpuReason": {
+            "type": "string"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MonitorMemory"
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorDisk"
+            }
+          },
+          "diskReason": {
+            "type": "string"
+          },
+          "network": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorNetwork"
+            }
+          },
+          "networkReason": {
+            "type": "string"
+          },
+          "uptime": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "uptimeReason": {
+            "type": "string"
+          },
+          "temperatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorTemperature"
+            }
+          },
+          "temperatureReason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sampledAt",
+          "source",
+          "cpu",
+          "cpuReason",
+          "memory",
+          "disks",
+          "diskReason",
+          "network",
+          "networkReason",
+          "uptime",
+          "uptimeReason",
+          "temperatures",
+          "temperatureReason"
+        ],
+        "additionalProperties": false
+      },
+      "TunnelRequest": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "enum": [
+              "list",
+              "start",
+              "stop"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "localPort": {
+            "type": "integer"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "additionalProperties": false
+      },
+      "TunnelInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "localPort": {
+            "type": "integer"
+          },
+          "bind": {
+            "const": "127.0.0.1"
+          },
+          "openedAt": {
+            "type": "string"
+          },
+          "listening": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "integer"
+          },
+          "connections": {
+            "type": "integer"
+          },
+          "tx": {
+            "type": "string"
+          },
+          "rx": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "host",
+          "port",
+          "localPort",
+          "bind",
+          "openedAt",
+          "listening",
+          "active",
+          "connections",
+          "tx",
+          "rx",
+          "problem"
+        ],
+        "additionalProperties": false
+      },
+      "TunnelList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TunnelInfo"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
       "BrowserState": {
         "type": "object",
         "properties": {
@@ -4834,6 +5141,8 @@
           },
           "action": {
             "enum": [
+              "monitor",
+              "tunnel",
               "browser",
               "browser-stream",
               "sync",
@@ -4938,6 +5247,9 @@
           },
           "git": {
             "$ref": "#/components/schemas/GitRequest"
+          },
+          "tunnel": {
+            "$ref": "#/components/schemas/TunnelRequest"
           }
         },
         "required": [
