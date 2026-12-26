@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/k1nderground/DistantGaze/core/internal/identity"
 	"github.com/k1nderground/DistantGaze/core/internal/workspace"
