@@ -1,0 +1,34 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {gitGraph} from '../src/gitGraph.ts'
+import {publishGit,subscribeGit} from '../src/gitStore.ts'
+const commit=(sha,parents)=>({sha,parents,author:'fixture',email:'fixture@example.invalid',date:'',subject:sha,body:''})
+test('T22 real merge lanes, pending parent frontier survives pagination',()=>{
+ const first=[commit('merge',['a','b']),commit('a',['root'])]
+ const partial=gitGraph(first)
+ assert.deepEqual(new Set(partial.frontier),new Set(['root','b']))
+ assert.equal(partial.rows[0].edges.length,2)
+ const all=gitGraph([...first,commit('b',['root']),commit('root',[])])
+ assert.deepEqual(all.rows.slice(0,2),partial.rows)
+ assert.deepEqual(all.frontier,[])
+ assert.equal(all.rows.length,4)
+ assert.equal(new Set(all.rows.map(r=>r.commit.sha)).size,4)
+})
+test('T20 scoped Git shared snapshots do not update a different selected repository',()=>{
+ const a=[],b=[],A=subscribeGit('repo-A',s=>a.push(s.revision)),B=subscribeGit('repo-B',s=>b.push(s.revision))
+ publishGit({repo:{id:'repo-A'},revision:'same'})
+ publishGit({repo:{id:'repo-B'},revision:'same'})
+ publishGit({repo:{id:'repo-A'},revision:'later-A'})
+ assert.deepEqual(a,['same','later-A'])
+ assert.deepEqual(b,['same'])
+ A();B()
+})
+test('Git transport contract names actions and exact revision/SHA preconditions',()=>{
+ const openapi=JSON.parse(readFileSync(new URL('../../contracts/openapi.json',import.meta.url)))
+ const schemas=openapi.components.schemas
+ for(const name of ['git-discover','git-status','git-diff','git-history','git-refs','git-conflict','git-action'])assert.ok(schemas.StreamRequest.properties.action.enum.includes(name))
+ for(const name of ['expected','expectedRef','expectedRemote','trust','confirm'])assert.ok(schemas.GitRequest.properties[name])
+ assert.ok(schemas.GitHistory.properties.revision)
+ assert.ok(schemas.GitReferences.properties.revision)
+})
