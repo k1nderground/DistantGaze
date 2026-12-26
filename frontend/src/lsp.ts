@@ -2,6 +2,7 @@ import monaco from './monaco.ts'
 import {workspaceSocket} from './api.ts'
 import {modelAuthority} from './editorIdentity.ts'
 import {lspInitialize} from './lspInitialize.ts'
+import {validCompletionRange} from './editorCompletion.ts'
 export {modelAuthority} from './editorIdentity.ts'
 import type {Remote} from './generated.ts'
 import type {editor,languages,Position,CancellationToken,IDisposable,IRange} from 'monaco-editor'
@@ -34,6 +35,7 @@ export class LspSession {
  private pending=new Map<number,Pending>()
  private models=new Map<string,OpenModel>()
  private providers:IDisposable[]=[]
+ private completions=new WeakMap<languages.CompletionItem,{raw:any,model:Model,version:number}>()
  private next=0
  private stopped=false
  private startResolve?:()=>void
@@ -167,32 +169,42 @@ export class LspSession {
    return !model.isDisposed()&&this.owns(model)&&model.getVersionId()===version?value:undefined
   }catch(e){if(e instanceof Error&&e.message!=='CANCELED'&&this.owns(model))this.status(e.message);return undefined}
  }
+ // Shared real completion path for Monaco and the explicit toolbar list.
+ async completionItems(model:Model,p:Position,triggerKind=1,triggerCharacter?:string,token?:CancellationToken):Promise<languages.CompletionList|undefined>{
+  if(!this.capabilities.completionProvider)return undefined
+  const value=await this.forModel('textDocument/completion',model,{position:position(p),context:{triggerKind,triggerCharacter}},token)
+  if(value===undefined)return undefined
+  if(!value)return {suggestions:[],incomplete:false}
+  const word=model.getWordUntilPosition(p),fallback={startLineNumber:p.lineNumber,endLineNumber:p.lineNumber,startColumn:word.startColumn,endColumn:word.endColumn}
+  const suggestions:languages.CompletionItem[]=[]
+  const kind=monaco.languages.CompletionItemKind
+  const kinds=[kind.Text,kind.Method,kind.Function,kind.Constructor,kind.Field,kind.Variable,kind.Class,kind.Interface,kind.Module,kind.Property,kind.Unit,kind.Value,kind.Enum,kind.Keyword,kind.Snippet,kind.Color,kind.File,kind.Reference,kind.Folder,kind.EnumMember,kind.Constant,kind.Struct,kind.Event,kind.Operator,kind.TypeParameter]
+  for(const x of array(Array.isArray(value)?value:value.items)){
+   if(typeof x.label!=='string'||x.label.length>500||x.insertTextFormat===2)continue
+   const target=x.textEdit?range(x.textEdit.range??x.textEdit.replace):fallback
+   if(!target||!validCompletionRange(target,p,model.getLineMaxColumn(p.lineNumber)))continue
+   const insertText=typeof x.textEdit?.newText==='string'?x.textEdit.newText:typeof x.insertText==='string'?x.insertText:x.label
+   if(insertText.length>65536)continue
+   const candidate:languages.CompletionItem={label:x.label,kind:kinds[(x.kind??1)-1]??kind.Text,insertText,range:target,detail:message(x.detail),documentation:markdown(x.documentation),sortText:typeof x.sortText==='string'?x.sortText.slice(0,500):undefined,filterText:typeof x.filterText==='string'?x.filterText.slice(0,500):undefined}
+   // Never carry server-supplied commands, snippets or implicit cross-file edits.
+   this.completions.set(candidate,{raw:x,model,version:model.getVersionId()});suggestions.push(candidate)
+  }
+  return {suggestions,incomplete:!!value.isIncomplete}
+ }
+ async resolveCompletion(item:languages.CompletionItem,token?:CancellationToken):Promise<languages.CompletionItem>{
+  const record=this.completions.get(item)
+  if(!record||!this.capabilities.completionProvider?.resolveProvider)return item
+  const {raw,model,version}=record
+  try{const x=await this.request('completionItem/resolve',raw,token);if(this.owns(model)&&model.getVersionId()===version)return {...item,detail:message(x?.detail)||item.detail,documentation:markdown(x?.documentation)}}catch{}
+  return item
+ }
  private register(){
   const cap=this.capabilities
   const selector=[...lspLanguages].filter(l=>lspFamily(l)===this.language).map(language=>({language,scheme:'dg'}))
-  const completions=new WeakMap<languages.CompletionItem,{raw:any,model:Model,version:number}>()
   if(cap.completionProvider)this.providers.push(monaco.languages.registerCompletionItemProvider(selector,{
    triggerCharacters:cap.completionProvider.triggerCharacters,
-   provideCompletionItems:async(model,p,context,token)=>{
-    const value=await this.forModel('textDocument/completion',model,{position:position(p),context:{triggerKind:context.triggerKind+1,triggerCharacter:context.triggerCharacter}},token)
-    if(!value)return undefined
-    const word=model.getWordUntilPosition(p),fallback={startLineNumber:p.lineNumber,endLineNumber:p.lineNumber,startColumn:word.startColumn,endColumn:word.endColumn}
-    const suggestions:languages.CompletionItem[]=[]
-    for(const x of array(Array.isArray(value)?value:value.items)){
-     if(typeof x.label!=='string'||x.label.length>500||x.insertTextFormat===2)continue
-     const candidate:languages.CompletionItem={label:x.label,kind:monaco.languages.CompletionItemKind.Text,insertText:typeof x.textEdit?.newText==='string'?x.textEdit.newText:typeof x.insertText==='string'?x.insertText:x.label,range:range(x.textEdit?.range??x.textEdit?.replace)??fallback,detail:message(x.detail),documentation:markdown(x.documentation),sortText:typeof x.sortText==='string'?x.sortText:undefined,filterText:typeof x.filterText==='string'?x.filterText:undefined}
-     // Deliberately never carry server-supplied commands or implicit cross-file edits.
-     completions.set(candidate,{raw:x,model,version:model.getVersionId()});suggestions.push(candidate)
-    }
-    return {suggestions,incomplete:!!value.isIncomplete}
-   },
-   resolveCompletionItem:async(item,token)=>{
-    const record=completions.get(item)
-    if(!record||!cap.completionProvider?.resolveProvider)return item
-    const {raw,model,version}=record
-    try{const x=await this.request('completionItem/resolve',raw,token);if(this.owns(model)&&model.getVersionId()===version)return {...item,detail:message(x?.detail)||item.detail,documentation:markdown(x?.documentation)}}catch{}
-    return item
-   }
+   provideCompletionItems:(model,p,context,token)=>this.completionItems(model,p,context.triggerKind+1,context.triggerCharacter,token),
+   resolveCompletionItem:(item,token)=>this.resolveCompletion(item,token)
   }))
   if(cap.hoverProvider)this.providers.push(monaco.languages.registerHoverProvider(selector,{provideHover:async(model,p,token)=>{
    const x=await this.forModel('textDocument/hover',model,{position:position(p)},token)

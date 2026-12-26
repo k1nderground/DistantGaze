@@ -19,3 +19,9 @@
 .renamePreview{padding:10px;overflow:auto;max-height:180px;border:1px solid var(--border);overflow-wrap:anywhere;white-space:pre-wrap}
 .renamePreview del{color:var(--warning);margin:0 6px}
 .renamePreview ins{color:var(--action);margin:0 6px}
+.semanticCompletion{flex:0 1 124px;min-height:44px;max-height:160px;overflow:auto;border-bottom:1px solid var(--accent)}
+.semanticCompletion>.bar{position:sticky;top:0;z-index:1;justify-content:space-between}
+.semanticCompletion>button{display:flex;width:100%;gap:8px;align-items:center;text-align:left;border:0;border-bottom:1px solid var(--border);background:var(--surface);padding:4px 8px}
+.semanticCompletion>button:hover,.semanticCompletion>button:focus-visible{background:var(--selected)}
+.semanticCompletion>button small{color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.semanticCompletion p{margin:0;padding:6px}

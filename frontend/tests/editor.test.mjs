@@ -83,3 +83,13 @@ test('Definition and Problems navigation wait for the exact target model before 
  pending.request(target,position);pending.clear(target)
  assert.equal(pending.take(target),undefined)
 })
+
+import {validCompletionRange} from '../src/editorCompletion.ts'
+test('Semantic completion only applies an exact same-line range at requested caret',()=>{
+ const caret={lineNumber:7,column:8},valid={startLineNumber:7,endLineNumber:7,startColumn:8,endColumn:8}
+ assert.equal(validCompletionRange(valid,caret,12),true)
+ assert.equal(validCompletionRange({...valid,startColumn:5,endColumn:10},caret,12),true)
+ assert.equal(validCompletionRange({...valid,endLineNumber:8},caret,20),false)
+ assert.equal(validCompletionRange({...valid,startColumn:9,endColumn:10},caret,12),false)
+ assert.equal(validCompletionRange({...valid,endColumn:50},caret,12),false)
+})
