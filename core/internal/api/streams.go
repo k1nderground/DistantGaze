@@ -1,0 +1,190 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/k1nderground/DistantGaze/core/internal/workspace"
+)
+
+type streamSocket struct {
+	ws       *websocket.Conn
+	mu       sync.Mutex
+	ctx      context.Context
+	incoming chan []byte
+}
+
+func (c *streamSocket) write(kind int, b []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ws.SetWriteDeadline(time.Now().Add(20 * time.Second))
+	return c.ws.WriteMessage(kind, b)
+}
+func (c *streamSocket) send(v any) error {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	return c.write(websocket.TextMessage, b)
+}
+func (c *streamSocket) next() ([]byte, error) {
+	select {
+	case <-c.ctx.Done():
+		return nil, c.ctx.Err()
+	case b := <-c.incoming:
+		return b, nil
+	}
+}
+func (c *streamSocket) ReadChunk() ([]byte, error) {
+	if e := c.send(obj{"type": "pull"}); e != nil {
+		return nil, e
+	}
+	return c.next()
+}
+func (c *streamSocket) SendChunk(b []byte) error {
+	if e := c.write(websocket.BinaryMessage, b); e != nil {
+		return e
+	}
+	ack, e := c.next()
+	if e != nil {
+		return e
+	}
+	if len(ack) != 1 || ack[0] != 1 {
+		return workspace.Invalid
+	}
+	return nil
+}
+func (s *Server) workspace(w response, r *http.Request, a *session, path string) {
+	parts := strings.Split(path, "/")
+	if len(parts) != 5 || !uuid.MatchString(parts[2]) || parts[3] != "streams" || !uuid.MatchString(parts[4]) || r.Header.Get("Origin") != "http://"+s.host {
+		w.fail(403, "ACCESS_DENIED")
+		return
+	}
+	select {
+	case s.sockets <- struct{}{}:
+		defer func() { <-s.sockets }()
+	default:
+		w.fail(429, "QUOTA_EXCEEDED")
+		return
+	}
+	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
+	ws, e := up.Upgrade(w.ResponseWriter, r, nil)
+	if e != nil {
+		return
+	}
+	defer ws.Close()
+	ws.SetReadLimit(262144)
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	kind, b, e := ws.ReadMessage()
+	var hello struct {
+		CSRF       string
+		Generation int
+		Request    workspace.Request
+	}
+	if e != nil || kind != websocket.TextMessage || !decode(b, &hello) || hello.CSRF != a.csrf || hello.Request.ID != parts[4] {
+		return
+	}
+	space := s.remote.Space(a.owner, parts[2], hello.Generation)
+	if space == nil || !space.Acquire() {
+		ws.WriteJSON(obj{"error": "DISCONNECTED"})
+		return
+	}
+	defer space.Release()
+	req := hello.Request
+	limit := 3 * time.Minute
+	if req.Action == "terminal" {
+		limit = 12 * time.Hour
+	} else if req.Action == "upload" || req.Action == "download" {
+		limit = 2 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(space.Context(), limit)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { ws.Close() })
+	defer stop()
+	c := &streamSocket{ws: ws, ctx: ctx, incoming: make(chan []byte, 1)}
+	ws.SetReadDeadline(time.Time{})
+	if req.Action == "terminal" {
+		c.terminal(space, req)
+		return
+	}
+	go func() {
+		defer cancel()
+		for {
+			typ, b, e := ws.ReadMessage()
+			if e != nil || typ != websocket.BinaryMessage {
+				return
+			}
+			select {
+			case c.incoming <- b:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	data, e := space.Run(ctx, req, c)
+	if e != nil {
+		c.send(obj{"error": workspace.Code(e)})
+		return
+	}
+	c.send(obj{"data": data})
+}
+func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request) {
+	init, cancel := context.WithTimeout(c.ctx, 15*time.Second)
+	t, e := space.Terminal(init, r)
+	cancel()
+	if e != nil {
+		c.send(obj{"error": workspace.Code(e)})
+		return
+	}
+	defer t.Close()
+	if c.send(obj{"type": "ready"}) != nil {
+		return
+	}
+	go func() {
+		defer c.ws.Close()
+		buf := make([]byte, 32768)
+		for {
+			n, e := t.Out.Read(buf)
+			if n > 0 && c.write(websocket.BinaryMessage, buf[:n]) != nil {
+				return
+			}
+			if e != nil {
+				t.Wait()
+				return
+			}
+		}
+	}()
+	for {
+		typ, b, e := c.ws.ReadMessage()
+		if e != nil {
+			return
+		}
+		if typ == websocket.BinaryMessage {
+			if _, e = t.In.Write(b); e != nil {
+				return
+			}
+			continue
+		}
+		var control workspace.Request
+		if !decode(b, &control) {
+			return
+		}
+		switch control.Action {
+		case "resize":
+			if t.Resize(control) != nil {
+				return
+			}
+		case "cwd":
+			if c.send(obj{"type": "cwd", "changed": t.Change(c.ctx, control.Path)}) != nil {
+				return
+			}
+		default:
+			return
+		}
+	}
+}

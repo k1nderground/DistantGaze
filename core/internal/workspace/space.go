@@ -1,0 +1,452 @@
+package workspace
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/k1nderground/DistantGaze/core/internal/identity"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+type Request struct {
+	Action  string          `json:"action"`
+	Path    string          `json:"path"`
+	Dest    string          `json:"dest"`
+	Version string          `json:"version"`
+	Token   string          `json:"token"`
+	Query   string          `json:"query"`
+	Mode    string          `json:"mode"`
+	ID      string          `json:"id"`
+	Size    int64           `json:"size"`
+	Offset  int             `json:"offset"`
+	Layout  json.RawMessage `json:"layout"`
+	Cols    int             `json:"cols"`
+	Rows    int             `json:"rows"`
+}
+type Object = map[string]any
+type Activity struct {
+	At        time.Time `json:"at"`
+	Module    string    `json:"module"`
+	Operation string    `json:"operation"`
+	Result    string    `json:"result"`
+	Exit      *int      `json:"exit"`
+}
+type Space struct {
+	ctx                            context.Context
+	Close                          context.CancelFunc
+	ssh                            *ssh.Client
+	db                             *sql.DB
+	scope, home, start, shell, uid string
+	slots                          chan struct{}
+	write                          chan struct{}
+	mu                             sync.Mutex
+	activity                       []Activity
+	seen                           map[string]time.Time
+	confirmations                  map[string]confirmation
+	pages                          map[string]snapshot
+}
+type confirmation struct {
+	digest string
+	until  time.Time
+}
+type snapshot struct {
+	entries []Entry
+	dir     string
+	until   time.Time
+}
+
+func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, fp string, caps map[string]string, start string) *Space {
+	ctx, cancel := context.WithCancel(parent)
+	home := caps["home"]
+	if !valid(home) {
+		home = ""
+	}
+	if start == "" {
+		start = home
+	}
+	return &Space{ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 8), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+}
+func (s *Space) Context() context.Context { return s.ctx }
+func (s *Space) Acquire() bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+func (s *Space) Release() { <-s.slots }
+func (s *Space) reserve(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, end := range s.seen {
+		if end.Before(now) {
+			delete(s.seen, k)
+		}
+	}
+	if len(id) < 16 || len(id) > 128 || len(s.seen) >= 4096 || !s.seen[id].IsZero() {
+		return false
+	}
+	s.seen[id] = now.Add(10 * time.Minute)
+	return true
+}
+func (s *Space) log(module, operation string, err error, exit *int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := "OK"
+	if err != nil {
+		result = Code(err)
+	}
+	s.activity = append(s.activity, Activity{time.Now().UTC(), module, operation, result, exit})
+	if len(s.activity) > 300 {
+		s.activity = s.activity[1:]
+	}
+}
+
+var (
+	Invalid     = errors.New("INVALID")
+	Conflict    = errors.New("CONFLICT")
+	Limit       = errors.New("LIMIT")
+	Unsafe      = errors.New("UNSAFE")
+	Unsupported = errors.New("UNSUPPORTED")
+	Denied      = errors.New("DENIED")
+	Integrity   = errors.New("INTEGRITY")
+)
+
+func Code(e error) string {
+	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity} {
+		if errors.Is(e, v) {
+			return v.Error()
+		}
+	}
+	if os.IsPermission(e) || errors.Is(e, os.ErrPermission) {
+		return "DENIED"
+	}
+	if os.IsNotExist(e) {
+		return "MISSING"
+	}
+	if errors.Is(e, context.Canceled) {
+		return "CANCELED"
+	}
+	return "IO_ERROR"
+}
+func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func valid(p string) bool {
+	return len(p) <= 4096 && strings.HasPrefix(p, "/") && path.Clean(p) == p && utf8.ValidString(p) && !strings.ContainsRune(p, 0)
+}
+func leaf(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00") && utf8.ValidString(name)
+}
+func (s *Space) open(ctx context.Context) (*sftp.Client, func(), error) {
+	sess, e := s.ssh.NewSession()
+	if e != nil {
+		return nil, nil, e
+	}
+	stop := context.AfterFunc(ctx, func() { sess.Close() })
+	closeSession := func() { stop(); sess.Close() }
+	in, e := sess.StdinPipe()
+	if e != nil {
+		closeSession()
+		return nil, nil, e
+	}
+	out, e := sess.StdoutPipe()
+	if e != nil {
+		closeSession()
+		return nil, nil, e
+	}
+	if e = sess.RequestSubsystem("sftp"); e != nil {
+		closeSession()
+		return nil, nil, e
+	}
+	fs, e := sftp.NewClientPipe(out, in)
+	if e != nil {
+		closeSession()
+		return nil, nil, e
+	}
+	return fs, func() { closeSession(); fs.Close() }, nil
+}
+
+type Entry struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Type     string `json:"type"`
+	Size     string `json:"size"`
+	Mode     string `json:"mode"`
+	UID      uint32 `json:"uid"`
+	GID      uint32 `json:"gid"`
+	Modified int64  `json:"modified"`
+	Access   int64  `json:"access"`
+	Version  string `json:"version"`
+	Target   string `json:"target,omitempty"`
+}
+
+func entry(p string, i os.FileInfo) Entry {
+	typ := "special"
+	switch {
+	case i.IsDir():
+		typ = "directory"
+	case i.Mode().IsRegular():
+		typ = "file"
+	case i.Mode()&os.ModeSymlink != 0:
+		typ = "link"
+	}
+	a, _ := i.Sys().(*sftp.FileStat)
+	if a == nil {
+		a = &sftp.FileStat{}
+	}
+	return Entry{path.Base(p), p, typ, fmt.Sprint(i.Size()), fmt.Sprintf("%03o", i.Mode().Perm()), a.UID, a.GID, i.ModTime().Unix(), int64(a.Atime), hash(fmt.Sprint(i.Mode(), i.Size(), i.ModTime().Unix(), a.UID, a.GID)), ""}
+}
+func checked(f *sftp.Client, p, version string) (os.FileInfo, error) {
+	if !valid(p) || p == "/" {
+		return nil, Invalid
+	}
+	i, e := f.Lstat(p)
+	if e != nil {
+		return nil, e
+	}
+	if version == "" || entry(p, i).Version != version {
+		return nil, Conflict
+	}
+	return i, nil
+}
+func absent(f *sftp.Client, p string) error {
+	if !valid(p) || p == "/" {
+		return Invalid
+	}
+	_, e := f.Lstat(p)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	return Conflict
+}
+func (s *Space) list(ctx context.Context, f *sftp.Client, r Request) (any, error) {
+	var page snapshot
+	if r.Token != "" {
+		s.mu.Lock()
+		page = s.pages[r.Token]
+		s.mu.Unlock()
+		if time.Now().After(page.until) || r.Offset < 0 || r.Offset >= len(page.entries) {
+			return nil, Conflict
+		}
+	} else {
+		if r.Offset != 0 {
+			return nil, Invalid
+		}
+		dir := r.Path
+		if dir == "" {
+			dir = s.start
+		}
+		if dir == "" {
+			dir = "."
+		} else if !valid(dir) {
+			return nil, Invalid
+		}
+		dir, e := f.RealPath(dir)
+		if e != nil {
+			return nil, e
+		}
+		if !valid(dir) {
+			return nil, Invalid
+		}
+		rows, e := f.ReadDirContext(ctx, dir)
+		if e != nil {
+			return nil, e
+		}
+		if len(rows) > 50000 {
+			return nil, Limit
+		}
+		page = snapshot{make([]Entry, 0, len(rows)), dir, time.Now().Add(time.Minute)}
+		for _, i := range rows {
+			if !leaf(i.Name()) {
+				return nil, Unsupported
+			}
+			page.entries = append(page.entries, entry(path.Join(dir, i.Name()), i))
+		}
+		if len(rows) > 1000 {
+			r.Token = identity.ID()
+			s.mu.Lock()
+			if len(s.pages) >= 2 {
+				clear(s.pages)
+			}
+			s.pages[r.Token] = page
+			s.mu.Unlock()
+		}
+	}
+	end := min(len(page.entries), r.Offset+1000)
+	if end == len(page.entries) {
+		s.mu.Lock()
+		delete(s.pages, r.Token)
+		s.mu.Unlock()
+		r.Token = ""
+	}
+	return Object{"items": page.entries[r.Offset:end], "path": page.dir, "cursor": r.Token, "home": s.home}, nil
+}
+
+type Stream interface {
+	ReadChunk() ([]byte, error)
+	SendChunk([]byte) error
+}
+
+func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
+	if s.ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	if r.Action == "activity" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return append([]Activity{}, s.activity...), nil
+	}
+	if r.Action == "load" || r.Action == "save" {
+		return s.layout(r)
+	}
+	if r.Action == "list" && r.Token != "" {
+		return s.list(ctx, nil, r)
+	}
+	read := r.Action == "list" || r.Action == "stat" || r.Action == "search" || r.Action == "size" || r.Action == "download" || r.Action == "preview" || r.Action == "manifest"
+	if !read {
+		if !s.reserve(r.ID) {
+			return nil, Conflict
+		}
+		select {
+		case s.write <- struct{}{}:
+			defer func() { <-s.write }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	op := map[string]string{"list": "READDIR", "stat": "LSTAT", "search": "READDIR / READ", "size": "READDIR / LSTAT", "create": "OPEN EXCL", "mkdir": "MKDIR", "move": "RENAME", "copy": "READ / WRITE", "trash": "RENAME → trash", "delete": "REMOVE", "chmod": "SETSTAT", "undo": "Undo", "redo": "Redo", "upload": "WRITE / RENAME", "download": "READ", "preview": "READ", "archive": "READ / WRITE ZIP", "extract": "READ ZIP / WRITE", "manifest": "READ ZIP", "confirm": "LSTAT", "history": "History", "restore": "RENAME ← trash"}[r.Action]
+	if op == "" {
+		return nil, Invalid
+	}
+	defer func() {
+		if r.Action != "history" && (r.Action != "list" || err != nil || r.Mode != "poll") {
+			s.log("SFTP", op, err, nil)
+		}
+	}()
+	f, closeFS, e := s.open(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer closeFS()
+	if r.Action == "list" {
+		return s.list(ctx, f, r)
+	}
+	if !valid(r.Path) && r.Action != "undo" && r.Action != "redo" && r.Action != "history" && r.Action != "restore" {
+		return nil, Invalid
+	}
+	switch r.Action {
+	case "stat":
+		i, e := checked(f, r.Path, r.Version)
+		if e != nil {
+			return nil, e
+		}
+		v := entry(r.Path, i)
+		if v.Type == "link" {
+			v.Target, e = f.ReadLink(r.Path)
+		}
+		return v, e
+	case "search", "size":
+		return scan(f, r)
+	case "download", "preview":
+		return sendFile(f, r, stream)
+	case "manifest":
+		return zipRead(f, r, "")
+	default:
+		return s.mutate(f, r, stream)
+	}
+}
+func (s *Space) layout(r Request) (any, error) {
+	if r.Action == "save" {
+		if len(r.Layout) > 32768 || !json.Valid(r.Layout) {
+			return nil, Invalid
+		}
+		var l struct {
+			Path      string   `json:"path"`
+			Favorites []string `json:"favorites"`
+			Hidden    bool     `json:"hidden"`
+			View      string   `json:"view"`
+			Sort      string   `json:"sort"`
+			Width     int      `json:"width"`
+			Height    int      `json:"height"`
+			Reverse   bool     `json:"reverse"`
+		}
+		if json.Unmarshal(r.Layout, &l) != nil || len(l.Favorites) > 100 || !valid(l.Path) {
+			return nil, Invalid
+		}
+		for _, p := range l.Favorites {
+			if !valid(p) {
+				return nil, Invalid
+			}
+		}
+		data, _ := json.Marshal(l)
+		_, e := s.db.Exec("INSERT INTO explorer(scope,layout) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET layout=excluded.layout", s.scope, string(data))
+		return Object{}, e
+	}
+	var raw string
+	e := s.db.QueryRow("SELECT layout FROM explorer WHERE scope=?", s.scope).Scan(&raw)
+	if e == sql.ErrNoRows {
+		return Object{}, nil
+	}
+	return json.RawMessage(raw), e
+}
+func scan(f *sftp.Client, r Request) (any, error) {
+	if r.Path == "/" || r.Action == "search" && (r.Query == "" || len(r.Query) > 256) {
+		return nil, Invalid
+	}
+	matches := []Entry{}
+	var total int64
+	count := 0
+	var read int64
+	q := strings.ToLower(r.Query)
+	e := walk(f, r.Path, func(p string, i os.FileInfo) error {
+		count++
+		total += i.Size()
+		if r.Action == "size" || p == r.Path {
+			return nil
+		}
+		hit := strings.Contains(strings.ToLower(i.Name()), q)
+		if r.Mode == "content" {
+			hit = false
+			if i.Mode().IsRegular() && i.Size() <= 2<<20 {
+				read += i.Size()
+				if read > 128<<20 {
+					return Limit
+				}
+				v, e := f.Open(p)
+				if e != nil {
+					return e
+				}
+				b, e := io.ReadAll(io.LimitReader(v, 2<<20))
+				v.Close()
+				if e != nil {
+					return e
+				}
+				hit = utf8.Valid(b) && !strings.ContainsRune(string(b), 0) && strings.Contains(strings.ToLower(string(b)), q)
+			}
+		}
+		if hit {
+			matches = append(matches, entry(p, i))
+		}
+		if len(matches) >= 1000 {
+			return Limit
+		}
+		return nil
+	})
+	return Object{"items": matches, "bytes": fmt.Sprint(total), "count": count}, e
+}

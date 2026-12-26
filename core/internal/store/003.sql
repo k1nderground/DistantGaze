@@ -1,0 +1,1 @@
+CREATE TABLE explorer(scope TEXT PRIMARY KEY, layout TEXT NOT NULL DEFAULT '{}', history TEXT NOT NULL DEFAULT '{}');

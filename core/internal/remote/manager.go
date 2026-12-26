@@ -13,6 +13,7 @@ import (
 	"github.com/k1nderground/DistantGaze/core/internal/jobs"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
 	"github.com/k1nderground/DistantGaze/core/internal/vault"
+	"github.com/k1nderground/DistantGaze/core/internal/workspace"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -55,6 +56,7 @@ func New(db *store.Store, mode string) *Manager {
 }
 
 type session struct {
+	space *workspace.Space
 	*Manager
 	owner   string
 	ctx     context.Context
@@ -198,6 +200,7 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 					client.Close()
 					return nil
 				}
+				s.space = workspace.New(s.ctx, client, s.db.DB, s.profile.ID, s.profile.Endpoint(), s.profile.Username, s.view.Fingerprint, caps, s.profile.Path)
 				s.client = client
 				s.view.State = "ready"
 				if caps["sftp"] != "available" {
@@ -270,6 +273,8 @@ func (s *session) monitor(client *ssh.Client) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.space.Close()
+	s.space = nil
 	s.client = nil
 	s.view.Stale = true
 	if s.ctx.Err() != nil {
@@ -294,4 +299,14 @@ func (m *Manager) Stop() {
 	m.mu.Unlock()
 	m.workers.Wait()
 	m.Vault.Lock()
+}
+
+func (m *Manager) Space(owner, id string, generation int) *workspace.Space {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[id]
+	if s == nil || s.owner != owner || s.view.Generation != generation || s.ctx.Err() != nil || s.view.Stale {
+		return nil
+	}
+	return s.space
 }

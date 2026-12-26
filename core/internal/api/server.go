@@ -196,7 +196,7 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ws://"+s.host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' ws://"+s.host+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	path := r.URL.Path
 	get := r.Method == "GET"
 	origin := r.Header.Get("Origin")
@@ -270,6 +270,10 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if get {
+		if strings.HasPrefix(path, "/connections/") && strings.Contains(path, "/streams/") {
+			s.workspace(w, r, a, path)
+			return
+		}
 		if s.remoteGet(w, path, a) {
 			return
 		}
