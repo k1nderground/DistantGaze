@@ -29,6 +29,12 @@ func (d *engine) trustedTools() error {
 	}
 	defer done()
 	trusted := func(p string) bool {
+		for parent := path.Dir(p); parent != "/"; parent = path.Dir(parent) {
+			entryInfo, err := f.Lstat(parent)
+			if err != nil || !entryInfo.IsDir() || entry(parent, entryInfo).UID != 0 || entryInfo.Mode().Perm()&0022 != 0 {
+				return false
+			}
+		}
 		real, e := f.RealPath(p)
 		if e != nil || !valid(real) || !strings.HasPrefix(real, "/usr/") {
 			return false

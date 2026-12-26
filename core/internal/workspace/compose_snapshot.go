@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"path"
@@ -34,14 +35,16 @@ func (s *Space) savePreview(p *composePreview) (string, error) {
 	}
 	token := identity.Token()
 	s.previews[token] = p
-	time.AfterFunc(time.Until(p.expires), func() {
+	expire := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.previews[token] == p {
 			clear(p.snapshot)
 			delete(s.previews, token)
 		}
-	})
+	}
+	stop := context.AfterFunc(s.ctx, expire)
+	time.AfterFunc(time.Until(p.expires), func() { stop(); expire() })
 	return token, nil
 }
 func (s *Space) takePreview(token string) *composePreview {
@@ -64,12 +67,16 @@ type composeContainer struct {
 	ID     string
 	Names  []string
 	Labels map[string]string
-	Mounts []struct{ Name string }
+	Mounts []struct{ Name, Type string }
 }
 
 func ownership(q *DockerRequest, plan composeModel, action string, containers []composeContainer, volumes, networks []composeResource) ([]string, error) {
 	const projectKey = "com.docker.compose.project"
 	owned := map[string]bool{}
+	knownVolumes := map[string]bool{}
+	for _, v := range plan.volumes {
+		knownVolumes[asText(asMap(v)["name"])] = true
+	}
 	lines := []string{}
 	for _, c := range containers {
 		l := c.Labels
@@ -94,6 +101,13 @@ func ownership(q *DockerRequest, plan composeModel, action string, containers []
 		if orphan && action != "compose-orphans" && strings.HasPrefix(action, "compose-") && (action == "compose-volumes" || action == "compose-down") {
 			return nil, ambiguous
 		}
+		if action == "compose-volumes" {
+			for _, mount := range c.Mounts {
+				if mount.Type == "volume" && !knownVolumes[mount.Name] {
+					return nil, ambiguous
+				}
+			}
+		}
 		owned[c.ID] = true
 		kind := "container"
 		if orphan {
@@ -116,6 +130,9 @@ func ownership(q *DockerRequest, plan composeModel, action string, containers []
 				continue
 			}
 			if !wanted || r.Labels[projectKey] != q.Project || r.Labels["com.docker.compose."+group.kind] != key || len(r.Options) > 0 {
+				return nil, ambiguous
+			}
+			if scope := r.Labels["io.distantgaze.scope"]; scope != "" && scope != scopeLabel(q.Project, q.File) {
 				return nil, ambiguous
 			}
 			delete(expected, r.Name)
@@ -255,6 +272,20 @@ func (d *engine) compose(q *DockerRequest) (any, error) {
 				}
 			}
 			service["labels"] = Object{"io.distantgaze.scope": scopeLabel(q.Project, q.File)}
+		}
+		for _, group := range []string{"volumes", "networks"} {
+			resources := asMap(model[group])
+			for key, value := range resources {
+				spec := asMap(value)
+				if value == nil {
+					spec = Object{}
+					resources[key] = spec
+				}
+				if spec == nil || spec["labels"] != nil {
+					return nil, indirect
+				}
+				spec["labels"] = Object{"io.distantgaze.scope": scopeLabel(q.Project, q.File)}
+			}
 		}
 		data, e := json.Marshal(model)
 		if e != nil {

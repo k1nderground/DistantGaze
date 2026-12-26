@@ -103,3 +103,21 @@ func TestDockerProgressBoundaries(t *testing.T) {
 		t.Fatal("cancellation")
 	}
 }
+
+func TestComposeAnonymousAndConflictingProject(t *testing.T) {
+	q := &DockerRequest{Project: "demo", File: "/demo/c.yaml"}
+	labels := map[string]string{"com.docker.compose.project": "demo", "com.docker.compose.project.working_dir": "/demo", "com.docker.compose.project.config_files": q.File, "com.docker.compose.service": "web"}
+	plan := composeModel{services: Object{"web": Object{}}}
+	c := composeContainer{ID: strings.Repeat("a", 64), Names: []string{"/demo-web-1"}, Labels: labels}
+	c.Mounts = append(c.Mounts, struct{ Name, Type string }{"anonymous", "volume"})
+	if _, e := ownership(q, plan, "compose-volumes", []composeContainer{c}, nil, nil); e != ambiguous {
+		t.Fatal("unplanned volume removal")
+	}
+	if _, e := ownership(q, plan, "compose-down", []composeContainer{c}, nil, nil); e != nil {
+		t.Fatal(e)
+	}
+	labels["com.docker.compose.project.working_dir"] = "/other"
+	if _, e := ownership(q, plan, "compose-down", []composeContainer{c}, nil, nil); e != ambiguous {
+		t.Fatal("mixed project")
+	}
+}

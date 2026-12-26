@@ -105,7 +105,10 @@ func inspectModel(raw []byte, project, dir string) (composeModel, error) {
 	for kind, resources := range map[string]Object{"volume": plan.volumes, "network": plan.networks} {
 		for k, v := range resources {
 			spec := asMap(v)
-			if !dockerName.MatchString(k) || !allowedKeys(spec, "name driver internal attachable") || spec["name"] != project+"_"+k {
+			if labels, ok := spec["labels"]; ok && (!allowedKeys(asMap(labels), "io.distantgaze.scope") || asMap(labels)["io.distantgaze.scope"] == nil) {
+				return plan, indirect
+			}
+			if !dockerName.MatchString(k) || !allowedKeys(spec, "name driver internal attachable labels") || spec["name"] != project+"_"+k {
 				return plan, mountsUnsafe
 			}
 			if driver, ok := spec["driver"]; ok && driver != map[string]string{"network": "bridge", "volume": "local"}[kind] {
@@ -168,7 +171,7 @@ func inspectModel(raw []byte, project, dir string) (composeModel, error) {
 				return plan, unsupportedConfig
 			}
 			if ip != "127.0.0.1" && ip != "::1" {
-				b, _ := json.Marshal(port)
+				b, _ := json.Marshal([]any{ip, port["published"], port["target"], port["protocol"]})
 				plan.warnings = append(plan.warnings, "PUBLIC "+name+" "+string(b))
 			}
 		}

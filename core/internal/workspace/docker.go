@@ -111,6 +111,9 @@ func (d *engine) invoke(input []byte, progress bool, args ...string) ([]byte, er
 		return nil, Denied
 	}
 	if e != nil {
+		if progress && status == nil {
+			return nil, dockerUnknown
+		}
 		return nil, dockerFailure
 	}
 
