@@ -110,6 +110,36 @@ def listing():
     emit(profiles=names,session=v.get('session',''),profile=v.get('profile',''),remaining=v.get('remaining',0),
          memory=v.get('memory',0),cpus=v.get('cpus',0),problem=dependency(),downloads=str(downloads),uid=str(uid))
 
+def xclip():
+    p='/usr/bin/xclip'
+    if not os.access(p,os.X_OK):
+        fail('CLIPBOARD_MISSING')
+    st=os.stat(p)
+    if st.st_uid or st.st_mode&0o022:
+        fail('UNSAFE')
+    return [p,'-selection','clipboard','-t','UTF8_STRING']
+
+def clipboard_read():
+    import signal
+    timed_out=False
+    with sp.Popen(xclip()+['-o'],env=env,stdout=sp.PIPE,stderr=sp.DEVNULL) as reader:
+        def deadline(*_):
+            nonlocal timed_out
+            timed_out=True
+            reader.kill()
+        signal.signal(signal.SIGALRM,deadline)
+        signal.alarm(4)
+        try:
+            data=reader.stdout.read(16385)
+        finally:
+            signal.alarm(0)
+            reader.kill()
+    if timed_out:
+        fail('CLIPBOARD_FAILED')
+    if len(data)>16384:
+        fail('LIMIT')
+    return data
+
 def idle():
     r=command('/usr/bin/xprintidle')
     if r.returncode:
@@ -185,7 +215,7 @@ def worker():
         return p
     try:
         x=spawn(vnc,display,'-auth',str(auth),'-nolisten','tcp','-rfbport','-1','-rfbunixpath',str(sock),
-                '-rfbunixmode','0600','-SecurityTypes','None','-geometry','1440x900','-depth','24','-AlwaysShared','-AcceptSetDesktopSize=0','-SendCutText=0','-AcceptCutText=1')
+                '-rfbunixmode','0600','-SecurityTypes','None','-geometry','1440x900','-depth','24','-AlwaysShared','-AcceptSetDesktopSize=0','-SendCutText=0','-AcceptCutText=0')
         for _ in range(80):
             if x.poll()!=None:
                 fail('DISPLAY_MISSING')
@@ -338,20 +368,28 @@ def main():
                 fail('LIMIT')
         elif v.get('session')!=sid or v.get('profile')!=profile or not authorized(v):
             fail('DENIED')
-        elif action=='clipboard':
+        elif action in ('clipboard','clipboard-write'):
             env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))
-            if not os.access('/usr/bin/xclip',os.X_OK):
-                fail('CLIPBOARD_MISSING')
-            with sp.Popen(['/usr/bin/xclip','-selection','clipboard','-o'],env=env,stdout=sp.PIPE,stderr=sp.DEVNULL) as reader:
-                import signal
-                signal.signal(signal.SIGALRM,lambda *_:reader.kill())
-                signal.alarm(4)
-                data=reader.stdout.read(16385)
-                reader.kill()
-                signal.alarm(0)
-            if len(data)>16384:
+            if action=='clipboard':
+                emit(text=clipboard_read().decode('utf8','replace'))
+                return
+            writer=xclip()
+            emit(ready=True)
+            data=sys.stdin.buffer.read(16385)
+            if not data or len(data)>16384 or b'\0' in data:
                 fail('LIMIT')
-            emit(text=data.decode('utf8','replace'))
+            try:
+                data.decode('utf8','strict')
+                # xclip forks as the X selection owner. It releases on a
+                # subsequent owner change or termination of this private X
+                # display; data stays in memory and travels only on stdin.
+                r=sp.run(writer+['-i','-silent'],input=data,stdout=sp.DEVNULL,stderr=sp.DEVNULL,
+                         env=env,timeout=4,start_new_session=True)
+                if r.returncode or clipboard_read()!=data:
+                    fail('CLIPBOARD_FAILED')
+            except (UnicodeDecodeError,sp.TimeoutExpired):
+                fail('CLIPBOARD_FAILED')
+            emit(written=True)
             return
         elif action=='resize':
             env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))

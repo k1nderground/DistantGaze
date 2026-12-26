@@ -392,6 +392,44 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 			t.Fatal("no actual renderer proof")
 		}
 	}
+	// Explicit clipboard is actual X11 UTF-8 selection, never an RFB
+	// broadcast or a shell argument. Foreign UID/session must not get a
+	// payload acknowledgement or modify the owner's selection.
+	for i, v := range states {
+		marker := []string{"Синтетический буфер Alice 🚀", "Синтетический буфер Bob 🌙"}[i]
+		write := workspace.Request{Action: "browser", Mode: "clipboard-write", Query: v.Profile, Dest: v.Session, Clipboard: marker, ID: identity.ID()}
+		r, e := spaces[i].Run(t.Context(), write, nil)
+		if e != nil || r.(workspace.Object)["written"] != true {
+			t.Fatal("UTF-8 remote clipboard write", e)
+		}
+		read := workspace.Request{Action: "browser", Mode: "clipboard", Query: v.Profile, Dest: v.Session, ID: identity.ID()}
+		r, e = spaces[i].Run(t.Context(), read, nil)
+		if e != nil || r.(workspace.Object)["text"] != marker {
+			t.Fatal("clipboard UTF-8 roundtrip", e)
+		}
+		write.ID = identity.ID()
+		write.Clipboard = "foreign synthetic marker"
+		if _, e = spaces[1-i].Run(t.Context(), write, nil); workspace.Code(e) != "DENIED" {
+			t.Fatal("foreign clipboard write was not denied", e)
+		}
+		read.ID = identity.ID()
+		if _, e = spaces[1-i].Run(t.Context(), read, nil); workspace.Code(e) != "DENIED" {
+			t.Fatal("foreign clipboard read was not denied", e)
+		}
+		read.ID = identity.ID()
+		r, e = spaces[i].Run(t.Context(), read, nil)
+		if e != nil || r.(workspace.Object)["text"] != marker {
+			t.Fatal("foreign clipboard altered owner", e)
+		}
+		activity, e := spaces[i].Run(t.Context(), workspace.Request{Action: "activity", ID: identity.ID()}, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, _ := json.Marshal(activity)
+		if bytes.Contains(raw, []byte(marker)) {
+			t.Fatal("clipboard leaked into Activity")
+		}
+	}
 	// Browser profiles and sockets are deliberately opaque to all ordinary
 	// file tools, not merely hidden in the Explorer. Synthetic private marker
 	// is supplied solely to exercise direct, canonical and recursive paths.

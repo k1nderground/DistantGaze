@@ -14,6 +14,11 @@ func TestT43T47T48BrowserCommandBoundary(t *testing.T) {
 	if err != nil || !strings.HasPrefix(cmd, "exec /usr/bin/python3 -I -c ") || !strings.Contains(cmd, "'demo-01' '"+sid+"' '2048' '2'") {
 		t.Fatal("fixed helper and validated arguments expected")
 	}
+	clipboard := "Синтетический буфер E08 🚀"
+	cmd, err = browserCommand("1001", Request{Mode: "clipboard-write", Query: "demo-01", Dest: sid, Clipboard: clipboard})
+	if err != nil || strings.Contains(cmd, clipboard) || !strings.Contains(cmd, "'clipboard-write'") {
+		t.Fatal("clipboard must use stdin, never command arguments")
+	}
 	for _, tc := range []struct {
 		uid string
 		r   Request
@@ -26,6 +31,10 @@ func TestT43T47T48BrowserCommandBoundary(t *testing.T) {
 		{"1001", Request{Mode: "start", Query: "demo", Dest: sid, Size: 512, Offset: 3}},
 		{"1001", Request{Mode: "resize", Query: "demo", Dest: sid, Version: "1920x1080;id"}},
 		{"1001", Request{Mode: "delete", Query: "demo", Version: "$(id)"}},
+		{"1001", Request{Mode: "clipboard-write", Query: "demo", Dest: sid, Clipboard: ""}},
+		{"1001", Request{Mode: "clipboard-write", Query: "demo", Dest: sid, Clipboard: strings.Repeat("я", 8193)}},
+		{"1001", Request{Mode: "clipboard-write", Query: "demo", Dest: sid, Clipboard: "x\x00y"}},
+		{"1001", Request{Mode: "status", Clipboard: "should-not-be-sent"}},
 	} {
 		if _, err := browserCommand(tc.uid, tc.r); err == nil {
 			t.Fatal("unsafe browser request accepted", tc.r.Mode)

@@ -21,21 +21,22 @@ import (
 )
 
 type Request struct {
-	Action  string          `json:"action"`
-	Path    string          `json:"path"`
-	Dest    string          `json:"dest"`
-	Version string          `json:"version"`
-	Token   string          `json:"token"`
-	Query   string          `json:"query"`
-	Mode    string          `json:"mode"`
-	ID      string          `json:"id"`
-	Size    int64           `json:"size"`
-	Offset  int             `json:"offset"`
-	Layout  json.RawMessage `json:"layout"`
-	Cols    int             `json:"cols"`
-	Rows    int             `json:"rows"`
-	Docker  *DockerRequest  `json:"docker"`
-	Git     *GitRequest     `json:"git"`
+	Action    string          `json:"action"`
+	Path      string          `json:"path"`
+	Dest      string          `json:"dest"`
+	Version   string          `json:"version"`
+	Token     string          `json:"token"`
+	Query     string          `json:"query"`
+	Clipboard string          `json:"clipboard,omitempty"`
+	Mode      string          `json:"mode"`
+	ID        string          `json:"id"`
+	Size      int64           `json:"size"`
+	Offset    int             `json:"offset"`
+	Layout    json.RawMessage `json:"layout"`
+	Cols      int             `json:"cols"`
+	Rows      int             `json:"rows"`
+	Docker    *DockerRequest  `json:"docker"`
+	Git       *GitRequest     `json:"git"`
 }
 type Object = map[string]any
 type Activity struct {

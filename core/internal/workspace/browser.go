@@ -9,7 +9,9 @@ import (
 	"io"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k1nderground/DistantGaze/core/internal/identity"
 )
@@ -20,17 +22,27 @@ var browserScript []byte
 var profileName = regexp.MustCompile("^[A-Za-z0-9_-]{1,40}$")
 var browserVersion = regexp.MustCompile("^[a-f0-9-]{3,80}$")
 
-const browserProblems = "CLIPBOARD_MISSING CHROME_MISSING DISPLAY_MISSING RUNTIME_MISSING SANDBOX_REQUIRED LIMIT UNSAFE DENIED CONFLICT"
+const browserProblems = "CLIPBOARD_MISSING CLIPBOARD_FAILED CHROME_MISSING DISPLAY_MISSING RUNTIME_MISSING SANDBOX_REQUIRED LIMIT UNSAFE DENIED CONFLICT"
 
 func browserCommand(uid string, r Request) (string, error) {
 	n, e := strconv.ParseUint(uid, 10, 32)
-	if e != nil || n == 0 || !member("status create start stop plan delete attach clipboard resize", r.Mode) {
+	if e != nil || n == 0 || !member("status create start stop plan delete attach clipboard clipboard-write resize", r.Mode) {
 		return "", Denied
 	}
 	if r.Mode != "status" && !profileName.MatchString(r.Query) {
 		return "", Invalid
 	}
-	if member("stop attach clipboard resize start", r.Mode) && !legacyID.MatchString(r.Dest) {
+	if member("stop attach clipboard clipboard-write resize start", r.Mode) && !legacyID.MatchString(r.Dest) {
+		return "", Invalid
+	}
+	if r.Mode == "clipboard-write" {
+		if len(r.Clipboard) == 0 || !utf8.ValidString(r.Clipboard) || strings.ContainsRune(r.Clipboard, 0) {
+			return "", Invalid
+		}
+		if len(r.Clipboard) > 16384 {
+			return "", Limit
+		}
+	} else if r.Clipboard != "" {
 		return "", Invalid
 	}
 	if r.Mode == "start" && (r.Size < 512 || r.Size > 2048 || r.Offset < 1 || r.Offset > 2) {
@@ -45,7 +57,7 @@ func browserCommand(uid string, r Request) (string, error) {
 	if r.Mode == "status" {
 		r.Query = ""
 	}
-	if !member("stop attach clipboard resize start", r.Mode) {
+	if !member("stop attach clipboard clipboard-write resize start", r.Mode) {
 		r.Dest = ""
 	}
 	if !member("delete resize", r.Mode) {
@@ -63,6 +75,7 @@ type browserResponse struct {
 	Text      string   `json:"text,omitempty"`
 	Error     string   `json:"error,omitempty"`
 	Ready     bool     `json:"ready,omitempty"`
+	Written   bool     `json:"written,omitempty"`
 	Revision  string   `json:"revision,omitempty"`
 	Token     string   `json:"token,omitempty"`
 	Profiles  []string `json:"profiles"`
@@ -150,6 +163,26 @@ func (s *Space) browser(ctx context.Context, r Request) (result any, err error) 
 	if e = read(); e != nil {
 		return nil, e
 	}
+	// The helper verifies the remote UID/session before acknowledging stdin.
+	// Clipboard contents never enter the command, Activity, or journal.
+	if r.Mode == "clipboard-write" {
+		if !v.Ready || ctx.Err() != nil {
+			return nil, Denied
+		}
+		if _, e = io.WriteString(in, r.Clipboard); e != nil {
+			return nil, policyError("CLIPBOARD_FAILED")
+		}
+		if e = in.Close(); e != nil {
+			return nil, policyError("CLIPBOARD_FAILED")
+		}
+		v = browserResponse{}
+		if e = read(); e != nil {
+			return nil, e
+		}
+		if !v.Written {
+			return nil, policyError("CLIPBOARD_FAILED")
+		}
+	}
 	accepted := false
 	if r.Mode == "start" {
 		if !v.Ready || ctx.Err() != nil {
@@ -177,6 +210,9 @@ func (s *Space) browser(ctx context.Context, r Request) (result any, err error) 
 	}
 	if r.Mode == "clipboard" {
 		return Object{"text": v.Text}, nil
+	}
+	if r.Mode == "clipboard-write" {
+		return Object{"written": v.Written}, nil
 	}
 	if r.Mode == "plan" {
 		if !browserVersion.MatchString(v.Revision) {
