@@ -17,6 +17,17 @@ import (
 )
 
 func walk(f *sftp.Client, root string, visit func(string, os.FileInfo) error) error {
+	return walkBrowser(f, root, false, visit)
+}
+
+// Search and size omit opaque browser state. Any operation that would copy,
+// fingerprint, archive or remove it fails instead of silently omitting data.
+func walkBrowser(f *sftp.Client, root string, skip bool, visit func(string, os.FileInfo) error) error {
+	canonical, err := f.RealPath(root)
+	if err != nil {
+		canonical = root
+	} // dangling symlink is still a leaf
+	allowed, _ := browserLocation(canonical)
 	count := 0
 	var next func(string, int) error
 	next = func(p string, depth int) error {
@@ -24,9 +35,27 @@ func walk(f *sftp.Client, root string, visit func(string, os.FileInfo) error) er
 		if count > 50000 || depth > 48 || !valid(p) {
 			return Limit
 		}
+		if browserTreeProtected(p, allowed) {
+			if skip && depth > 0 {
+				return nil
+			}
+			return Unsafe
+		}
 		i, e := f.Lstat(p)
 		if e != nil {
 			return e
+		}
+		if i.IsDir() {
+			real, e := f.RealPath(p)
+			if e != nil {
+				return e
+			}
+			if browserTreeProtected(real, allowed) {
+				if skip && depth > 0 {
+					return nil
+				}
+				return Unsafe
+			}
 		}
 		if e = visit(p, i); e != nil {
 			return e
@@ -183,6 +212,11 @@ func (s *Space) reverse(f *sftp.Client, h history, r Request) error {
 	}
 	if !valid(op.To) || !valid(op.From) || op.From == "/" || op.To == "/" {
 		return Unsafe
+	}
+	for _, p := range []string{op.To, op.From} {
+		if e := s.browserPathGuard(f, p); e != nil {
+			return e
+		}
 	}
 	if path.Dir(op.To) == s.bin() || path.Dir(op.From) == s.bin() {
 		if e := s.verifyBin(f); e != nil {

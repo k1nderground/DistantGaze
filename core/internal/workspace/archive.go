@@ -59,6 +59,9 @@ func safeZip(files []*zip.File) error {
 	var total uint64
 	for _, item := range files {
 		name := strings.TrimSuffix(item.Name, "/")
+		if _, managed := browserLocation(name); managed {
+			return Unsafe
+		}
 		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:\x00") || len(name) > 2048 || strings.Count(name, "/") > 32 || seen[name] || item.Flags&1 != 0 || item.NonUTF8 {
 			return Unsafe
 		}

@@ -17,7 +17,7 @@ func (s *Space) protected(p string) bool {
 	if p == "" {
 		return false
 	}
-	if (p == s.home+"/.distantgaze-browser" || strings.HasPrefix(p, s.home+"/.distantgaze-browser/")) && p != s.home+"/.distantgaze-browser/downloads" && !strings.HasPrefix(p, s.home+"/.distantgaze-browser/downloads/") {
+	if s.browserProtected(p) {
 		return true
 	}
 	for _, part := range strings.Split(p, "/") {

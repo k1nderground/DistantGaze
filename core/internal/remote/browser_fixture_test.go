@@ -392,6 +392,96 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 			t.Fatal("no actual renderer proof")
 		}
 	}
+	// Browser profiles and sockets are deliberately opaque to all ordinary
+	// file tools, not merely hidden in the Explorer. Synthetic private marker
+	// is supplied solely to exercise direct, canonical and recursive paths.
+	for i, v := range states {
+		home := views[i].Caps["home"]
+		privateProfile := path.Join(home, ".distantgaze-browser", "profiles", v.Profile)
+		markerFile := path.Join(privateProfile, "fixture-private-marker.txt")
+		markerText := "synthetic-browser-profile-" + prefix
+		file, e := files[i].OpenFile(markerFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = file.Write([]byte(markerText)); e != nil {
+			file.Close()
+			t.Fatal(e)
+		}
+		file.Close()
+		alias := path.Join(home, prefix+"-profile-alias")
+		if e = files[i].Symlink(privateProfile, alias); e != nil {
+			t.Fatal(e)
+		}
+		defer files[i].Remove(alias)
+		run := func(r workspace.Request) (any, error) {
+			r.ID = identity.ID()
+			return spaces[i].Run(t.Context(), r, nil)
+		}
+		for _, r := range []workspace.Request{
+			{Action: "list", Path: privateProfile}, {Action: "list", Path: alias},
+			{Action: "list", Path: "/run/user/" + v.UID + "/dg-browser"},
+			{Action: "stat", Path: markerFile, Version: "unused"},
+			{Action: "preview", Path: path.Join(alias, "fixture-private-marker.txt"), Version: "unused"},
+			{Action: "search", Path: privateProfile, Query: "fixture"},
+			{Action: "size", Path: privateProfile},
+			{Action: "download", Path: markerFile, Version: "unused"},
+			{Action: "create", Path: path.Join(alias, "must-not-exist")},
+		} {
+			if _, e = run(r); workspace.Code(e) != "UNSAFE" {
+				t.Fatal("private browser request not refused", r.Action, e)
+			}
+		}
+		called := false
+		e = spaces[i].Download(t.Context(), path.Join(alias, "fixture-private-marker.txt"), "unused", int64(len(markerText)), func(string, io.Reader) error { called = true; return nil })
+		if workspace.Code(e) != "UNSAFE" || called {
+			t.Fatal("native download grant bypass", e)
+		}
+		if _, e = spaces[1-i].Run(t.Context(), workspace.Request{Action: "list", Path: v.Downloads, ID: identity.ID()}, nil); workspace.Code(e) != "UNSAFE" {
+			t.Fatal("foreign downloads path not scoped", e)
+		}
+		result, e := run(workspace.Request{Action: "list", Path: home})
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, item := range result.(workspace.Object)["items"].([]workspace.Entry) {
+			if item.Name == ".distantgaze-browser" {
+				t.Fatal("private profile base visible")
+			}
+		}
+		result, e = run(workspace.Request{Action: "search", Path: home, Mode: "content", Query: markerText})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(result.(workspace.Object)["items"].([]workspace.Entry)) != 0 {
+			t.Fatal("recursive search accessed browser profile marker")
+		}
+		result, e = run(workspace.Request{Action: "list", Path: path.Dir(home)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		version := ""
+		for _, item := range result.(workspace.Object)["items"].([]workspace.Entry) {
+			if item.Path == home {
+				version = item.Version
+			}
+		}
+		if version == "" {
+			t.Fatal("fixture home metadata missing")
+		}
+		for _, action := range []string{"archive", "copy"} {
+			dest := path.Join("/tmp", prefix+"-"+action+"-"+strconv.Itoa(i))
+			if action == "archive" {
+				dest += ".zip"
+			}
+			if _, e = run(workspace.Request{Action: action, Path: home, Dest: dest, Version: version}); workspace.Code(e) != "UNSAFE" {
+				t.Fatal("recursive browser-profile collection not refused", action, e)
+			}
+			if _, e = files[i].Lstat(dest); !os.IsNotExist(e) {
+				t.Fatal("private ancestor operation created destination")
+			}
+		}
+	}
 	// Real RFB keyboard navigation to fixture site and file downloads.
 	for i, v := range states {
 		f := fixtureRFB(t, spaces[i], v.Profile, v.Session)
@@ -421,6 +511,32 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 			}
 		}
 		defer files[i].Remove(file)
+		listed, e := spaces[i].Run(t.Context(), workspace.Request{Action: "list", Path: v.Downloads, ID: identity.ID()}, nil)
+		if e != nil {
+			t.Fatal("downloads Explorer", e)
+		}
+		var entry workspace.Entry
+		for _, x := range listed.(workspace.Object)["items"].([]workspace.Entry) {
+			if x.Path == file {
+				entry = x
+			}
+		}
+		if entry.Version == "" {
+			t.Fatal("downloads Explorer did not expose actual download")
+		}
+		bytesExpected := []byte("SYNTHETIC_DISTANTGAZE_E08_DOWNLOAD\n")
+		if e = spaces[i].Download(t.Context(), file, entry.Version, int64(len(bytesExpected)), func(_ string, r io.Reader) error {
+			data, e := io.ReadAll(r)
+			if e != nil {
+				return e
+			}
+			if !bytes.Equal(data, bytesExpected) {
+				return fmt.Errorf("download bytes mismatch")
+			}
+			return nil
+		}); e != nil {
+			t.Fatal("native download of owned browser file", e)
+		}
 		f.Close() // detach only
 		if status(spaces[i]).Session != v.Session {
 			t.Fatal("detach stopped browser")

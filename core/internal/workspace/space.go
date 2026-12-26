@@ -283,6 +283,9 @@ func (s *Space) list(ctx context.Context, f *sftp.Client, r Request) (any, error
 		if !valid(dir) {
 			return nil, Invalid
 		}
+		if s.browserProtected(dir) {
+			return nil, Unsafe
+		}
 		rows, e := f.ReadDirContext(ctx, dir)
 		if e != nil {
 			return nil, e
@@ -295,9 +298,12 @@ func (s *Space) list(ctx context.Context, f *sftp.Client, r Request) (any, error
 			if !leaf(i.Name()) {
 				return nil, Unsupported
 			}
-			page.entries = append(page.entries, entry(path.Join(dir, i.Name()), i))
+			child := path.Join(dir, i.Name())
+			if !s.browserProtected(child) {
+				page.entries = append(page.entries, entry(child, i))
+			}
 		}
-		if len(rows) > 1000 {
+		if len(page.entries) > 1000 {
 			r.Token = identity.ID()
 			s.mu.Lock()
 			if len(s.pages) >= 2 {
@@ -409,6 +415,11 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 		return nil, e
 	}
 	defer closeFS()
+	for _, p := range []string{r.Path, r.Dest} {
+		if e = s.browserPathGuard(f, p); e != nil {
+			return nil, e
+		}
+	}
 	if r.Action == "list" {
 		return s.list(ctx, f, r)
 	}
@@ -491,7 +502,7 @@ func scan(f *sftp.Client, r Request) (any, error) {
 	count := 0
 	var read int64
 	q := strings.ToLower(r.Query)
-	e := walk(f, r.Path, func(p string, i os.FileInfo) error {
+	e := walkBrowser(f, r.Path, true, func(p string, i os.FileInfo) error {
 		count++
 		if i.Mode().IsRegular() {
 			total += i.Size()

@@ -123,6 +123,9 @@ func (s *Space) Download(ctx context.Context, p, version string, size int64, sen
 		return e
 	}
 	defer closeFS()
+	if e = s.browserPathGuard(f, p); e != nil {
+		return e
+	}
 	i, e := checked(f, p, version)
 	if e != nil {
 		return e

@@ -36,3 +36,33 @@ func TestT43T47T48BrowserCommandBoundary(t *testing.T) {
 		t.Fatal("untrusted unrelated request fields leaked into helper")
 	}
 }
+
+func TestT43BrowserPrivateFileBoundary(t *testing.T) {
+	s := &Space{home: "/home/alice"}
+	for _, p := range []string{
+		"/home/alice/.distantgaze-browser", "/home/alice/.distantgaze-browser/control",
+		"/home/alice/.distantgaze-browser/profiles/demo/Default/Cookies",
+		"/home/bob/.distantgaze-browser/downloads/file.txt",
+		"/home/alice/.distantgaze-browser/downloads/.distantgaze-browser/profiles/a",
+		"/run/user/1001/dg-browser", "/run/user/1002/dg-browser/state",
+	} {
+		if !s.browserProtected(p) || !s.protected(p) {
+			t.Fatal("private browser path accepted", p)
+		}
+	}
+	for _, p := range []string{
+		"/home/alice", "/home/alice/.distantgaze-browser/downloads",
+		"/home/alice/.distantgaze-browser/downloads/ordinary.txt",
+		"/home/alice/.distantgaze-browser-backup/file", "/run/user/1001/ordinary",
+	} {
+		if s.browserProtected(p) {
+			t.Fatal("ordinary path rejected", p)
+		}
+	}
+	if !(&Space{}).browserProtected("/home/alice/.distantgaze-browser/downloads/file.txt") {
+		t.Fatal("unverified home allowed browser downloads")
+	}
+	if !browserTreeProtected("/home/alice/.distantgaze-browser/downloads/file.txt", "") {
+		t.Fatal("recursive parent allowed browser state")
+	}
+}
