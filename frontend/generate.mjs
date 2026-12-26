@@ -11,7 +11,7 @@ const prefs = {language:choice('ru','en'),theme:choice('light','dark'),scale:cho
 const config={name:string,host:string,port:integer,username:string,authMode:choice('password','agent','key'),startingPath:string,keepAliveSec:integer,connectTimeoutSec:integer,autoConnect:boolean,autoReconnect:boolean}
 const array=items=>({type:'array',items})
 const revision={expectedRevision:integer}
-const streamActions=["lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
+const streamActions=["draft-grant","lsp","draft-list","draft-put","draft-open","draft-delete","editor-open","editor-save",'list','stat','search','size','create','mkdir','move','copy','trash','delete','chmod','undo','redo','history','restore','upload','download','preview','thumbnail','archive','extract','manifest','overwrite','confirm','terminal','activity','load','save']
 const schemas = {
  EditorRead:object({sha256:string,version:string,readonly:boolean}), EditorSave:object({sha256:string,version:string}),
   DownloadInput:object({sid:string,generation:integer,path:string,version:string,size:integer}),

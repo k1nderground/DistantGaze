@@ -1,31 +1,83 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/gorilla/websocket"
 	"path"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/k1nderground/DistantGaze/core/internal/vault"
 	"github.com/k1nderground/DistantGaze/core/internal/workspace"
 )
 
+// The grant is browser-session memory only, bound to a workspace that Core
+// previously verified over SSH. A disconnected browser can still save its
+// local drafts; it cannot claim another profile, host key or account.
+type draftGrantKey struct {
+	sid        string
+	generation int
+}
+type draftGrants struct {
+	mu     sync.Mutex
+	scopes map[draftGrantKey]string
+}
+
+func (g *draftGrants) scope(key draftGrantKey, space *workspace.Space) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if space != nil {
+		if g.scopes == nil {
+			g.scopes = map[draftGrantKey]string{}
+		}
+		if len(g.scopes) >= 64 && g.scopes[key] == "" {
+			return ""
+		}
+		g.scopes[key] = space.DraftScope()
+	}
+	return g.scopes[key]
+}
+func (s *Server) draftStream(a *session, ws *websocket.Conn, key draftGrantKey, r workspace.Request) {
+	verified := s.remote.Space(a.owner, key.sid, key.generation)
+	scope := a.draftGrants.scope(key, verified)
+	if scope == "" {
+		ws.WriteJSON(obj{"error": "DISCONNECTED"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 3*time.Minute)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { ws.Close() })
+	defer stop()
+	c := &streamSocket{ws: ws, ctx: ctx, incoming: make(chan []byte, 1)}
+	ws.SetReadDeadline(time.Time{})
+	go c.readChunks(cancel)
+	s.editorDraft(c, scope, r)
+}
+
 const draftLimit = 20 << 20
 
 type draft struct {
-	Path     string `json:"path"`
-	Base     string `json:"base"`
-	Text     string `json:"text"`
-	Version  string `json:"version"`
-	Encoding string `json:"encoding"`
-	EOL      string `json:"eol"`
+	Path          string `json:"path"`
+	Base          string `json:"base"`
+	Text          string `json:"text"`
+	Version       string `json:"version"`
+	Encoding      string `json:"encoding"`
+	EOL           string `json:"eol"`
+	FormatChanged bool   `json:"formatChanged"`
 }
 
-func (s *Server) editorDraft(c *streamSocket, space *workspace.Space, r workspace.Request) {
+func (s *Server) editorDraft(c *streamSocket, scope string, r workspace.Request) {
 	v := s.remote.Vault
-	key := "draft:" + space.DraftScope() + ":" + r.Token
+	key := "draft:" + scope + ":" + r.Token
 	fail := func(code string) { c.send(obj{"error": code}) }
+	if r.Action == "draft-grant" {
+		c.send(obj{"data": obj{}})
+		return
+	}
 	if !v.Ready() {
 		fail("VAULT_LOCKED")
 		return
@@ -36,7 +88,7 @@ func (s *Server) editorDraft(c *streamSocket, space *workspace.Space, r workspac
 	}
 	switch r.Action {
 	case "draft-list":
-		ids, e := v.DraftList(c.ctx, space.DraftScope())
+		ids, e := v.DraftList(c.ctx, scope)
 		if e != nil {
 			fail("VAULT_LOCKED")
 			return
@@ -46,7 +98,7 @@ func (s *Server) editorDraft(c *streamSocket, space *workspace.Space, r workspac
 			if !uuid.MatchString(id) {
 				continue
 			}
-			raw, e := v.Get(c.ctx, "draft:"+space.DraftScope()+":"+id)
+			raw, e := v.Get(c.ctx, "draft:"+scope+":"+id)
 			if e != nil {
 				continue
 			}
@@ -96,7 +148,7 @@ func (s *Server) editorDraft(c *streamSocket, space *workspace.Space, r workspac
 			fail("INVALID")
 			return
 		}
-		if e = v.DraftPut(c.ctx, space.DraftScope(), r.Token, raw); e != nil {
+		if e = v.DraftPut(c.ctx, scope, r.Token, raw); e != nil {
 			if e == vault.ErrDraftQuota {
 				fail("LIMIT")
 			} else {

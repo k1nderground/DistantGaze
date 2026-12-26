@@ -2774,6 +2774,7 @@
           },
           "action": {
             "enum": [
+              "draft-grant",
               "lsp",
               "draft-list",
               "draft-put",

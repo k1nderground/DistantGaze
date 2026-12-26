@@ -25,6 +25,7 @@ import (
 
 type session struct {
 	downloads    downloads
+	draftGrants  draftGrants
 	owner        string
 	jobs         *jobs.Manager
 	confirm      confirmation

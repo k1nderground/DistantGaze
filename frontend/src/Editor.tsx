@@ -4,23 +4,23 @@ import type {Words} from './words.ts'
 import {run,memorySink,parent} from './files.ts'
 import {decodeText,encodeText,editorLanguage,type TextFormat} from './editorEncoding.ts'
 import monaco from './monaco.ts'
-import {LspSession,lspLanguages,lspFamily,type RenameEdit} from './lsp.ts'
+import {LspSession,lspLanguages,lspFamily,modelAuthority,type RenameEdit} from './lsp.ts'
 import SpellWorker from './spell.worker.ts?worker'
 import type {SpellSegment,SpellWord} from './spellWords.ts'
 import './editor.css'
 
 type Model=import('monaco-editor').editor.ITextModel
 type View=import('monaco-editor').editor.ICodeEditorViewState
-type Doc={formatChanged?:boolean,draftTimer?:number,path:string,model:Model,base:string,format:TextFormat,version:string,readonly:boolean,conflict?:{text:string,version:string,format:TextFormat}|null,viewState?:View|null,err?:string,saving:boolean,draft:string,revision:number,draftPending?:Promise<unknown>}
-type Draft={path:string,base:string,text:string,version:string,encoding:TextFormat['encoding'],eol:TextFormat['eol']}
+type Doc={sourceDraft?:string,formatChanged?:boolean,draftTimer?:number,path:string,model:Model,base:string,format:TextFormat,version:string,readonly:boolean,conflict?:{text:string,version:string,format:TextFormat}|null,viewState?:View|null,err?:string,saving:boolean,draft:string,revision:number,draftPending?:Promise<unknown>}
+type Draft={formatChanged?:boolean,path:string,base:string,text:string,version:string,encoding:TextFormat['encoding'],eol:TextFormat['eol']}
 type Request={path:string,id:number}
-type Props={remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string}
+type Props={remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void}
 const LIMIT=8<<20
 const isDirty=(d:Doc)=>!!d.formatChanged||d.model.getValue()!==d.base
 const text=(lang:'ru'|'en',ru:string,en:string)=>lang==='ru'?ru:en
 const filename=(p:string)=>p.split('/').at(-1)??p
 function modelFor(remote:Remote,path:string,value:string){
- const uri=monaco.Uri.from({scheme:'dg',authority:remote.sid,path})
+ const uri=monaco.Uri.from({scheme:'dg',authority:modelAuthority(remote),path})
  return monaco.editor.createModel(value,editorLanguage(path),uri)
 }
 async function load(remote:Remote,path:string,signal?:AbortSignal){
@@ -32,9 +32,13 @@ function errorText(lang:'ru'|'en',e:unknown){
  const code=e instanceof Error?e.message:'IO_ERROR'
  return ({METADATA_UNSAFE:text(lang,'Файл содержит ACL, расширенные атрибуты или жёсткие ссылки. Чтобы не потерять метаданные, используйте «Сохранить как».','File has ACLs, extended attributes or hardlinks. Use Save as to preserve its metadata.'),METADATA_UNAVAILABLE:text(lang,'Без безопасной проверки метаданных исходник не заменяется. Требуется системный /usr/bin/python3 на сервере. Используйте «Сохранить как».','Existing file cannot be replaced without a safe metadata probe. Server /usr/bin/python3 is required. Use Save as.'),BINARY:text(lang,'Двоичный файл. Используйте предпросмотр или скачивание.','Binary file. Use Preview or Download.'),UNSUPPORTED_ENCODING:text(lang,'Неизвестная кодировка. Скачайте файл вместо редактирования.','Unknown encoding. Download instead of editing.'),VAULT_LOCKED:text(lang,'Хранилище закрыто. Черновики не сохраняются.','Vault locked. Drafts are not saved.'),LIMIT:text(lang,'Лимит редактора 8 МиБ; скачайте файл.','Editor limit 8 MiB; download the file instead.'),MIXED_EOL:text(lang,'Выберите окончания строк перед записью.','Choose line endings before saving.'),CONFLICT:text(lang,'Файл изменён извне. Сравните версии.','File changed outside this editor. Compare versions.'),MISSING:text(lang,'Файл удалён. Локальный буфер сохранён.','File deleted. Local buffer retained.'),UNSAFE:text(lang,'Небезопасный путь.','Unsafe path.'),UNSUPPORTED:text(lang,'Недоступно для редактирования.','Cannot edit this file.'),DENIED:text(lang,'Нет прав на запись.','Write permission denied.'),DISCONNECTED:text(lang,'Соединение потеряно. Буфер сохранён.','Disconnected. Buffer retained.') } as Record<string,string>)[code]??code
 }
-export function Editor({remote,t,lang,show,request,dirty,root}:Props){
+export function Editor({remote,t,lang,show,request,dirty,root,onDocs}:Props){
  const [active,setActive]=useState<string>()
  const [error,setError]=useState('')
+ const [closeIntent,setCloseIntent]=useState<Doc>()
+ const [closing,setClosing]=useState(false)
+ const draftRemote=useRef<Remote|undefined>(undefined)
+ const nowDocs=useRef(onDocs);nowDocs.current=onDocs
  const [loading,setLoading]=useState(false)
  const [position,setPosition]=useState({lineNumber:1,column:1})
  const [autosave,setAutosave]=useState<'off'|'delay'|'blur'>('off')
@@ -62,7 +66,7 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
  const lspSupported=selected&&lspLanguages.has(selected.model.getLanguageId())
  const builtin=selected&&['html','css','json'].includes(selected.model.getLanguageId())
  const current=useRef({remote,ready,active,drafts,autosave,lang,root});current.current={remote,ready,active,drafts,autosave,lang,root}
- const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);redraw()}
+ const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);nowDocs.current?.(docs.current.size>0);redraw()}
  const openRef=useRef<(p:string)=>Promise<Doc|undefined>>(async()=>undefined);openRef.current=open
  function attach(d:Doc){for(const session of sessions.current.values())session.attach(d.model)}
  function detach(d:Doc){for(const session of sessions.current.values())session.detach(d.model)}
@@ -74,7 +78,7 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   editor.current=instance
   instance.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyS,()=>saveRef.current())
   const opener=monaco.editor.registerEditorOpener({openCodeEditor:async(source,resource,selection)=>{
-   if(source!==instance||resource.scheme!=='dg'||resource.authority!==current.current.remote.sid||![...sessions.current.values()].some(s=>s.active&&s.contains(resource.path)))return false
+   if(source!==instance||resource.scheme!=='dg'||resource.authority!==modelAuthority(current.current.remote)||![...sessions.current.values()].some(s=>s.active&&s.contains(resource.path)))return false
    const d=await openRef.current(resource.path);if(!d)return false
    requestAnimationFrame(()=>{if(instance.getModel()!==d.model)return;if(selection){if('startLineNumber' in selection){instance.setSelection(selection);instance.revealLineInCenter(selection.startLineNumber)}else{instance.setPosition(selection);instance.revealLineInCenter(selection.lineNumber)}}instance.focus()})
    return true
@@ -96,16 +100,21 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    if(selected?.viewState)e.restoreViewState(selected.viewState)
   }
   if(selected)attach(selected)
-  e.updateOptions({readOnly:!selected||selected.readonly,ariaLabel:selected?.path??'Remote text editor'})
+  e.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent,ariaLabel:selected?.path??'Remote text editor'})
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
- useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly})},[selected?.readonly])
+ useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
  useEffect(()=>{if(show)editor.current?.layout()},[show])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  useEffect(()=>{
   if(!ready){for(const session of sessions.current.values())void session.stop();sessions.current.clear();setLspStatus('');redraw()}
   return ()=>{for(const session of sessions.current.values())void session.stop();sessions.current.clear()}
  },[ready,remote.generation])
+ useEffect(()=>{
+  if(!ready)return
+  const r=remote
+  void run(r,{action:'draft-grant'}).then(()=>{if(current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation)draftRemote.current=r}).catch(()=>{})
+ },[ready,remote.sid,remote.generation])
  useEffect(()=>{if(drafts)for(const d of docs.current.values())scheduleDraft(d)},[drafts,ready])
  useEffect(()=>{
   const warn=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue=''}}
@@ -150,9 +159,22 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   void check(selected,ctrl.signal)
   return ()=>{ctrl.abort();clearInterval(timer)}
  },[show,active,ready,remote.generation])
- async function removeDraft(d:Doc){
+ function draftQueue(d:Doc,operation:()=>Promise<unknown>){
+  const next=(d.draftPending??Promise.resolve()).catch(()=>{}).then(operation)
+  d.draftPending=next
+  return next
+ }
+ async function removeDraft(d:Doc,force=false){
+  if(!force&&isDirty(d))return
   clearTimeout(d.draftTimer)
-  try{await d.draftPending;await run(current.current.remote,{action:'draft-delete',token:d.draft})}catch{}
+  const revision=d.revision,r=draftRemote.current??current.current.remote
+  try{
+   await draftQueue(d,async()=>{
+    if(!force&&(d.revision!==revision||!d.model.isDisposed()&&isDirty(d)))return
+    await run(r,{action:'draft-delete',token:d.draft})
+    if(d.sourceDraft){await run(r,{action:'draft-delete',token:d.sourceDraft});d.sourceDraft=undefined}
+   })
+  }catch(e){if(force)throw e}
  }
  async function save(d:Doc,dest?:string,automatic=false,overwrite?:string){
   if(d.saving||!current.current.ready||!dest&&d.readonly)return
@@ -186,30 +208,63 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   const dest=prompt(text(lang,'Новый абсолютный путь (файл не должен существовать)','New absolute path (file must not exist)'),parent(d.path)+'/')
   if(dest)void save(d,dest)
  }
+ function disposeDoc(d:Doc){
+  clearTimeout(d.draftTimer);detach(d);const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
+  docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1])
+  if(editor.current?.getModel()===d.model)editor.current.setModel(null)
+  d.model.dispose();sync();setCloseIntent(undefined)
+ }
  function close(d:Doc){
-  if(isDirty(d)&&!confirm(text(lang,'Закрыть несохранённый файл?','Close unsaved file?')))return
   if(d.saving)return
-  if(!isDirty(d)||confirm(text(lang,'Удалить также защищённый черновик?','Delete protected draft too?')))void removeDraft(d)
-  const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
-  clearTimeout(d.draftTimer);detach(d);docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1]);if(editor.current?.getModel()===d.model)editor.current.setModel(null);d.model.dispose();sync()
+  if(isDirty(d)){setCloseIntent(d);return}
+  void removeDraft(d);disposeDoc(d)
+ }
+ async function completeClose(action:'save'|'discard'|'keep'){
+  const d=closeIntent;if(!d||closing)return
+  setClosing(true);const revision=d.revision
+  try{
+   if(action==='save'){await save(d);if(isDirty(d))return}
+   else if(action==='keep'){await flushDraft(d);if(d.revision!==revision)throw Error('CONFLICT')}
+   else{
+    // Discard the encrypted copy only when the user explicitly chooses Discard.
+    if(drafts||d.sourceDraft||d.draftPending)await removeDraft(d,true)
+    if(d.revision!==revision)throw Error('CONFLICT')
+   }
+   disposeDoc(d)
+  }catch(e){setError(errorText(lang,e))}
+  finally{setClosing(false)}
  }
  function reload(d:Doc){
   if(isDirty(d)&&!confirm(text(lang,'Отбросить локальные изменения и загрузить файл?','Discard local changes and reload?')))return
   if(!current.current.ready)return
-  void load(remote,d.path).then(v=>{d.base=v.text;d.format=v.format;d.formatChanged=false;d.version=v.version;d.readonly=v.readonly;d.conflict=undefined;d.err=undefined;d.model.setValue(v.text);void removeDraft(d);sync()}).catch(e=>{d.err=errorText(lang,e);redraw()})
+  const revision=d.revision,version=d.version,r=current.current.remote,model=d.model
+  void load(r,d.path).then(v=>{
+   if(model.isDisposed()||d.model!==model||current.current.remote.generation!==r.generation||current.current.remote.sid!==r.sid)return
+   if(d.revision!==revision||d.version!==version||d.saving){d.conflict={text:v.text,version:v.version,format:v.format};d.err=errorText(current.current.lang,Error('CONFLICT'));redraw();return}
+   d.base=v.text;d.format=v.format;d.formatChanged=false;d.version=v.version;d.readonly=v.readonly;d.conflict=undefined;d.err=undefined;d.model.setValue(v.text);void removeDraft(d);sync()
+  }).catch(e=>{if(!model.isDisposed()&&d.model===model){d.err=errorText(lang,e);redraw()}})
  }
  useEffect(()=>{
   if(!selected||!ready||autosave!=='delay'||selected.saving||selected.readonly||selected.conflict!==undefined||!isDirty(selected))return
   const id=window.setTimeout(()=>void save(selected,undefined,true),1500);return ()=>clearTimeout(id)
  },[active,selected?.revision,autosave,ready,selected?.conflict,selected?.saving])
+ function flushDraft(d:Doc){
+  clearTimeout(d.draftTimer)
+  const r=draftRemote.current??current.current.remote
+  if(d.model.isDisposed())return Promise.reject(Error('CANCELED'))
+  const value:Draft={path:d.path,base:d.base,text:d.model.getValue(),version:d.version,...d.format,formatChanged:!!d.formatChanged}
+  const file=new File([JSON.stringify(value)],'draft')
+  return draftQueue(d,async()=>{
+   await run(r,{action:'draft-put',token:d.draft,size:file.size},{file})
+   if(d.sourceDraft){await run(r,{action:'draft-delete',token:d.sourceDraft});d.sourceDraft=undefined}
+  })
+ }
  function scheduleDraft(d:Doc){
   clearTimeout(d.draftTimer)
-  if(!current.current.drafts||!current.current.ready||!isDirty(d))return
+  if(!current.current.drafts||!isDirty(d))return
   d.draftTimer=window.setTimeout(()=>{
-   if(!current.current.drafts||!current.current.ready||d.model.isDisposed())return
-   const value:Draft={path:d.path,base:d.base,text:d.model.getValue(),version:d.version,...d.format}
-   const file=new File([JSON.stringify(value)],'draft')
-   d.draftPending=(d.draftPending??Promise.resolve()).catch(()=>{}).then(()=>run(current.current.remote,{action:'draft-put',token:d.draft,size:file.size},{file})).catch(e=>{setError(errorText(current.current.lang,e));if(e instanceof Error&&e.message==='VAULT_LOCKED')setDrafts(false)})
+   if(!current.current.drafts||d.model.isDisposed()||!isDirty(d))return
+   void flushDraft(d).catch(e=>{setError(errorText(current.current.lang,e));if(e instanceof Error&&e.message==='VAULT_LOCKED')setDrafts(false)})
   },450)
  }
  async function startLsp(){
@@ -297,15 +352,14 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
   if(word&&/^[A-Za-zА-Яа-яЁё'’]{3,60}$/.test(word))setCustomWords(v=>[...new Set([...v,word])].slice(0,200))
  }
  async function recoverList(){
-  if(!ready)return
-  try{setRecovery(await run<{id:string,path:string}[]>(remote,{action:'draft-list'}));setDrafts(true);setError('')}catch(e){setError(errorText(lang,e))}
+  try{setRecovery(await run<{id:string,path:string}[]>(draftRemote.current??remote,{action:'draft-list'}));setDrafts(true);setError('')}catch(e){setError(errorText(lang,e))}
  }
  async function recover(id:string){
   try{
-   const bytes=memorySink(20<<20);await run(remote,{action:'draft-open',token:id},{sink:bytes.sink})
+   const bytes=memorySink(20<<20);await run(draftRemote.current??remote,{action:'draft-open',token:id},{sink:bytes.sink})
    const d=JSON.parse(await bytes.blob('application/json').text()) as Draft
    if(docs.current.size>=16||docs.current.has(d.path)){setError(text(lang,'Файл уже открыт. Закройте вкладку перед восстановлением.','File already open. Close it before recovery.'));return}
-   const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false,id);await check(recovered);setRecovery(undefined)
+   const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;recovered.formatChanged=!!d.formatChanged;sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
   }catch(e){setError(errorText(lang,e))}
  }
  return <div className="remoteEditor" hidden={!show}>
@@ -316,7 +370,7 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    <button disabled={!selected||!ready||selected.saving} onClick={()=>selected&&reload(selected)}>{t.reload}</button>
    <select aria-label={text(lang,'Автосохранение','Autosave')} value={autosave} onChange={e=>setAutosave(e.target.value as typeof autosave)}><option value="off">{text(lang,'Автосохранение выкл.','Autosave off')}</option><option value="delay">{text(lang,'После паузы','After delay')}</option><option value="blur">{text(lang,'При выходе из поля','On blur')}</option></select>
    <label title={text(lang,'Хранить код только в зашифрованном vault','Store code only in encrypted vault')}><input type="checkbox" checked={drafts} onChange={e=>{if(e.target.checked)void recoverList();else setDrafts(false)}}/>{text(lang,'Черновики','Drafts')}</label>
-   <button disabled={!ready} onClick={()=>void recoverList()}>{text(lang,'Восстановить','Recover')}</button>
+   <button onClick={()=>void recoverList()}>{text(lang,'Восстановить','Recover')}</button>
   </div>
   {selected&&<div className="bar editorCommands lspTools">
    <span title={lsp?.root}>{lsp?'Remote LSP · '+lsp.version:builtin?text(lang,'Встроенные подсказки Monaco','Monaco built-in intelligence'):text(lang,'Подсветка Monaco · LSP не активен','Monaco syntax · LSP inactive')}</span>
@@ -339,6 +393,13 @@ export function Editor({remote,t,lang,show,request,dirty,root}:Props){
    <strong>{text(lang,'Предпросмотр переименования (только буферы, сохраните отдельно)','Rename preview (buffers only; save separately)')}</strong>
    {renamePreview.map((x,i)=><div key={i}><b>{x.doc.path}</b>{x.edits.map((e,j)=><div key={j}>{e.range.startLineNumber}:{e.range.startColumn} <del>{x.doc.model.getValueInRange(e.range)}</del> → <ins>{e.text}</ins></div>)}</div>)}
    <div className="bar"><button disabled={!ready} onClick={()=>void applyRename()}>{text(lang,'Применить к буферам','Apply to buffers')}</button><button onClick={()=>setRenamePreview(undefined)}>{t.cancel}</button></div>
+  </div>}
+  {closeIntent&&<div className="editorAlert" role="dialog" aria-label={text(lang,'Несохранённый файл','Unsaved file')}>
+   <strong>{filename(closeIntent.path)} · {text(lang,'Есть несохранённые изменения','Unsaved changes')}</strong>
+   <button disabled={closing||!ready||closeIntent.readonly||closeIntent.conflict!==undefined} onClick={()=>void completeClose('save')}>{t.saved}</button>
+   <button disabled={closing} onClick={()=>void completeClose('keep')}>{text(lang,'Оставить защищённый черновик','Keep protected draft')}</button>
+   <button disabled={closing} onClick={()=>void completeClose('discard')}>{text(lang,'Не сохранять','Discard')}</button>
+   <button disabled={closing} onClick={()=>setCloseIntent(undefined)}>{t.cancel}</button>
   </div>}
   {recovery&&<div className="editorAlert">{text(lang,'Защищённые черновики:','Protected drafts:')} {recovery.length===0? t.empty : recovery.map(d=><button key={d.id} title={d.path} onClick={()=>void recover(d.id)}>{filename(d.path)}</button>)} <button onClick={()=>setRecovery(undefined)}>×</button></div>}
   {(error||selected?.err)&&<div className="editorAlert" role="alert">{error||selected?.err}<button onClick={()=>{setError('');if(selected){selected.err=undefined;redraw()}}}>×</button></div>}

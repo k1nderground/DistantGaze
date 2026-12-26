@@ -89,6 +89,10 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	if e != nil || kind != websocket.TextMessage || !decode(b, &hello) || hello.CSRF != a.csrf || hello.Request.ID != parts[4] {
 		return
 	}
+	if strings.HasPrefix(hello.Request.Action, "draft-") {
+		s.draftStream(a, ws, draftGrantKey{parts[2], hello.Generation}, hello.Request)
+		return
+	}
 	space := s.remote.Space(a.owner, parts[2], hello.Generation)
 	if space == nil || !space.Acquire() {
 		ws.WriteJSON(obj{"error": "DISCONNECTED"})
@@ -118,30 +122,27 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		c.terminal(space, req)
 		return
 	}
-	go func() {
-		defer cancel()
-		for {
-			typ, b, e := ws.ReadMessage()
-			if e != nil || typ != websocket.BinaryMessage {
-				return
-			}
-			select {
-			case c.incoming <- b:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	if strings.HasPrefix(req.Action, "draft-") {
-		s.editorDraft(c, space, req)
-		return
-	}
+	go c.readChunks(cancel)
 	data, e := space.Run(ctx, req, c)
 	if e != nil {
 		c.send(obj{"error": workspace.Code(e)})
 		return
 	}
 	c.send(obj{"data": data})
+}
+func (c *streamSocket) readChunks(cancel context.CancelFunc) {
+	defer cancel()
+	for {
+		typ, b, e := c.ws.ReadMessage()
+		if e != nil || typ != websocket.BinaryMessage {
+			return
+		}
+		select {
+		case c.incoming <- b:
+		case <-c.ctx.Done():
+			return
+		}
+	}
 }
 func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request) {
 	init, cancel := context.WithTimeout(c.ctx, 15*time.Second)

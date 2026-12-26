@@ -24,3 +24,4 @@
 .ssh dt{color:var(--text-muted)}
 .ssh [role=alert]{padding:8px;background:var(--surface)}
 @media(max-width:640px){.ssh .fields{grid-template-columns:1fr}}
+.offlineWorkspaceTab{margin:4px 4px 4px 0;border-style:dashed;font-size:.82rem}

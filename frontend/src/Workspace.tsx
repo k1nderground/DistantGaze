@@ -12,11 +12,11 @@ import type {FileHistory as History} from './generated.ts'
 import './workspace.css'
 
 const initial:Layout={bashConsent:false,path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
-type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void}
+type Props={profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'
 const stamp=(n:number,lang:string)=>new Date(n*1000).toLocaleString(lang)
-export function Workspace({profile,remote,active,lang,disconnect}:Props){
+export function Workspace({profile,remote,active,lang,disconnect,disconnected,onDocs}:Props){
  const t=words(lang)
  const [layout,setLayout]=useState(initial)
  const [loaded,setLoaded]=useState(false)
@@ -224,7 +224,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
    {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
    <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
-   <button className="danger" onClick={()=>{if(!editorDirty.current||confirm(lang==='ru'?'Есть несохранённый код. Завершить соединение?':'Unsaved files. Disconnect?'))disconnect()}}>{t.close} SSH</button>
+   <button className="danger" disabled={disconnected} onClick={disconnect}>{disconnected?(lang==='ru'?'SSH отключён':'SSH disconnected'):t.close+' SSH'}</button>
   </div>
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
   <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
@@ -309,7 +309,7 @@ export function Workspace({profile,remote,active,lang,disconnect}:Props){
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
      <div className="bar">{(['properties','preview','transfers','bin','editor'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):t[k]}</button>)}</div>
-     <Editor remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path}/>
+     <Editor remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs}/>
      {tool==='editor'?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)

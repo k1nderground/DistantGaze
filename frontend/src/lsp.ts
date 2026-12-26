@@ -8,6 +8,7 @@ type OpenModel={model:Model,uri:string,change:IDisposable,timer:number,sentVersi
 export type RenameEdit={path:string,version?:number,edits:{range:IRange,text:string}[]}
 export type Capabilities={completionProvider?:{triggerCharacters?:string[],resolveProvider?:boolean},hoverProvider?:boolean|object,definitionProvider?:boolean|object,referencesProvider?:boolean|object,signatureHelpProvider?:{triggerCharacters?:string[]},documentFormattingProvider?:boolean|object,renameProvider?:boolean|object,positionEncoding?:string}
 const MAX=8<<20
+export const modelAuthority=(remote:Remote)=>remote.sid+'-'+remote.fingerprint.replaceAll('+','-').replaceAll('/','_').replaceAll(':','_').replaceAll('=','')
 export const lspLanguages=new Set(['python','javascript','typescript','c','cpp','rust','go','html','css','json','yaml','shell'])
 export const lspFamily=(lang:string)=>lang==='javascript'?'typescript':lang==='c'?'cpp':lang
 export const position=(p:Position)=>({line:p.lineNumber-1,character:p.column-1}) // Monaco columns are UTF-16.
@@ -121,12 +122,12 @@ export class LspSession {
   try{
    const u=monaco.Uri.parse(raw)
    if(u.scheme!=='file'||u.authority||u.query||u.fragment||!this.contains(u.path)||u.path.split('/').some(p=>p==='.'||p==='..'))return
-   return monaco.Uri.from({scheme:'dg',authority:this.remote.sid,path:u.path})
+   return monaco.Uri.from({scheme:'dg',authority:modelAuthority(this.remote),path:u.path})
   }catch{return}
  }
  owns(model:Model){return this.active&&this.models.get(fileUri(model.uri.path))?.model===model}
  attach(model:Model){
-  if(!this.active||model.uri.authority!==this.remote.sid||!this.contains(model.uri.path)||lspFamily(model.getLanguageId())!==this.language)return
+  if(!this.active||model.uri.authority!==modelAuthority(this.remote)||!this.contains(model.uri.path)||lspFamily(model.getLanguageId())!==this.language)return
   const uri=fileUri(model.uri.path)
   if(this.models.get(uri)?.model===model)return
   const version=model.getVersionId()

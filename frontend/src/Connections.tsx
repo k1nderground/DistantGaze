@@ -11,11 +11,16 @@ const empty:Config={name:'',host:'',username:'',port:22,authMode:'password',star
 const blank:Secret={password:'',key:'',passphrase:''}
 type Props={lang:'ru'|'en',portable:boolean,notify:(item:ToastItem)=>void}
 type Label=keyof typeof sshLabels.en
+type WorkspaceView={key:string,remote:Remote,profile:Profile}
+const remoteKey=(remote:Remote)=>remote.sid+'\x00'+remote.fingerprint
 export function Connections({lang,portable,notify}:Props){
  const t=sshLabels[lang]
  const notified=useRef(new Set<string>())
  const [profiles,setProfiles]=useState<Profiles>()
  const [sessions,setSessions]=useState<Remote[]>([])
+ const [workspaces,setWorkspaces]=useState<WorkspaceView[]>([])
+ const retained=useRef(new Set<string>())
+ const [offlineTab,setOfflineTab]=useState('')
  const latest=useRef({t,notify});latest.current={t,notify}
  const [selected,setSelected]=useState('')
  const [editing,setEditing]=useState<Profile|null>()
@@ -34,6 +39,8 @@ export function Connections({lang,portable,notify}:Props){
  const items=profiles?.items??[]
  const current=items.find(p=>p.id===selected)
  const tab=sessions.find(v=>v.profileId===selected&&selected!=='')
+ const liveKey=tab&&tab.fingerprint?remoteKey(tab):''
+ const activeWorkspace=(offlineTab&&workspaces.some(w=>w.key===offlineTab)?offlineTab:workspaces.some(w=>w.key===liveKey)?liveKey:workspaces.find(w=>w.profile.id===selected)?.key)??''
  useEffect(()=>setWidth(current?.width??42),[current?.id,current?.width])
  const test=sessions.find(v=>!v.profileId)
  async function refresh(){
@@ -43,6 +50,20 @@ export function Connections({lang,portable,notify}:Props){
    const [list,views]=await Promise.all([api.profiles(),api.sessions()])
    if(sequence.current!==n)return
    setProfiles(list);setSessions(views.items);setOffline(false)
+   setWorkspaces(previous=>{
+    const next=new Map<string,WorkspaceView>()
+    for(const remote of views.items){
+     if(!remote.fingerprint||(!remote.state.startsWith('ready')&&!remote.stale))continue
+     const key=remoteKey(remote),old=previous.find(w=>w.key===key),profile=old?.profile??list.items.find(p=>p.id===remote.profileId)
+     if(profile)next.set(key,{key,remote,profile})
+    }
+    for(const old of previous)if(!next.has(old.key)&&retained.current.has(old.key)){
+     // Retain the verified buffer/identity even if the SSH session disappears.
+     // A changed host key creates a separate workspace, never rebinds old code.
+     next.set(old.key,{...old,remote:{...old.remote,state:'disconnected',stale:true}})
+    }
+    return [...next.values()]
+   })
    for(const v of views.items){
     const key=v.sid+v.generation+v.state
     if(notified.current.has(key)||!['error','ready','readyLimited','tested'].includes(v.state))continue
@@ -74,7 +95,7 @@ export function Connections({lang,portable,notify}:Props){
   }finally{setBusy(false)}
  }
  function form(p?:Profile,c?:Config){
-  setEditing(p??null);setSelected('');setSecret(blank);setRemember(!!p?.remembered)
+  setEditing(p??null);setOfflineTab('');setSelected('');setSecret(blank);setRemember(!!p?.remembered)
   const draft={...empty}
   if(p)for(const k of Object.keys(empty) as (keyof Config)[])Object.assign(draft,{[k]:p[k]})
   setConfig(c??draft)
@@ -94,11 +115,11 @@ export function Connections({lang,portable,notify}:Props){
  }
  async function start(p:Profile){
   await api.connect(p.id,{expectedRevision:p.revision,credential:blank})
-  exit();setSelected(p.id)
+  exit();setOfflineTab('');setSelected(p.id)
  }
  async function select(p:Profile){
   await api.workspace(p.id,{expectedRevision:p.revision,width:p.width,close:false})
-  exit();setSelected(p.id)
+  exit();setOfflineTab('');setSelected(p.id)
  }
  async function remove(p:Profile,reset:boolean){
   const expectedRevision=p.revision
@@ -147,14 +168,17 @@ export function Connections({lang,portable,notify}:Props){
   {busy&&<span role="status">{t.wait}</span>}
   <fieldset disabled={busy||offline}>
    <div className="row tabs">
-    <button aria-pressed={!current} onClick={()=>{exit();setSelected('')}}>{messages[lang].connections}</button>
-    {items.filter(p=>p.tab).map(p=><button key={p.id} aria-pressed={p.id===selected} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button>)}
+    <button aria-pressed={!current&&!offlineTab} onClick={()=>{exit();setOfflineTab('');setSelected('')}}>{messages[lang].connections}</button>
+    {items.filter(p=>p.tab).map(p=><button key={p.id} aria-pressed={p.id===selected&&!offlineTab} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button>)}
    </div>
-   {sessions.map(r=>{
-    const p=items.find(item=>item.id===r.profileId)
-    if(!p||(!r.state.startsWith('ready')&&!r.stale))return null
-    return <div key={r.sid} hidden={selected!==r.profileId}>
-     <Workspace remote={r} profile={p} active={selected===r.profileId} lang={lang} disconnect={()=>void perform(()=>api.disconnect(r.sid,{}))}/>
+   {workspaces.filter(w=>w.remote.stale&&retained.current.has(w.key)).map(w=><button key={w.key+'-offline'} className="offlineWorkspaceTab" aria-pressed={offlineTab===w.key} onClick={()=>{exit();setSelected(w.profile.id);setOfflineTab(w.key)}}>{lang==='ru'?'Офлайн-файлы':'Offline files'} · {w.profile.name}</button>)}
+   {workspaces.map(w=>{
+    const r=w.remote,p=w.profile,visible=w.key===activeWorkspace&&!!selected
+    const exists=sessions.some(s=>s.sid===r.sid&&s.fingerprint===r.fingerprint)
+    return <div key={w.key} hidden={!visible}>
+     <Workspace remote={r} profile={p} active={visible} lang={lang} disconnected={!exists}
+      onDocs={has=>{if(has)retained.current.add(w.key);else retained.current.delete(w.key)}}
+      disconnect={()=>{if(exists)void perform(()=>api.disconnect(r.sid,{}))}}/>
     </div>
    })}
    {current?tab?.state.startsWith('ready')?null:<div className="panel selectedServer">
@@ -162,7 +186,7 @@ export function Connections({lang,portable,notify}:Props){
     <div className="form" style={{'--label-width':width+'%'} as React.CSSProperties}>
      <label>{t.width} · {width}%<input type="range" min="20" max="80" value={width} onChange={e=>setWidth(Number(e.target.value))} onBlur={()=>{if(width!==current.width)void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width,close:false}))}}/></label>
      {tab?status(tab,current.authMode):<><p>{t.disconnected}</p><button className="primary" onClick={()=>void perform(()=>start(current))}>{t.connect}</button></>}
-     {!tab&&<button onClick={()=>void perform(async()=>{await api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:true});setSelected('')})}>{t.close}</button>}
+     {!tab&&<button onClick={()=>void perform(async()=>{await api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:true});setOfflineTab('');setSelected('')})}>{t.close}</button>}
     </div>
    </div>:<>
     <details className="vault"><summary>{t.vault}</summary>
