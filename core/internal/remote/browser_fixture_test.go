@@ -315,11 +315,14 @@ func TestT34T35T43T47T48BrowserSyntheticFixture(t *testing.T) {
 		for _, pid := range strings.Fields(string(read(path.Join(group, "cgroup.procs")))) {
 			proc := path.Join("/proc", pid)
 			exe, err := files[i].ReadLink(path.Join(proc, "exe"))
-			if os.IsNotExist(err) || exe != "/usr/lib/chromium/chromium" {
+			if os.IsNotExist(err) {
 				continue
 			}
 			if err != nil {
 				t.Fatal("inspect actual Chromium executable", err)
+			}
+			if exe != "/usr/lib/chromium/chromium" {
+				continue
 			}
 			file, err := files[i].Open(path.Join(proc, "cmdline"))
 			if os.IsNotExist(err) {

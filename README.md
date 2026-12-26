@@ -78,6 +78,42 @@ settings link to revoke it. OAuth device sign-in is not configured in this
 development build; the PAT fallback is optional. Real GitHub account tests
 require a separately authorized test account.
 
+## Remote Chromium
+
+Open **＋ Chrome** within a connected workspace, create or select a profile,
+then start the remote browser. Chromium runs on the SSH server, not on the
+local machine. The canvas uses bundled noVNC 1.7.0 (no CDN). Keyboard capture,
+fit, resolution, fullscreen and explicit clipboard controls are in the tab.
+Closing or detaching the tab leaves the owned browser running; reconnect to
+it from another authorized connection to the same SSH user. Stop terminates
+only that managed session and preserves its profile. Purging a stopped profile
+requires separate confirmation.
+
+The supported agentless Linux adapter requires an unprivileged user, systemd
+user manager with D-Bus and working cgroup v2 memory/CPU controllers,
+`/usr/bin/python3` (3.9+), `/usr/lib/chromium/chromium`, Xtigervnc with private
+Unix socket support, xauth, xrandr and xprintidle; xclip enables explicit
+clipboard reads. Chromium's renderer sandbox must be demonstrably active.
+No system package installation, sudo, Docker, external graphic port or remote
+debugging server is used by DistantGaze. Other distro/browser layouts are
+not silently substituted; the tab reports missing prerequisites.
+
+One managed browser is allowed per Linux UID; 512–2048 MiB RAM and 1–2 CPU
+are enforced in a user-systemd cgroup (default 2048 MiB/2 CPU). The application
+cannot guarantee a combined server-wide quota without a coordinator and
+shows this explicitly. The independent worker stops after 30 minutes without
+X input; the tab warns in the final two minutes. If a launch was interrupted
+after the startup acceptance boundary, refresh status before retrying.
+
+The private remote `~/.distantgaze-browser/` directory contains separate
+profiles and the user's default downloads directory. **Downloads** opens it
+in the existing explorer. No profile, cookies, or website credentials are
+automatically copied locally or logged. A user can still explicitly choose
+another download destination permitted by their SSH account. Isolation is
+Linux account/UID permissions plus Chromium's own renderer sandbox; server
+administrators and processes running as that same UID are not a separate
+confidentiality boundary.
+
 Unlock the vault before choosing to remember credentials. System mode uses
 the OS credential store. In portable mode the first unlock creates a master
 password. Losing it prevents recovery. Leave storage disabled to enter
