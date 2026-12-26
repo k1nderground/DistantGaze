@@ -1,0 +1,47 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {decodeText,encodeText,editorLanguage} from '../src/editorEncoding.ts'
+import {findWords} from '../src/spellWords.ts'
+import nspell from 'nspell'
+
+test('T17 roundtrip UTF-8/UTF-16 BOM, emoji, Cyrillic and all supported line endings',()=>{
+ for(const encoding of ['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE']){
+  for(const eol of ['LF','CRLF','CR']){
+   const text='Здравствуй, 😀!\nsecond\n'
+   const raw=encodeText(text,{encoding,eol})
+   const result=decodeText(raw)
+   assert.equal(result.text,text)
+   assert.deepEqual(result.format,{encoding,eol})
+   assert.deepEqual(encodeText(result.text,result.format),raw)
+  }
+ }
+})
+test('T17 unsupported encoding, binary and mixed line endings never silently convert',()=>{
+ assert.throws(()=>decodeText(Uint8Array.from([0xff,0xff])),/UNSUPPORTED_ENCODING/)
+ assert.throws(()=>decodeText(Uint8Array.from([65,0,66])),/BINARY/)
+ assert.throws(()=>decodeText(Uint8Array.from([0xff,0xfe,65])),/UNSUPPORTED_ENCODING/)
+ const mixed=decodeText(new TextEncoder().encode('a\r\nb\nc\r'))
+ assert.equal(mixed.format.eol,'mixed')
+ assert.throws(()=>encodeText(mixed.text,mixed.format),/MIXED_EOL/)
+})
+test('T19 language mappings and local Russian/English spelling',()=>{
+ for(const [path,lang] of Object.entries({'test.py':'python','app.ts':'typescript','app.js':'javascript','code.cpp':'cpp','code.c':'c','lib.rs':'rust','main.go':'go','a.html':'html','a.css':'css','a.json':'json','a.yaml':'yaml','run.sh':'shell','README.md':'markdown'}))assert.equal(editorLanguage(path),lang)
+ const words=findWords([{line:7,column:5,text:'Hello Привет foo_bar camelCase ABC test123 writting'}])
+ assert.deepEqual(words.map(w=>w.word),['Hello','Привет','writting'])
+ assert.equal(words[0].column,5)
+ const dictionaries=Object.fromEntries(['en','ru'].map(lang=>{
+  const aff=readFileSync(new URL('../node_modules/dictionary-'+lang+'/index.aff',import.meta.url),'utf8')
+  const dic=readFileSync(new URL('../node_modules/dictionary-'+lang+'/index.dic',import.meta.url),'utf8')
+  return [lang,nspell(aff,dic)]
+ }))
+ assert.equal(dictionaries.en.correct('hello'),true)
+ assert.equal(dictionaries.ru.correct('привет'),true)
+ assert.equal(dictionaries.en.correct('zzzzmisspelt'),false)
+ assert.equal(dictionaries.ru.correct('фффприввет'),false)
+})
+test('T17-19 generated stream contract lists editor, draft and LSP actions',()=>{
+ const spec=JSON.parse(readFileSync(new URL('../../contracts/openapi.json',import.meta.url)))
+ const actions=spec.components.schemas.StreamRequest.properties.action.enum
+ for(const op of ['editor-open','editor-save','draft-list','draft-open','draft-put','draft-delete','lsp'])assert.ok(actions.includes(op))
+})
