@@ -212,10 +212,10 @@ func (d *engine) change(q *DockerRequest) error {
 			if e := d.verifyPath(q.File, true); e != nil {
 				return e
 			}
-			_, e := d.cli("build", "--tag", q.Image, q.File)
+			_, e := d.invoke(nil, true, "build", "--tag", q.Image, q.File)
 			return e
 		}
-		_, e := d.cli("pull", q.Image)
+		_, e := d.invoke(nil, true, "pull", q.Image)
 		return e
 	}
 	if !dockerID.MatchString(id) {

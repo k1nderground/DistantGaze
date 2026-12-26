@@ -38,15 +38,22 @@ func dockerSocket(endpoint, uid string) string {
 }
 
 type engine struct {
-	s                     *Space
-	ctx                   context.Context
-	socket, api, identity string
+	s                                       *Space
+	ctx                                     context.Context
+	socket, api, identity, daemonID, plugin string
+	stream                                  Stream
 }
 
 func (d *engine) command(args ...string) string {
-	cmd := "unset DOCKER_CONTEXT DOCKER_HOST DOCKER_API_VERSION DOCKER_TLS_VERIFY DOCKER_CERT_PATH; exec docker"
-	if d.socket != "" {
-		cmd += " --host " + quote(d.socket)
+	cmd := "cd / && exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=" + quote(d.s.home) + " LANG=C.UTF-8"
+	if args[0] == "compose" {
+		cmd += " DOCKER_HOST=" + quote(d.socket) + " COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_ANSI=never BUILDKIT_PROGRESS=plain " + quote(d.plugin)
+		args = args[1:]
+	} else {
+		cmd += " BUILDKIT_PROGRESS=plain /usr/bin/docker"
+		if d.socket != "" {
+			cmd += " --host " + quote(d.socket)
+		}
 	}
 	for _, arg := range args {
 		cmd += " " + quote(arg)
@@ -54,6 +61,12 @@ func (d *engine) command(args ...string) string {
 	return cmd
 }
 func (d *engine) cli(args ...string) ([]byte, error) {
+	return d.invoke(nil, false, args...)
+}
+func (d *engine) invoke(input []byte, progress bool, args ...string) ([]byte, error) {
+	if args[0] == "compose" && d.plugin == "" {
+		return nil, dockerCompose
+	}
 	ch, e := d.s.ssh.NewSession()
 	if e != nil {
 		return nil, e
@@ -64,6 +77,14 @@ func (d *engine) cli(args ...string) ([]byte, error) {
 	out, stderr := &capWriter{limit: 2 << 20}, &capWriter{limit: 4096}
 	ch.Stdout = out
 	ch.Stderr = stderr
+	if input != nil {
+		ch.Stdin = bytes.NewReader(input)
+	}
+	if progress && d.stream != nil {
+		p := &dockerProgress{stream: d.stream, cancel: func() { ch.Close() }}
+		ch.Stdout = &progressWriter{p: p}
+		ch.Stderr = &progressWriter{p: p}
+	}
 	e = ch.Run(d.command(args...))
 	var status *int
 	if e == nil {
@@ -75,6 +96,9 @@ func (d *engine) cli(args ...string) ([]byte, error) {
 	}
 	d.s.log("Docker", "docker "+args[0], e, status)
 	if d.ctx.Err() != nil {
+		if progress {
+			return nil, dockerUnknown
+		}
 		return nil, d.ctx.Err()
 	}
 	if status != nil && *status == 127 {
@@ -174,6 +198,9 @@ func (s *Space) dockerEngine(ctx context.Context, q *DockerRequest) (*engine, er
 		return nil, Invalid
 	}
 	d := &engine{s: s, ctx: ctx}
+	if err := d.trustedTools(); err != nil {
+		return nil, err
+	}
 	raw, e := d.cli("context", "inspect", "--format", "{{.Endpoints.docker.Host}}", q.Context)
 	if e != nil {
 		return nil, e
@@ -197,6 +224,7 @@ func (s *Space) dockerEngine(ctx context.Context, q *DockerRequest) (*engine, er
 	if info.ID == "" {
 		return nil, Unsupported
 	}
+	d.daemonID = info.ID
 	d.identity = hash(strings.Join([]string{s.scope, q.Context, d.socket, info.ID}, "\x00"))
 	if q.Daemon != d.identity && q.Op != "inventory" {
 		return nil, Conflict
@@ -210,6 +238,9 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, e
 	}
 	if q.Op == "contexts" {
 		d := &engine{s: s, ctx: ctx}
+		if err := d.trustedTools(); err != nil {
+			return nil, err
+		}
 		b, e := d.cli("context", "ls", "--format", "{{.Name}}")
 		if e != nil {
 			return nil, e
@@ -265,11 +296,19 @@ func (s *Space) dockerRun(ctx context.Context, r Request, stream Stream) (any, e
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	gate := daemonGate(d.daemonID)
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	// Re-resolve after the writer queue: the context may have been repointed.
 	d, e = s.dockerEngine(ctx, q)
 	if e != nil {
 		return nil, e
 	}
+	d.stream = stream
 	snapshot, e := d.inventory()
 	if e != nil {
 		return nil, e
