@@ -1,3 +1,4 @@
+import {Connections} from './Connections.tsx'
 import {createRoot} from 'react-dom/client'
 import {useEffect,useRef,useState} from 'react'
 import {api,connect,snapshot,subscribe,type Snapshot} from './api.ts'
@@ -97,16 +98,10 @@ function App(){
    {!data&&(state==='load'||state==='auth'||state==='stopped')&&<section className="panel" role="status">
     <h1>{t[state]}</h1>{state==='auth'&&<p>{t.launch}</p>}
    </section>}
-   {data&&settings&&(page==='connections'?<section className="panel">
-    <h1>{t.connections}</h1>
-    <div className="empty">
-     <svg width="46" height="46" viewBox="0 0 48 48" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-      {[6,26].map(y=><g key={y}><rect x="4" y={y} width="40" height="15" rx="4"/><circle cx="12" cy={y+7.5} r="1.5"/><path d={`M27 ${y+7.5}h10`}/></g>)}
-     </svg>
-     <h2>{t.empty}</h2><p>{t.hint}</p>
-     <button className="primary" onClick={()=>setPage('settings')}>{t.settings}</button>
-    </div>
-   </section>:<div className="workspace">
+   {data&&settings&&<div className="sshRoot" hidden={page!=='connections'}>
+    <Connections lang={lang} portable={settings.storage==='portable'} notify={item=>setToasts(items=>[...items,item])}/>
+   </div>}
+   {data&&settings&&page!=='connections'&&(<div className="workspace">
     <button onClick={()=>setPage('connections')}>← {t.back}</button>
     {page==='settings'?<div className="panel">
      <h1>{t.settings}</h1>

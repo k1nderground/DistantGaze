@@ -27,8 +27,8 @@ type Manager struct {
 func New(root context.Context, db *store.Store, publish func(Job)) *Manager {
 	return &Manager{root: root, db: db, publish: publish, active: make(map[string]context.CancelFunc)}
 }
-func Scoped(ctx context.Context, db *store.Store, owner string) *Manager {
-	m := New(ctx, db, func(Job) {})
+func Scoped(ctx context.Context, db *store.Store, owner string, publish func(Job)) *Manager {
+	m := New(ctx, db, publish)
 	m.owner = owner
 	return m
 }

@@ -1,0 +1,26 @@
+.sshRoot{width:min(100%,48rem)}
+.ssh fieldset{padding:0;margin:0;min-width:0;border:none}
+.ssh .panel{width:100%;margin:0 auto}
+.ssh .tabs{justify-content:flex-start;gap:4px;margin-bottom:12px}
+.ssh .tabs button{overflow-wrap:anywhere;max-width:100%}
+.ssh .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.ssh .fields details,.ssh .fields p{grid-column:1/-1}
+.ssh summary{cursor:pointer;padding:6px;color:var(--action);min-height:32px}
+.ssh input,.ssh select{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:5px 8px;min-height:32px;font:inherit;width:100%;min-width:0}
+.ssh input[type=checkbox]{width:18px;accent-color:var(--action)}
+.ssh label{align-content:start;justify-content:flex-start;gap:4px}
+.ssh details label{margin-bottom:8px}
+.ssh .form h1{padding:0 0 12px}
+.ssh .vault,.ssh .import,.ssh .servers{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 12px;margin:8px 0}
+.ssh .servers{padding:16px}
+.ssh .entry{padding:12px 0}
+.ssh .entry div{flex:1}
+.ssh .entry button{margin:0}
+.ssh .remote{display:grid;gap:12px;overflow-wrap:anywhere}
+.ssh .test{padding:16px;margin-top:12px}
+.ssh dl{margin:0}
+.ssh dl div{display:grid;grid-template-columns:var(--label-width,42%) 1fr;padding:6px;border-bottom:1px solid var(--border)}
+.ssh dd{margin:0}
+.ssh dt{color:var(--text-muted)}
+.ssh [role=alert]{padding:8px;background:var(--surface)}
+@media(max-width:640px){.ssh .fields{grid-template-columns:1fr}}

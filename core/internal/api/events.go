@@ -9,6 +9,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+type ownedJob struct {
+	owner string
+	job   any
+}
 type event struct {
 	seq  int64
 	at   time.Time
@@ -162,6 +166,13 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request, a *session) {
 		batch, changed := b.since(&c)
 		for _, e := range batch {
 			kind, data := e.kind, e.data
+			if v, ok := data.(ownedJob); ok {
+				if v.owner == a.owner {
+					data = v.job
+				} else {
+					kind, data = "heartbeat", obj{}
+				}
+			}
 			if !allowed[kind] && kind != "resync.required" {
 				kind, data = "heartbeat", obj{}
 			}

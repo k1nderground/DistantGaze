@@ -126,7 +126,7 @@ func (s *Server) authenticate(r *http.Request, ticket string) (string, *session)
 			ctx, cancel := context.WithCancel(s.root)
 			a = &session{csrf: identity.Token(), expiry: now.Add(12 * time.Hour), ctx: ctx, revoke: cancel}
 			a.owner = identity.ID()
-			a.jobs = jobs.Scoped(ctx, s.db, a.owner)
+			a.jobs = jobs.Scoped(ctx, s.db, a.owner, func(j jobs.Job) { s.events.publish("job.updated", ownedJob{a.owner, j}) })
 			a.started = map[string]bool{}
 			s.sessions[id] = a
 		}
