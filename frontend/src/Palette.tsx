@@ -1,10 +1,6 @@
 import {useEffect,useId,useRef,useState,type RefObject} from 'react'
 export type PaletteAction={id:string,label:string,group:string,run:()=>void,disabled?:string,hint?:string}
-// Application shortcuts never consume an embedded remote terminal/editor or
-// RFB keystroke. The visible toolbar button is the universal fallback.
-export function allowsPaletteShortcut(e:Pick<KeyboardEvent,'key'|'shiftKey'|'ctrlKey'|'metaKey'|'altKey'|'isComposing'|'defaultPrevented'>,target:Element|null){
- return !e.defaultPrevented&&!e.isComposing&&!e.altKey&&e.shiftKey&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='p'&&!target?.closest('.xterm,.monaco-editor,.remoteEditor,.browserPane,.remoteBrowser,.remoteChrome,.rfbScreen,[contenteditable=true],dialog')
-}
+import {allowsPaletteShortcut} from './paletteScope.ts'
 export function Palette({actions,lang,active,owner}:{actions:PaletteAction[],lang:'ru'|'en',active:boolean,owner:RefObject<HTMLDivElement|null>}){
  const l=(ru:string,en:string)=>lang==='ru'?ru:en
  const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[cursor,setCursor]=useState(0)

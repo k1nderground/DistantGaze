@@ -3,6 +3,7 @@ import {run,ref,join,parent,type Sink} from './files.ts'
 import type {Entry,Remote,TransferInfo,TransferList,TransferRequest,TransferInspect,FileConfirmation} from './generated.ts'
 import {type Words,message} from './words.ts'
 import {attachment} from './attachment.ts'
+import {eligibleTransfers,transferReceipt} from './transferPlan.ts'
 type Handle={createWritable:()=>Promise<Sink>}
 type Source={file?:File,entry?:Entry,handle?:Handle,token?:string}
 type Progress={bytes:number,rate:number,verifying?:boolean}
@@ -23,6 +24,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
  const [progress,setProgress]=useState<Record<string,Progress>>({}),[localErrors,localError]=useState<Record<string,string>>({})
  const [retry,setRetry]=useState<Retry>(),[revision,wake]=useState(0)
  const sources=useRef(new Map<string,Source>()),running=useRef(new Map<string,AbortController>())
+ const blocked=useRef(new Set<string>())
  const serial=useRef(0),accepted=useRef(0),dialog=useRef<HTMLDialogElement>(null),modalId=useId(),mounted=useRef(true)
  const modalScope=useRef('')
  const isCurrent=(s=scope)=>mounted.current&&current.current.scope===s&&current.current.ready
@@ -44,7 +46,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
  function upload(dir:string,files:FileList){const batch=Array.from(files);void(async()=>{for(const file of batch){if(!isCurrent())break;try{if(!leaf(file.name))throw Error('INVALID');await enqueue(join(dir,file.name),{file})}catch(e){report(message(t,e));break}}})()}
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
  useEffect(()=>{
-  const owned=running.current;return()=>{for(const a of owned.values())a.abort();owned.clear();sources.current.clear();setProgress({});localError({});setRetry(undefined)}
+  const owned=running.current;return()=>{for(const a of owned.values())a.abort();owned.clear();sources.current.clear();blocked.current.clear();setProgress({});localError({});setRetry(undefined)}
  },[scope,ready])
  useEffect(()=>{
   if(!ready)return
@@ -54,9 +56,8 @@ export function useTransfers({remote,t,refresh,report}:Props){
  },[scope,ready])
  useEffect(()=>{
   if(!ready||data!==snapshot.data)return
-  for(const task of data.items){
-   if(task.state!=='queued'||running.current.has(task.id)||running.current.size>=data.parallel)continue
-   const source=sources.current.get(task.id);if(!source||localErrors[task.id])continue
+  for(const task of eligibleTransfers(data.items,sources.current,running.current,blocked.current,data.parallel)){
+   const source=sources.current.get(task.id)!
    const abort=new AbortController(),id=task.id;running.current.set(id,abort)
    updateLocal(id,'');const start=performance.now();let last=0
    const measured=(n:number)=>{const now=performance.now();if(now-last>125||n===task.size){last=now;setPatch(id,{bytes:n,rate:Math.round(n*1000/Math.max(1,now-start)),verifying:n===task.size})}}
@@ -65,12 +66,12 @@ export function useTransfers({remote,t,refresh,report}:Props){
      if(source.file){await run(remote,{action:'upload',path:task.path,size:task.size,transferId:id,token:source.token??''},{file:source.file,signal:abort.signal,progress:measured});if(isCurrent())refresh()}
      else if(source.entry){if(source.handle){sink=await source.handle.createWritable();await run(remote,{action:'download',...ref(source.entry),size:task.size,transferId:id},{sink,signal:abort.signal,progress:measured});await sink.close()}else await attachment(remote,source.entry,abort.signal,measured,()=>setPatch(id,{bytes:0,rate:0,verifying:true}),id)}
      if(isCurrent())sources.current.delete(id)
-    }catch(e){await sink?.abort().catch(()=>{});updateLocal(id,text(e));if(source.file&&isCurrent())refresh()}
+    }catch(e){if(isCurrent())blocked.current.add(id);await sink?.abort().catch(()=>{});updateLocal(id,text(e));if(source.file&&isCurrent())refresh()}
     finally{if(isCurrent()){running.current.delete(id);await sync();wake(x=>x+1)}}
    })()
   }
  },[snapshot,revision,scope,ready])
- async function control(arg:TransferRequest){try{accept(await action<TransferList>(arg));if(arg.op==='forget'&&arg.id){sources.current.delete(arg.id);updateLocal(arg.id,'')}}catch(e){if(isCurrent())report(message(t,e))}}
+ async function control(arg:TransferRequest){try{accept(await action<TransferList>(arg));if(arg.op==='forget'&&arg.id){sources.current.delete(arg.id);blocked.current.delete(arg.id);updateLocal(arg.id,'')}}catch(e){if(isCurrent())report(message(t,e))}}
  async function openRetry(task:TransferInfo){
   modalScope.current=scope;const source=sources.current.get(task.id)??{}
   const next:Retry={task,source,choice:'restart',name:task.path.split('/').pop()!,busy:true,error:''};setRetry(next)
@@ -93,7 +94,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
    if(!isCurrent())return
    const result=await action<TransferList>({op:'retry',id:r.task.id,expected:r.task.state,direction:r.task.direction,path,size,version,confirm:true})
    if(!isCurrent())return
-   sources.current.set(r.task.id,source);updateLocal(r.task.id,'');setProgress(old=>{const n={...old};delete n[r.task.id];return n});setRetry(undefined);accept(result);wake(x=>x+1)
+   sources.current.set(r.task.id,source);blocked.current.delete(r.task.id);updateLocal(r.task.id,'');setProgress(old=>{const n={...old};delete n[r.task.id];return n});setRetry(undefined);accept(result);wake(x=>x+1)
   }catch(e){if(isCurrent())setRetry(old=>old?{...old,busy:false,error:text(e)}:old)}
  }
  const panel=<div className="queue transferQueue">
@@ -101,11 +102,12 @@ export function useTransfers({remote,t,refresh,report}:Props){
   <p className="muted">{l('Очередь сохраняется для этого аккаунта. Передачи допускаются в порядке запросов; загрузки пишутся по очереди (активная может ждать предыдущую запись). Возобновление с позиции не поддерживается. Неизвестный результат требует проверки.','Queue metadata is saved for this account. Files are admitted in request order; uploads serialize writes (a running upload may wait for the previous write). Byte-offset resume is unavailable. Reconcile unknown results before retrying.')}</p>
   {!data.items.length?t.none:data.items.map(x=>{
    const pending=active(x),p=progress[x.id],n=pending?Math.max(x.bytes,p?.bytes??0):x.bytes,rate=pending?p?.rate??0:0,eta=rate>0?Math.ceil(Math.max(0,x.size-n)/rate):null
-   const sourceError=localErrors[x.id],status=x.state==='succeeded'&&sourceError?l('Передано сервером, локальная запись не подтверждена','Server delivered; local save not confirmed'):x.state==='succeeded'&&x.direction==='download'?t.delivered:labels[x.state]
+   const sourceError=localErrors[x.id],receipt=transferReceipt(x,sourceError),status=receipt==='local-failed'?l('Передано сервером, локальная запись не подтверждена','Server delivered; local save not confirmed'):receipt==='delivered'?t.delivered:labels[x.state]
    return <div className="transfer" key={x.id}><strong>{x.direction==='upload'?'↑':'↓'} {x.path.split('/').pop()}</strong> · {status}<small className="transferPath" title={x.path}>{x.path}</small>
     <progress max={Math.max(1,x.size)} value={x.size===0&&x.state==='succeeded'?1:n}/><small>{n.toLocaleString()} / {x.size.toLocaleString()} B{rate>0?' · '+rate.toLocaleString()+' '+t.speed:''}{eta!==null&&eta>0?' · ~'+eta+' s':''}{p?.verifying&&pending?' · '+t.verifying:''}</small>
     {x.sha256&&<small className="transferPath" title={x.sha256}>SHA-256 · {x.sha256}</small>}{(sourceError||x.code&&x.code!=='DELIVERED')&&<small role="status">{message(t,sourceError||x.code)}</small>}
     {x.state==='unknown'&&<small>{l('Файл мог быть записан. Проверьте назначение перед повтором.','The file may have been written. Check the destination before retrying.')}</small>}
+    {x.state==='queued'&&sourceError&&<small>{l('Передача не началась. Отмените очередь, затем выберите «Повторить».','Transfer did not start. Cancel the queued item, then choose Retry.')}</small>}
     {x.state==='queued'&&!sources.current.has(x.id)&&<small>{l('Этот вид не имеет исходного локального файла. Отмените и снова выберите файл для повтора.','This view has no local source. Cancel and select the file again to retry.')}</small>}
     <div className="bar">{pending?<button disabled={!ready||x.state==='cancel_requested'} onClick={()=>{void control({op:'cancel',id:x.id}).then(()=>running.current.get(x.id)?.abort())}}>{t.cancel}</button>:<>{(x.state!=='succeeded'||x.direction==='download')&&<button disabled={!ready} onClick={()=>void openRetry(x)}>{t.retry}</button>}{x.state!=='skipped'&&x.state!=='succeeded'&&<button disabled={!ready} onClick={()=>void control({op:'skip',id:x.id})}>{t.skip}</button>}<button disabled={!ready} onClick={()=>void control({op:'forget',id:x.id})}>{t.close}</button></>}</div></div>
   })}

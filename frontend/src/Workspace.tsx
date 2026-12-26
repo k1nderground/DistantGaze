@@ -28,7 +28,7 @@ const stamp=(n:number,lang:string)=>new Date(n*1000).toLocaleString(lang)
 export function Workspace({density,profile,remote,active,lang,disconnect,disconnected,onDocs}:Props){
  const t=words(lang)
  const [layout,setLayout]=useState(initial)
- const [loaded,setLoaded]=useState(false),[pendingSnapshot,setPendingSnapshot]=useState<Layout>(),[restoring,setRestoring]=useState(false),[snapshotConflict,setSnapshotConflict]=useState(false)
+ const [loaded,setLoaded]=useState(false),[pendingSnapshot,setPendingSnapshot]=useState<Layout>(),[restoring,setRestoring]=useState(false),[snapshotConflict,setSnapshotConflict]=useState(false),[snapshotPaused,setSnapshotPaused]=useState(false)
  const snapshotRevision=useRef(0),savedSnapshot=useRef(''),snapshotFlight=useRef(false),restoreSerial=useRef(0)
  const [snapshotTick,bumpSnapshot]=useState(0),[restoreEditor,setRestoreEditor]=useState<{id:number,editors:LayoutEditor[],active:string}>(),[restoreConsole,setRestoreConsole]=useState<{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number}>()
  const [toolMeta,setToolMeta]=useState<Record<string,LayoutTool>>({})
@@ -117,7 +117,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const currentScope=useRef(snapshotScope);currentScope.current=snapshotScope
  async function readSnapshot(signal?:AbortSignal){
   const scope=snapshotScope, r=current.current
-  setLoaded(false);setPendingSnapshot(undefined);setSnapshotConflict(false);savedSnapshot.current=''
+  setLoaded(false);setPendingSnapshot(undefined);setSnapshotConflict(false);setSnapshotPaused(false);savedSnapshot.current=''
   try{const state=await run<Partial<Layout>>(r,{action:'load'},{signal});if(signal?.aborted||currentScope.current!==scope)return
    snapshotRevision.current=state.revision??0
    if(state.path){setPendingSnapshot({...initial,...state});return}
@@ -150,7 +150,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    const ok=await refresh(saved.path);if(currentScope.current!==scope)return
    if(!ok){await refresh('');if(currentScope.current===scope)setError(lang==='ru'?'Сохранённая папка недоступна; открыт начальный каталог.':'Saved directory unavailable; opened starting directory.')}
    if(!editors.length)setRestoring(false)
-  }else{await refresh(currentLayout.current.path||'');if(currentScope.current!==scope)return;setRestoring(false)}
+  }else{setSnapshotPaused(true);await refresh(currentLayout.current.path||'');if(currentScope.current!==scope)return;setRestoring(false)}
   if(currentScope.current===scope)setLoaded(true)
  }
  useEffect(()=>{
@@ -160,17 +160,17 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  },[ready,active,loaded,busy,results,refresh])
  const snapshotValue:Layout={...layout,schemaVersion:2,revision:0,browserTabs:browsers.length,focus,collapsed,tool,tools:[...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
  const snapshotKey=JSON.stringify(snapshotValue),latestSnapshot=useRef(snapshotKey);latestSnapshot.current=snapshotKey
- async function persistSnapshot(){
-  if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
+ async function persistSnapshot(manual=false){
+  if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused&&!manual||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
   const scope=snapshotScope,r=current.current,key=snapshotKey; snapshotFlight.current=true
-  try{const v=await run<{revision:number}>(r,{action:'save',layout:{...snapshotValue,revision:snapshotRevision.current}});if(currentScope.current!==scope)return;snapshotRevision.current=v.revision;savedSnapshot.current=key}
+  try{const v=await run<{revision:number}>(r,{action:'save',layout:{...snapshotValue,revision:snapshotRevision.current}});if(currentScope.current!==scope)return;snapshotRevision.current=v.revision;savedSnapshot.current=key;if(manual)setSnapshotPaused(false)}
   catch(e){if(currentScope.current===scope){setSnapshotConflict(true);setError(message(t,e))}}
   finally{snapshotFlight.current=false;if(currentScope.current===scope&&latestSnapshot.current!==key)bumpSnapshot(n=>n+1)}
  }
  useEffect(()=>{
-  if(!loaded||!path||!ready||restoring||snapshotConflict)return
+  if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused)return
   const id=setTimeout(()=>void persistSnapshot(),650);return()=>clearTimeout(id)
- },[snapshotKey,loaded,ready,restoring,snapshotConflict,snapshotTick])
+ },[snapshotKey,loaded,ready,restoring,snapshotConflict,snapshotPaused,snapshotTick])
  useEffect(()=>{
   if(!viewport.current)return
   const obs=new ResizeObserver(([r])=>setBounds([r.contentRect.width,r.contentRect.height]))
@@ -324,7 +324,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   {id:'undo',group:t.files,label:t.undo,run:()=>simple('undo'),disabled:unavailable||(!history.undo?t.none:undefined)},
   {id:'redo',group:t.files,label:t.redo,run:()=>simple('redo'),disabled:unavailable||(!history.redo?t.none:undefined)},
   {id:'terminal',group:t.terminal,label:t.here,run:()=>terminal(target),disabled:unavailable},
-  {id:'save-workspace',group:L('Пространство','Workspace'),label:L('Сохранить пространство','Save workspace'),run:()=>void persistSnapshot(),disabled:unavailable||(snapshotConflict?t.CONFLICT:undefined)},
+  {id:'save-workspace',group:L('Пространство','Workspace'),label:L('Сохранить пространство','Save workspace'),run:()=>void persistSnapshot(true),disabled:unavailable||(snapshotConflict?t.CONFLICT:undefined)},
   {id:'normal',group:L('Пространство','Workspace'),label:t.normal,run:()=>{setFocus('');collapse('')}},
   {id:'maximize-explorer',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.explorer,run:()=>{setFocus('explorer');collapse('')}},
   {id:'maximize-terminal',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.terminal,run:()=>{setFocus('terminal');collapse('')}},
@@ -341,11 +341,12 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
    {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
-   <button disabled={!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot()}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
+   <button disabled={!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot(true)}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
    <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
    <button className="danger" disabled={disconnected} onClick={disconnect}>{disconnected?(lang==='ru'?'SSH отключён':'SSH disconnected'):t.close+' SSH'}</button>
   </div>
   {pendingSnapshot&&<div className="snapshotBanner" role="status"><div><strong>{lang==='ru'?'Восстановить рабочее пространство?':'Restore workspace?'}</strong><small>{pendingSnapshot.path} · {pendingSnapshot.editors?.length??0} {lang==='ru'?'файлов':'files'} · {pendingSnapshot.terminals?.length??0} {lang==='ru'?'терминалов (без запуска)':'terminal descriptors (not started)'}</small></div><button onClick={()=>void applySnapshot(true)}>{t.restore}</button><button onClick={()=>void applySnapshot(false)}>{lang==='ru'?'Продолжить без восстановления':'Continue without restoring'}</button></div>}
+  {snapshotPaused&&<div className="snapshotBanner"><span>{lang==='ru'?'Прежний снимок сохранён. Нажмите «Сохранить пространство», только если хотите его заменить. Защищённые черновики остаются в хранилище.':'Previous snapshot is retained. Use Save workspace only to replace it. Protected drafts stay in the vault.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.restore}</button></div>}
   {snapshotConflict&&<div className="snapshotBanner"><span>{lang==='ru'?'Снимок не сохранён. Проверьте текущую версию.':'Snapshot not saved. Check the current version.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.reload}</button></div>}
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
   <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
