@@ -150,22 +150,29 @@ func (s *Space) browser(ctx context.Context, r Request) (result any, err error) 
 	if e = read(); e != nil {
 		return nil, e
 	}
+	accepted := false
 	if r.Mode == "start" {
 		if !v.Ready || ctx.Err() != nil {
 			return nil, context.Canceled
 		}
+		// Sending accept is the remote commit boundary. A lost reply no
+		// longer proves cancellation; reconcile by fetching owned status.
 		if _, e = io.WriteString(in, "accept\n"); e != nil {
-			return nil, e
+			return nil, policyError("BROWSER_UNKNOWN")
 		}
+		accepted = true
 		v = browserResponse{}
 		if e = read(); e != nil {
-			return nil, e
+			return nil, policyError("BROWSER_UNKNOWN")
 		}
 		if v.Session != r.Dest || v.Profile != r.Query {
-			return nil, Conflict
+			return nil, policyError("BROWSER_UNKNOWN")
 		}
 	}
 	if e = ch.Wait(); e != nil {
+		if accepted {
+			return nil, policyError("BROWSER_UNKNOWN")
+		}
 		return nil, e
 	}
 	if r.Mode == "clipboard" {
@@ -179,8 +186,15 @@ func (s *Space) browser(ctx context.Context, r Request) (result any, err error) 
 		s.mu.Lock()
 		s.purge = confirmation{hash(r.Query + "\x00" + v.Revision + "\x00" + v.Token), time.Now().Add(time.Minute)}
 		s.mu.Unlock()
-	} else if v.UID != s.uid || v.Downloads != s.home+"/.distantgaze-browser/downloads" || len(v.Profiles) > 32 || v.Session != "" && (!legacyID.MatchString(v.Session) || !profileName.MatchString(v.Profile)) {
-		return nil, Unsafe
+	} else {
+		if v.UID != s.uid || v.Downloads != s.home+"/.distantgaze-browser/downloads" || len(v.Profiles) > 32 || v.Session != "" && (!legacyID.MatchString(v.Session) || !profileName.MatchString(v.Profile)) {
+			return nil, Unsafe
+		}
+		for _, name := range v.Profiles {
+			if !profileName.MatchString(name) {
+				return nil, Unsafe
+			}
+		}
 	}
 	return v, nil
 }

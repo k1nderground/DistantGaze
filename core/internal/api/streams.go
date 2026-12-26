@@ -171,11 +171,11 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 			if err == nil {
 				result, err = space.Run(work, req, c)
 			}
-			if work.Err() != nil && err != nil && workspace.Code(err) != "DOCKER_UNKNOWN" {
+			if work.Err() != nil && err != nil && workspace.Code(err) != "DOCKER_UNKNOWN" && workspace.Code(err) != "BROWSER_UNKNOWN" {
 				err = context.Canceled
 			}
 			done <- outcome{result, err}
-			if workspace.Code(err) == "DOCKER_UNKNOWN" {
+			if workspace.Code(err) == "DOCKER_UNKNOWN" || workspace.Code(err) == "BROWSER_UNKNOWN" {
 				return context.DeadlineExceeded
 			}
 			return err

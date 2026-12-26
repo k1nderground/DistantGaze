@@ -27,7 +27,8 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
   LIMIT:l('Проверьте доступную память и делегирование CPU и RAM в cgroup v2','Check free memory and delegation of cgroup v2 CPU and memory controllers'),
   CONFLICT:l('Состояние изменилось. Обновите список.','State changed. Refresh the list.'),
   DENIED:l('Требуется собственный непривилегированный аккаунт','Use your own unprivileged account'),
-  CANCELED:l('Запуск отменён. Проверьте состояние сессии.','Start canceled. Check session status.'),
+  CANCELED:l('Запуск прерван. Обновите состояние, чтобы проверить, завершился ли запуск.','Start interrupted. Refresh status to check whether launch completed.'),
+  BROWSER_UNKNOWN:l('Результат запуска неизвестен. Обновите состояние перед повтором.','Launch outcome unknown. Refresh status before retrying.'),
   DISCONNECTED:l('Связь потеряна','Disconnected')
  }
  useEffect(()=>{
@@ -61,6 +62,8 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
     v.focusOnClick=false
     v.scaleViewport=true
     v.addEventListener('connect',()=>{if(!disposed){connected(true);status('');error('')}})
+    v.addEventListener('disconnect',()=>{if(!disposed){connected(false);attach('');error('DISCONNECTED')}})
+    v.addEventListener('securityfailure',()=>{if(!disposed){connected(false);attach('');error('DENIED')}})
    },{once:true})
    channel.addEventListener('close',()=>{if(!disposed){attach('');error('DISCONNECTED')}})
   }).catch(()=>{if(!disposed)error('DISCONNECTED')})
@@ -122,7 +125,7 @@ export function BrowserPane({remote,profile,lang,show,go,close}:Props){
    <button aria-pressed={fit} onClick={()=>scale(!fit)}>{l('Вписать','Fit')}</button>
    <button onClick={()=>void (document.fullscreenElement?document.exitFullscreen():pane.current?.requestFullscreen())}>{l('На весь экран','Fullscreen')}</button>
    <button aria-pressed={keyboard} onClick={()=>capture(!keyboard)}>{l('Клавиатура','Keyboard')}</button>
-   <button onClick={()=>{const text=prompt(l('Передать текст в удалённый буфер','Send text to remote clipboard'));if(text)client.current?.clipboardPasteFrom(text.slice(0,16384))}}>{l('Вставить','Paste')}</button>
+   <button onClick={()=>{const text=prompt(l('Передать текст в удалённый буфер','Send text to remote clipboard'));if(text){if(new TextEncoder().encode(text).length>16384)error('LIMIT');else client.current?.clipboardPasteFrom(text)}}}>{l('Вставить','Paste')}</button>
    <button onClick={()=>{if(state)void run<{text:string}>(remote,{action:'browser',mode:'clipboard',query:state.profile,dest:state.session}).then(({text})=>{if(text)void navigator.clipboard.writeText(text).catch(()=>prompt(l('Скопируйте вручную','Copy manually'),text));else error(l('Буфер пуст','Clipboard empty'))}).catch(e=>error(e.message))}}>{l('Копировать','Copy')}</button>
   </div>}
   <div ref={screen} className="rfbScreen"/>
