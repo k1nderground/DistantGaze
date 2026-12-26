@@ -21,23 +21,25 @@ import (
 )
 
 type Request struct {
-	Action    string          `json:"action"`
-	Path      string          `json:"path"`
-	Dest      string          `json:"dest"`
-	Version   string          `json:"version"`
-	Token     string          `json:"token"`
-	Query     string          `json:"query"`
-	Clipboard string          `json:"clipboard,omitempty"`
-	Mode      string          `json:"mode"`
-	ID        string          `json:"id"`
-	Size      int64           `json:"size"`
-	Offset    int             `json:"offset"`
-	Layout    json.RawMessage `json:"layout"`
-	Cols      int             `json:"cols"`
-	Rows      int             `json:"rows"`
-	Docker    *DockerRequest  `json:"docker"`
-	Git       *GitRequest     `json:"git"`
-	Tunnel    *TunnelRequest  `json:"tunnel,omitempty"`
+	Action     string           `json:"action"`
+	Path       string           `json:"path"`
+	Dest       string           `json:"dest"`
+	Version    string           `json:"version"`
+	Token      string           `json:"token"`
+	Query      string           `json:"query"`
+	Clipboard  string           `json:"clipboard,omitempty"`
+	Mode       string           `json:"mode"`
+	ID         string           `json:"id"`
+	Size       int64            `json:"size"`
+	Offset     int              `json:"offset"`
+	Layout     json.RawMessage  `json:"layout"`
+	Cols       int              `json:"cols"`
+	Rows       int              `json:"rows"`
+	Docker     *DockerRequest   `json:"docker"`
+	Git        *GitRequest      `json:"git"`
+	Tunnel     *TunnelRequest   `json:"tunnel,omitempty"`
+	Transfer   *TransferRequest `json:"transfer,omitempty"`
+	TransferID string           `json:"transferId,omitempty"`
 }
 type Object = map[string]any
 type Activity struct {
@@ -77,6 +79,10 @@ type Space struct {
 	tunnels                        map[string]*localForward
 	tunnelConnections              chan struct{}
 	tunnelDials                    chan struct{}
+	transferInstance               string
+	transferMu                     sync.Mutex
+	transferActive                 map[string]*transferLease
+	transferGate                   transferGate
 }
 type confirmation struct {
 	digest string
@@ -102,6 +108,10 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	s.tunnelConnections = make(chan struct{}, 16)
 	s.tunnelDials = make(chan struct{}, 8)
 	context.AfterFunc(ctx, s.closeTunnels)
+	s.transferInstance = identity.ID()
+	s.transferActive = map[string]*transferLease{}
+	transferInstances.Store(s.transferInstance, true)
+	context.AfterFunc(ctx, func() { transferInstances.Delete(s.transferInstance) })
 	register(ctx, s.editorSubject)
 	return s
 }
@@ -346,6 +356,9 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
+	if r.Action == "transfer" {
+		return s.transferAction(ctx, r)
+	}
 	if r.Action == "tunnel" {
 		return s.tunnel(ctx, r)
 	}
@@ -364,6 +377,23 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 			l.Scope = s.attempts
 		}
 		return l.Read(time.Now(), r.Query, r.Offset)
+	}
+	if r.Action == "upload" || r.Action == "download" {
+		a, e := s.claimTransfer(ctx, r.TransferID, r.Action, r.Path, r.Version, r.Size)
+		if e != nil {
+			return nil, e
+		}
+		ctx = a.ctx
+		if stream != nil {
+			stream = canceledStream{ctx, stream}
+		}
+		defer func() {
+			sum := ""
+			if v, ok := result.(Object); ok {
+				sum, _ = v["sha256"].(string)
+			}
+			a.finish(sum, err, false)
+		}()
 	}
 	if finish := s.beginEvent(r); finish != nil {
 		defer func() {
@@ -466,7 +496,7 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	case "thumbnail":
 		return s.thumbnail(ctx, f, r, stream)
 	case "download", "preview":
-		return sendFile(f, r, stream)
+		return sendFile(f, r, stream, func(n int64) { s.TransferProgress(r.TransferID, n) })
 	case "manifest":
 		if !strings.EqualFold(path.Ext(r.Path), ".zip") {
 			return nil, Unsupported

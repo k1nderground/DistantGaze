@@ -48,6 +48,7 @@ func (s *Space) receive(f *sftp.Client, r Request, stream Stream) (any, error) {
 		}
 		h.Write(b)
 		left -= int64(len(b))
+		s.TransferProgress(r.TransferID, r.Size-left)
 	}
 	end, e := stream.ReadChunk()
 	if e != nil {
@@ -79,13 +80,16 @@ func (s *Space) receive(f *sftp.Client, r Request, stream Stream) (any, error) {
 
 	return Object{"sha256": digest}, nil
 }
-func sendFile(f *sftp.Client, r Request, stream Stream) (any, error) {
+func sendFile(f *sftp.Client, r Request, stream Stream, progress func(int64)) (any, error) {
 	i, e := checked(f, r.Path, r.Version)
 	if e != nil {
 		return nil, e
 	}
 	if !i.Mode().IsRegular() {
 		return nil, Unsupported
+	}
+	if r.TransferID != "" && i.Size() != r.Size {
+		return nil, Conflict
 	}
 	if r.Action == "preview" && i.Size() > 25<<20 {
 		return nil, Limit
@@ -107,6 +111,9 @@ func sendFile(f *sftp.Client, r Request, stream Stream) (any, error) {
 			return nil, e
 		}
 		left -= int64(n)
+		if progress != nil {
+			progress(i.Size() - left)
+		}
 	}
 	if _, e = checked(f, r.Path, r.Version); e != nil {
 		return nil, e
@@ -114,7 +121,17 @@ func sendFile(f *sftp.Client, r Request, stream Stream) (any, error) {
 	return Object{"sha256": fmt.Sprintf("%x", h.Sum(nil))}, nil
 }
 
-func (s *Space) Download(ctx context.Context, p, version string, size int64, send func(string, io.Reader) error) (err error) {
+func (s *Space) Download(ctx context.Context, p, version string, size int64, send func(string, io.Reader) error) error {
+	return s.DownloadTask(ctx, "", p, version, size, send)
+}
+func (s *Space) DownloadTask(ctx context.Context, id, p, version string, size int64, send func(string, io.Reader) error) (err error) {
+	a, e := s.claimTransfer(ctx, id, "download", p, version, size)
+	if e != nil {
+		return e
+	}
+	ctx = a.ctx
+	sum := ""
+	defer func() { a.finish(sum, err, true) }()
 	finish := s.beginEvent(Request{Action: "download"})
 	defer func() { finish(err) }()
 	defer func() { s.log("SFTP", "READ / SHA256", err, nil, "#"+hash(p)[:10]) }()
@@ -152,5 +169,6 @@ func (s *Space) Download(ctx context.Context, p, version string, size int64, sen
 	if _, e = checked(f, p, version); e != nil {
 		return e
 	}
-	return send(fmt.Sprintf("%x", h.Sum(nil)), v)
+	sum = fmt.Sprintf("%x", h.Sum(nil))
+	return send(sum, v)
 }

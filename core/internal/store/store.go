@@ -30,6 +30,9 @@ var fourth string
 
 //go:embed 005.sql
 var fifth string
+
+//go:embed 006.sql
+var sixth string
 var ErrConflict = errors.New("stale revision")
 var ErrInput = errors.New("invalid preference")
 
@@ -96,10 +99,10 @@ func (s *Store) init() error {
 	if err := s.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 5 {
+	if version < 1 || version > 6 {
 		return errors.New("unsupported schema")
 	}
-	for i, script := range []string{initial, second, third, fourth, fifth} {
+	for i, script := range []string{initial, second, third, fourth, fifth, sixth} {
 		if i >= version {
 			if err := s.migrate(i+1, script); err != nil {
 				return err
@@ -114,7 +117,10 @@ func (s *Store) init() error {
 	if _, err := s.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		return err
 	}
-	_, err := s.Exec("UPDATE jobs SET status='unknown',updated_at=? WHERE status IN ('queued','running','cancel_requested')", now())
+	if _, err := s.Exec("UPDATE jobs SET status='unknown',updated_at=? WHERE status IN ('queued','running','cancel_requested')", now()); err != nil {
+		return err
+	}
+	_, err := s.Exec("UPDATE transfer_tasks SET state=CASE WHEN state='queued' THEN 'paused' ELSE 'unknown' END,lease='',code='CORE_RESTART',updated=? WHERE state IN ('queued','running','cancel_requested')", time.Now().UnixMilli())
 	return err
 }
 func (s *Store) migrate(version int, script string) error {

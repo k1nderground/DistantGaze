@@ -25,6 +25,7 @@ type downloadInput struct {
 	SID           string
 	Generation    int
 	Path, Version string
+	TransferID    string `json:"transferId,omitempty"`
 	Size          int64
 }
 type download struct {
@@ -50,7 +51,7 @@ func (s *Server) downloadAction(a *session, method, p string, raw []byte) (any, 
 	}
 	if p == "/downloads" {
 		var in downloadInput
-		if !decode(raw, &in) || !uuid.MatchString(in.SID) || in.Size < 0 || in.Size > 1<<40 || !utf8.ValidString(in.Path) || strings.ContainsRune(in.Path, 0) || len(in.Path) > 4096 || in.Path == "/" || len(in.Version) != 64 || !strings.HasPrefix(in.Path, "/") || path.Clean(in.Path) != in.Path {
+		if !decode(raw, &in) || !uuid.MatchString(in.SID) || in.Size < 0 || in.Size > 1<<40 || in.TransferID != "" && !uuid.MatchString(in.TransferID) || !utf8.ValidString(in.Path) || strings.ContainsRune(in.Path, 0) || len(in.Path) > 4096 || in.Path == "/" || len(in.Version) != 64 || !strings.HasPrefix(in.Path, "/") || path.Clean(in.Path) != in.Path {
 			return nil, store.ErrInput
 		}
 		space := s.remote.Space(a.owner, in.SID, in.Generation)
@@ -173,7 +174,7 @@ func (s *Server) downloadGET(a *session, p string, r *http.Request, w response) 
 			<-finished
 		}
 	}()
-	err := job.space.Download(ctx, in.Path, in.Version, in.Size, func(sum string, src io.Reader) error {
+	err := job.space.DownloadTask(ctx, in.TransferID, in.Path, in.Version, in.Size, func(sum string, src io.Reader) error {
 		w.Header().Set("Content-Disposition", disposition(in.Path))
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(in.Size, 10))
@@ -182,7 +183,7 @@ func (s *Server) downloadGET(a *session, p string, r *http.Request, w response) 
 		job.state = "running"
 		job.digest = sum
 		d.Unlock()
-		if e := deliver(ctx, src, w.ResponseWriter, in.Size, sum, func(n int64) { d.Lock(); job.bytes = n; d.Unlock() }); e != nil {
+		if e := deliver(ctx, src, w.ResponseWriter, in.Size, sum, func(n int64) { d.Lock(); job.bytes = n; d.Unlock(); job.space.TransferProgress(in.TransferID, n) }); e != nil {
 			return e
 		}
 		return controller.Flush()
