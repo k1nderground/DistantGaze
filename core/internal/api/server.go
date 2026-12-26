@@ -18,10 +18,16 @@ import (
 
 	"github.com/k1nderground/DistantGaze/core/internal/identity"
 	"github.com/k1nderground/DistantGaze/core/internal/jobs"
+	"github.com/k1nderground/DistantGaze/core/internal/remote"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
+	"github.com/k1nderground/DistantGaze/core/internal/vault"
 )
 
 type session struct {
+	owner        string
+	jobs         *jobs.Manager
+	confirm      confirmation
+	started      map[string]bool
 	csrf         string
 	expiry, idle time.Time
 	ctx          context.Context
@@ -33,6 +39,7 @@ type record struct {
 	until  time.Time
 }
 type Server struct {
+	remote     *remote.Manager
 	host, mode string
 	cookieName string
 	root       context.Context
@@ -51,6 +58,7 @@ type Server struct {
 
 func New(root context.Context, stop context.CancelFunc, host, mode string, db *store.Store, assets http.Handler) *Server {
 	s := &Server{root: root, stop: stop, host: host, mode: mode, cookieName: "dg_" + identity.ID(), db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}, sockets: make(chan struct{}, 32)}
+	s.remote = remote.New(db, mode)
 	s.events = stream{epoch: identity.ID(), changed: make(chan struct{})}
 	s.Jobs = jobs.New(root, db, func(j jobs.Job) { s.events.publish("job.updated", j) })
 	go func() {
@@ -64,6 +72,9 @@ func New(root context.Context, stop context.CancelFunc, host, mode string, db *s
 				s.auth.Lock()
 				s.prune(now)
 				s.auth.Unlock()
+				if now.Unix()%10 == 0 {
+					s.db.Purge()
+				}
 			}
 		}
 	}()
@@ -114,6 +125,9 @@ func (s *Server) authenticate(r *http.Request, ticket string) (string, *session)
 			id = identity.Token()
 			ctx, cancel := context.WithCancel(s.root)
 			a = &session{csrf: identity.Token(), expiry: now.Add(12 * time.Hour), ctx: ctx, revoke: cancel}
+			a.owner = identity.ID()
+			a.jobs = jobs.Scoped(ctx, s.db, a.owner)
+			a.started = map[string]bool{}
 			s.sessions[id] = a
 		}
 	}
@@ -215,7 +229,7 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	var raw []byte
 	var ticket string
 	if !get {
-		if r.Method != "POST" && r.Method != "PATCH" {
+		if r.Method != "POST" && r.Method != "PATCH" && r.Method != "DELETE" && r.Method != "PUT" {
 			w.fail(405, "INPUT_INVALID")
 			return
 		}
@@ -224,7 +238,11 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			w.fail(415, "INPUT_INVALID")
 			return
 		}
-		raw, err = io.ReadAll(http.MaxBytesReader(out, r.Body, 16384))
+		limit := int64(16384)
+		if strings.HasPrefix(path, "/profiles") || strings.HasPrefix(path, "/connections") {
+			limit = 262144
+		}
+		raw, err = io.ReadAll(http.MaxBytesReader(out, r.Body, limit))
 		if err != nil {
 			w.fail(413, "TOO_LARGE")
 			return
@@ -252,6 +270,9 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if get {
+		if s.remoteGet(w, path, a) {
+			return
+		}
 		switch path {
 		case "/auth/session":
 			w.ok(obj{"csrf": a.csrf})
@@ -261,14 +282,14 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			p, err := s.db.Settings()
 			w.result(s.settings(p), err)
 		case "/jobs":
-			list, err := s.Jobs.List()
+			list, err := a.jobs.List()
 			w.result(obj{"items": list, "nextCursor": nil}, err)
 		case "/notifications":
 			list, err := s.db.Notices()
 			w.result(obj{"items": list, "nextCursor": nil}, err)
 		default:
 			if job, ok := strings.CutPrefix(path, "/jobs/"); ok && uuid.MatchString(job) {
-				w.result(s.Jobs.Get(job))
+				w.result(a.jobs.Get(job))
 				return
 			}
 			w.fail(404, "NOT_FOUND")
@@ -312,7 +333,9 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 	var result any = obj{}
 	var err error
-	if r.Method == "PATCH" && path == "/settings" {
+	if strings.HasPrefix(path, "/profiles") || strings.HasPrefix(path, "/connections/") || strings.HasPrefix(path, "/vault/") || strings.HasPrefix(path, "/workspaces/") {
+		result, err = s.remoteMutation(a, r.Method, path, raw)
+	} else if r.Method == "PATCH" && path == "/settings" {
 		var change store.Patch
 		if !decode(raw, &change) {
 			w.fail(400, "INPUT_INVALID")
@@ -338,7 +361,7 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			s.stop()
 			return
 		case len(parts) == 4 && uuid.MatchString(parts[2]) && parts[1] == "jobs" && parts[3] == "cancel":
-			result, err = s.Jobs.Cancel(parts[2])
+			result, err = a.jobs.Cancel(parts[2])
 		case len(parts) == 4 && uuid.MatchString(parts[2]) && parts[1] == "notifications" && parts[3] == "read":
 			var res sql.Result
 			res, err = s.db.Exec("UPDATE notifications SET state='read' WHERE id=? AND profile_id IS NULL", parts[2])
@@ -374,6 +397,8 @@ func (w response) result(v any, err error) {
 		w.fail(404, "NOT_FOUND")
 	case store.ErrConflict, jobs.ErrFinished:
 		w.fail(409, "STALE_STATE")
+	case vault.Locked:
+		w.fail(403, "VAULT_LOCKED")
 	case store.ErrInput:
 		w.fail(400, "INPUT_INVALID")
 	default:

@@ -21,7 +21,19 @@ import (
 
 func main() {
 	mode := flag.String("storage", "", "system | portable")
+	migrate := flag.String("migrate-to", "", "offline storage migration")
 	flag.Parse()
+	if *migrate != "" {
+		if *migrate != "portable" && *migrate != "system" || !platform.ConfirmMigration(*migrate) {
+			os.Exit(1)
+		}
+		root, err := platform.Root()
+		if err != nil || platform.Migrate(root, *migrate) != nil {
+			println("Migration failed. Stop Core and choose an empty destination. / Остановите Core и выберите пустой каталог.")
+			os.Exit(1)
+		}
+		return
+	}
 	for {
 		if err := run(*mode); err == nil {
 			return

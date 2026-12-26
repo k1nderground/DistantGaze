@@ -196,3 +196,22 @@ end run`, message).Run() == nil
 func Retry() bool {
 	return ask("Cannot open DistantGaze. Check folder permissions and default browser. Retry?\nНе удалось открыть DistantGaze. Проверьте права на папку и браузер по умолчанию. Повторить?")
 }
+
+func AcquireExclusive(dir string) (*flock.Flock, error) {
+	mailbox, e := private(filepath.Join(dir, "instance"))
+	if e != nil {
+		return nil, e
+	}
+	lock := flock.New(filepath.Join(mailbox, "core.lock"))
+	ok, e := lock.TryLock()
+	if e != nil {
+		return nil, e
+	}
+	if !ok {
+		return nil, errors.New("stop Core before migration")
+	}
+	return lock, nil
+}
+func ConfirmMigration(mode string) bool {
+	return ask("Move settings and profiles to " + mode + "? Original retained. Re-enter secrets.\nПеренести настройки и профили в " + mode + "? Исходная база сохранится. Секреты потребуется ввести заново.")
+}

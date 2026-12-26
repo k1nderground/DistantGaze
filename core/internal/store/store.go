@@ -17,6 +17,9 @@ import (
 
 //go:embed 001.sql
 var initial string
+
+//go:embed 002.sql
+var second string
 var ErrConflict = errors.New("stale revision")
 var ErrInput = errors.New("invalid preference")
 
@@ -74,14 +77,24 @@ func (s *Store) init() error {
 		if err := s.migrate(1, initial); err != nil {
 			return err
 		}
-	} else {
-		var version int
-		var sum string
-		if err := s.QueryRow("SELECT version,checksum FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &sum); err != nil {
-			return err
+	}
+	var version int
+	if err := s.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version); err != nil {
+		return err
+	}
+	if version < 1 || version > 2 {
+		return errors.New("unsupported schema")
+	}
+	for i, script := range []string{initial, second} {
+		if i >= version {
+			if err := s.migrate(i+1, script); err != nil {
+				return err
+			}
+			continue
 		}
-		if version != 1 || sum != fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(initial, "\r\n", "\n")))) {
-			return errors.New("unsupported schema")
+		var sum string
+		if err := s.QueryRow("SELECT checksum FROM schema_migrations WHERE version=?", i+1).Scan(&sum); err != nil || sum != fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(script, "\r\n", "\n")))) {
+			return errors.New("schema checksum")
 		}
 	}
 	if _, err := s.Exec("PRAGMA journal_mode=WAL"); err != nil {

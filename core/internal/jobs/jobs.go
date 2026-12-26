@@ -15,6 +15,7 @@ type Job struct {
 	Status string `json:"status"`
 }
 type Manager struct {
+	owner   string
 	db      *store.Store
 	mu      sync.Mutex
 	active  map[string]context.CancelFunc
@@ -26,9 +27,14 @@ type Manager struct {
 func New(root context.Context, db *store.Store, publish func(Job)) *Manager {
 	return &Manager{root: root, db: db, publish: publish, active: make(map[string]context.CancelFunc)}
 }
+func Scoped(ctx context.Context, db *store.Store, owner string) *Manager {
+	m := New(ctx, db, func(Job) {})
+	m.owner = owner
+	return m
+}
 func (m *Manager) Wait() { m.wg.Wait() }
 func (m *Manager) List() ([]Job, error) {
-	rows, err := m.db.Query("SELECT id,status FROM jobs WHERE profile_id IS NULL ORDER BY rowid DESC LIMIT 500")
+	rows, err := m.db.Query("SELECT id,status FROM jobs WHERE profile_id IS NULL AND coalesce(owner,'')=? ORDER BY rowid DESC LIMIT 500", m.owner)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +51,7 @@ func (m *Manager) List() ([]Job, error) {
 }
 func (m *Manager) Get(id string) (Job, error) {
 	var j Job
-	err := m.db.QueryRow("SELECT id,status FROM jobs WHERE profile_id IS NULL AND id=?", id).Scan(&j.ID, &j.Status)
+	err := m.db.QueryRow("SELECT id,status FROM jobs WHERE profile_id IS NULL AND coalesce(owner,'')=? AND id=?", m.owner, id).Scan(&j.ID, &j.Status)
 	return j, err
 }
 func (m *Manager) set(j Job, status string) (Job, error) {
@@ -64,7 +70,7 @@ func (m *Manager) Start(kind string, limit time.Duration, run func(context.Conte
 	}
 	j := Job{identity.ID(), "running"}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := m.db.Exec("INSERT INTO jobs(id,kind,status,metadata_json,created_at,updated_at) VALUES(?,?,?,'{}',?,?)", j.ID, kind, j.Status, now, now)
+	_, err := m.db.Exec("INSERT INTO jobs(owner,id,kind,status,metadata_json,created_at,updated_at) VALUES(?,?,?,?,'{}',?,?)", m.owner, j.ID, kind, j.Status, now, now)
 	if err != nil {
 		return Job{}, err
 	}
