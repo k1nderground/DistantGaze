@@ -115,7 +115,7 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		}
 	} else if req.Action == "lsp" {
 		limit = time.Hour
-	} else if req.Action == "terminal" || req.Action == "docker-exec" {
+	} else if req.Action == "browser-stream" || req.Action == "terminal" || req.Action == "docker-exec" {
 		limit = 12 * time.Hour
 	} else if req.Action == "upload" || req.Action == "download" {
 		limit = 2 * time.Hour
@@ -135,7 +135,12 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	var data any
-	if req.Action == "docker" && req.Docker != nil && req.Docker.Confirm {
+	if req.Action == "browser-stream" {
+		go c.readChunks(cancel)
+		space.BrowserStream(ctx, req, c.next, func(b []byte) error { return c.write(websocket.BinaryMessage, b) })
+		return
+	}
+	if req.Action == "docker" && req.Docker != nil && req.Docker.Confirm || req.Action == "browser" && req.Mode == "start" {
 		type outcome struct {
 			result any
 			err    error
@@ -149,7 +154,12 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		c.dockerJob = true
 		go c.readChunks(cancel)
 		ready := make(chan struct{})
-		task, startErr := a.jobs.Start("docker", limit, func(job context.Context) error {
+		kind := "docker"
+		if req.Action == "browser" {
+			kind = "browser"
+			limit = 45 * time.Second
+		}
+		task, startErr := a.jobs.Start(kind, limit, func(job context.Context) error {
 			<-ready
 			stop := context.AfterFunc(job, stopWork)
 			defer stop()

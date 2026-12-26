@@ -1,0 +1,310 @@
+# Embedded SSH helper. No installed agent, listener or shell command input.
+import os, sys, pwd, stat, json, re, fcntl, shutil, socket, secrets, time, subprocess as sp
+from pathlib import Path
+from contextlib import contextmanager
+
+os.umask(0o077)
+uid = os.getuid()
+action, expected, profile, sid, memory, cpus, version = sys.argv[1:]
+home = Path(pwd.getpwuid(uid).pw_dir)
+base = home / '.distantgaze-browser'
+runtime = Path('/run/user') / str(uid)
+live = runtime / 'dg-browser'
+unit = 'distantgaze-browser.service'
+chrome = '/usr/lib/chromium/chromium'
+vnc = '/usr/bin/Xtigervnc'
+python = '/usr/bin/python3'
+env = dict(PATH='/usr/bin:/bin', HOME=str(home), XDG_RUNTIME_DIR=str(runtime),
+           DBUS_SESSION_BUS_ADDRESS='unix:path='+str(runtime/'bus'), LANG='C.UTF-8')
+def emit(**v):
+    print(json.dumps(v), flush=True)
+
+def fail(code):
+    if action!='attach':
+        emit(error=code)
+    err=SystemExit(1)
+    err.reason=code
+    raise err
+
+def private(p, create=False):
+    if create:
+        p.mkdir(mode=0o700, exist_ok=True)
+    s=p.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=uid or s.st_mode&0o077 or p.resolve()!=p:
+        fail('UNSAFE')
+    return p
+
+def command(*args, **kw):
+    return sp.run(args, env=env, stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=6, **kw)
+
+def dependency():
+    for path,code in [(chrome,'CHROME_MISSING'),(vnc,'DISPLAY_MISSING'),('/usr/bin/xauth','DISPLAY_MISSING'),('/usr/bin/xrandr','DISPLAY_MISSING'),('/usr/bin/xprintidle','DISPLAY_MISSING'),('/usr/bin/systemd-run','RUNTIME_MISSING')]:
+        if not os.access(path,os.X_OK):
+            return code
+        s=os.stat(path)
+        if s.st_uid or s.st_mode&0o022:
+            return 'UNSAFE'
+    if not (runtime/'bus').is_socket() or not Path('/sys/fs/cgroup/cgroup.controllers').exists():
+        return 'RUNTIME_MISSING'
+    return ''
+
+@contextmanager
+def locked():
+    with (base/'control').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        yield lock
+
+def state():
+    try:
+        v=json.loads((live/'state').read_text())
+        if Path('/proc',str(v['pid']),'cgroup').read_text()==v['group']:
+            return v
+    except FileNotFoundError:
+        pass
+    return {}
+
+def stamp(p):
+    s=private(p).stat()
+    return '%x-%x-%x'%(s.st_dev,s.st_ino,s.st_ctime_ns)
+
+def listing():
+    v=state()
+    names=sorted(p.name for p in profiles.iterdir() if re.fullmatch('[A-Za-z0-9_-]{1,40}',p.name))
+    emit(profiles=names,session=v.get('session',''),profile=v.get('profile',''),remaining=v.get('remaining',0),
+         memory=v.get('memory',0),cpus=v.get('cpus',0),problem=dependency(),downloads=str(downloads),uid=str(uid))
+
+def idle():
+    r=command('/usr/bin/xprintidle')
+    if r.returncode:
+        raise RuntimeError()
+    return int(r.stdout)//1000
+
+def renderer(group):
+    for line in (group/'cgroup.procs').read_text().splitlines():
+        p=Path('/proc')/line
+        try:
+            args=(p/'cmdline').read_bytes().split(b'\0')
+            if b'--type=renderer' not in args:
+                continue
+            fields=dict(x.split(':',1) for x in (p/'status').read_text().splitlines() if ':' in x)
+            if (fields['Seccomp'].strip()=='2' and fields['NoNewPrivs'].strip()=='1'
+                and len(fields['NSpid'].split())>1 and not any(a.startswith(b'--no-sandbox') for a in args)):
+                return True
+        except (FileNotFoundError,ProcessLookupError):
+            pass
+    return False
+
+def no_listener(pid):
+    proc=Path('/proc')/str(pid)
+    sockets=set()
+    for fd in (proc/'fd').iterdir():
+        try:
+            link=os.readlink(fd)
+        except FileNotFoundError:
+            continue
+        if link.startswith('socket:['):
+            sockets.add(link[8:-1])
+    for name in ('tcp','tcp6'):
+        table=proc/'net'/name
+        if name=='tcp6' and not table.exists():
+            continue
+        with table.open() as rows:
+            next(rows)
+            for row in rows:
+                fields=row.split()
+                if fields[3]=='0A' and fields[9] in sockets:
+                    return False
+    return True
+
+def worker():
+    group=Path('/proc/self/cgroup').read_text()
+    cg=Path('/sys/fs/cgroup')/group.strip().split('::')[-1].lstrip('/')
+    if cg.name!=unit or int((cg/'memory.max').read_text())!=int(memory)*1048576:
+        fail('LIMIT')
+    quota,period=(cg/'cpu.max').read_text().split()
+    if quota=='max' or int(quota)!=int(period)*int(cpus):
+        fail('LIMIT')
+    data=private(profiles/profile)
+    auth=live/(sid+'.auth')
+    display=':'+str(1000+secrets.randbelow(30000))
+    env.update(DISPLAY=display,XAUTHORITY=str(auth),XDG_CONFIG_HOME=str(live),XDG_CACHE_HOME=str(data/'cache'))
+    (live/'user-dirs.dirs').write_text('XDG_DOWNLOAD_DIR="$HOME/.distantgaze-browser/downloads"\n')
+    command('/usr/bin/xauth','-f',str(auth),input=('add '+display+' . '+secrets.token_hex(16)+'\n').encode(),check=True)
+    processes=[]
+    def spawn(*args):
+        p=sp.Popen(args,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,env=env)
+        processes.append(p)
+        return p
+    try:
+        x=spawn(vnc,display,'-auth',str(auth),'-nolisten','tcp','-rfbport','-1','-rfbunixpath',str(sock),
+                '-rfbunixmode','0600','-SecurityTypes','None','-geometry','1440x900','-depth','24','-AlwaysShared','-AcceptSetDesktopSize=0','-SendCutText=0')
+        for _ in range(80):
+            if x.poll()!=None:
+                fail('DISPLAY_MISSING')
+            if sock.is_socket() and command('/usr/bin/xprintidle').returncode==0:
+                break
+            time.sleep(.1)
+        else:
+            fail('DISPLAY_MISSING')
+        if sock.stat().st_mode&0o077 or sock.stat().st_uid!=uid or not no_listener(x.pid):
+            fail('UNSAFE')
+        default=private(data/'Default',True)
+        prefs=default/'Preferences'
+        if not prefs.exists():
+            with prefs.open('x') as out:
+                json.dump({'download':{'default_directory':str(downloads),'prompt_for_download':False}},out)
+        browser=spawn(chrome,'--user-data-dir='+str(data),'--ozone-platform=x11','--no-first-run','--no-default-browser-check',
+                      '--disable-background-networking','--disable-sync','--start-maximized','--window-size=1440,900','about:blank')
+        for _ in range(100):
+            if browser.poll()!=None:
+                fail('SANDBOX_REQUIRED')
+            if renderer(cg):
+                break
+            time.sleep(.1)
+        else:
+            fail('SANDBOX_REQUIRED')
+        deadline=time.monotonic()+12
+        while browser.poll()==None and x.poll()==None and not stop.exists():
+            left=1800-idle()
+            if left<=0 or (not accepted.exists() and time.monotonic()>deadline):
+                break
+            tmp=live/'state.new'
+            tmp.write_text(json.dumps(dict(session=sid,profile=profile,display=display,pid=os.getpid(),group=group,
+                                           memory=int(memory),cpus=int(cpus),remaining=left)))
+            tmp.replace(live/'state')
+            time.sleep(1)
+    finally:
+        for p in reversed(processes):
+            if p.poll()==None:
+                p.terminate()
+                try:
+                    p.wait(timeout=4)
+                except sp.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+        (live/'state').unlink(missing_ok=True)
+        for p in (auth,sock,stop,accepted):
+            p.unlink(missing_ok=True)
+
+def main():
+    if not uid or uid!=os.geteuid() or str(uid)!=expected or home.resolve()!=home:
+        fail('DENIED')
+    private(base,True)
+    global profiles,downloads,sock,stop,accepted
+    profiles=private(base/'profiles',True)
+    downloads=private(base/'downloads',True)
+    if not runtime.is_dir():
+        fail('RUNTIME_MISSING')
+    private(runtime)
+    private(live,True)
+    sock=live/(sid+'.rfb')
+    stop=live/(sid+'.stop')
+    accepted=live/(sid+'.accepted')
+    if action=='worker':
+        try:
+            worker()
+        except BaseException as e:
+            (live/(sid+'.error')).write_text(getattr(e,'reason','SANDBOX_REQUIRED'))
+            raise
+        return
+    if action=='status':
+        listing()
+        return
+    with locked() as lock:
+        v=state()
+        p=profiles/profile
+        if action=='create':
+            if len(list(profiles.iterdir()))>=32 or p.exists():
+                fail('CONFLICT')
+            p.mkdir()
+        elif action in ('plan','delete'):
+            if v.get('profile')==profile:
+                fail('CONFLICT')
+            rev=stamp(p)
+            if action=='plan':
+                emit(revision=rev)
+                return
+            if rev!=version or not shutil.rmtree.avoids_symlink_attacks:
+                fail('CONFLICT')
+            trash=base/('purge-'+secrets.token_hex(16))
+            p.rename(trash)
+            shutil.rmtree(trash)
+        elif action=='start':
+            if v:
+                fail('CONFLICT')
+            private(p)
+            if dependency():
+                fail(dependency())
+            args=['/usr/bin/systemd-run','--user','--quiet','--collect','--unit='+unit,'--service-type=exec',
+                  '-p','KillMode=control-group','-p','MemoryMax='+memory+'M','-p','CPUQuota='+str(int(cpus)*100)+'%',
+                  '-p','TimeoutStopSec=10s','-p','StandardOutput=null','-p','StandardError=null',
+                  python,'-I','-c',bootstrap,'worker',expected,profile,sid,memory,cpus,'-']
+            if command(*args).returncode:
+                fail('RUNTIME_MISSING')
+            error=live/(sid+'.error')
+            for _ in range(250):
+                if error.exists():
+                    reason=error.read_text()
+                    error.unlink()
+                    fail(reason)
+                if state().get('session')==sid:
+                    emit(ready=True)
+                    if sys.stdin.buffer.readline(8)!=b'accept\n':
+                        stop.touch()
+                        return
+                    accepted.touch()
+                    break
+                time.sleep(.1)
+            else:
+                stop.touch()
+                fail('LIMIT')
+        elif v.get('session')!=sid or v.get('profile')!=profile or not accepted.exists():
+            fail('DENIED')
+        elif action=='clipboard':
+            env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))
+            if not os.access('/usr/bin/xclip',os.X_OK):
+                fail('CLIPBOARD_MISSING')
+            with sp.Popen(['/usr/bin/xclip','-selection','clipboard','-o'],env=env,stdout=sp.PIPE,stderr=sp.DEVNULL) as reader:
+                import signal
+                signal.signal(signal.SIGALRM,lambda *_:reader.kill())
+                signal.alarm(4)
+                data=reader.stdout.read(16385)
+                reader.kill()
+                signal.alarm(0)
+            if len(data)>16384:
+                fail('LIMIT')
+            emit(text=data.decode('utf8','replace'))
+            return
+        elif action=='resize':
+            env.update(DISPLAY=v['display'],XAUTHORITY=str(live/(sid+'.auth')))
+            if command('/usr/bin/xrandr','-s',version).returncode:
+                fail('DISPLAY_MISSING')
+        elif action=='stop':
+            stop.touch()
+            for _ in range(120):
+                if not sock.exists():
+                    break
+                time.sleep(.1)
+            else:
+                fail('CONFLICT')
+        elif action=='attach':
+            s=socket.socket(socket.AF_UNIX)
+            s.connect(str(sock))
+            fcntl.flock(lock,fcntl.LOCK_UN)
+            import threading
+            def incoming():
+                try:
+                    while data:=os.read(0,65536):
+                        s.sendall(data)
+                finally:
+                    s.shutdown(socket.SHUT_RDWR)
+            threading.Thread(target=incoming,daemon=True).start()
+            while data:=s.recv(65536):
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+            return
+        else:
+            fail('DENIED')
+        listing()
+
+main()

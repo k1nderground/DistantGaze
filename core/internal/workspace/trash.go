@@ -17,6 +17,9 @@ func (s *Space) protected(p string) bool {
 	if p == "" {
 		return false
 	}
+	if (p == s.home+"/.distantgaze-browser" || strings.HasPrefix(p, s.home+"/.distantgaze-browser/")) && p != s.home+"/.distantgaze-browser/downloads" && !strings.HasPrefix(p, s.home+"/.distantgaze-browser/downloads/") {
+		return true
+	}
 	for _, part := range strings.Split(p, "/") {
 		if part == ".distantgaze-agent" || part == ".distantgaze-trash" || strings.HasPrefix(part, ".dg-stage-") || strings.HasPrefix(part, ".dg-shell-") {
 			return true

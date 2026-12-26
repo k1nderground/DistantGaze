@@ -47,6 +47,7 @@ type Activity struct {
 	Exit      *int      `json:"exit"`
 }
 type Space struct {
+	purge                          confirmation
 	agent                          agentState
 	attempts                       string
 	user, arch                     string
@@ -325,6 +326,9 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
+	if r.Action == "browser" {
+		return s.browser(ctx, r)
+	}
 	if r.Action == "sync" {
 		return s.syncWait(ctx, r)
 	}
@@ -449,6 +453,7 @@ func (s *Space) layout(r Request) (any, error) {
 		var l struct {
 			Path        string   `json:"path"`
 			Favorites   []string `json:"favorites"`
+			BrowserTabs int      `json:"browserTabs"`
 			BashConsent bool     `json:"bashConsent"`
 			GitPinned   string   `json:"gitPinned"`
 			Hidden      bool     `json:"hidden"`
@@ -458,7 +463,7 @@ func (s *Space) layout(r Request) (any, error) {
 			Height      int      `json:"height"`
 			Reverse     bool     `json:"reverse"`
 		}
-		if json.Unmarshal(r.Layout, &l) != nil || len(l.Favorites) > 100 || !valid(l.Path) || l.GitPinned != "" && !valid(l.GitPinned) {
+		if json.Unmarshal(r.Layout, &l) != nil || l.BrowserTabs < 0 || l.BrowserTabs > 4 || len(l.Favorites) > 100 || !valid(l.Path) || l.GitPinned != "" && !valid(l.GitPinned) {
 			return nil, Invalid
 		}
 		for _, p := range l.Favorites {
