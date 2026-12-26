@@ -456,6 +456,7 @@ def worker():
     processes=[]
     listener=None
     browser=None
+    normal_close=False
     desktop=live/(sid+'.desktop')
     def spawn(*args,environment=None,dedicated=False):
         p=sp.Popen(args,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,env=environment or env,start_new_session=dedicated)
@@ -550,7 +551,10 @@ def worker():
             if not no_listener(x.pid) or not no_listener(browser.pid):
                 fail('UNSAFE')
             left=1800-idle()
-            if left<=0 or (not accepted.exists() and time.monotonic()>deadline):
+            if left<=0:
+                normal_close=accepted.exists()
+                break
+            if not accepted.exists() and time.monotonic()>deadline:
                 break
             tmp=live/'state.new'
             tmp.write_text(json.dumps(dict(session=sid,profile=profile,display=display,pid=os.getpid(),group=group,
@@ -559,31 +563,45 @@ def worker():
             if accepted.exists():
                 serve_clipboard(listener)
             time.sleep(1)
+        if stop.exists() and accepted.exists() and browser.poll()==None and x.poll()==None:
+            normal_close=True
     finally:
         if listener is not None:
             listener.close()
         for p in reversed(processes):
-            if p.poll()==None:
-                # Chromium has its own process session; terminate only this
-                # launched group while its Popen identity is still alive.
+            if p.poll()!=None:
+                continue
+            # On an ordinary accepted stop/idle, let Chromium's main process
+            # flush its profile and coordinate renderer shutdown while Xvnc
+            # is still alive. Do not SIGTERM its renderer group prematurely.
+            if (p is browser and normal_close and process_member(p.pid,group,chrome)
+                    and process_member(x.pid,group,vnc)):
+                p.terminate()
+                try:
+                    p.wait(timeout=8)
+                    continue
+                except sp.TimeoutExpired:
+                    pass
+            # A canceled/unsafe launch, escaped main or timed-out graceful
+            # close terminates only the exact launched process session.
+            try:
+                if p is browser and os.getpgid(p.pid)==p.pid:
+                    os.killpg(p.pid,signal.SIGTERM)
+                else:
+                    p.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                p.wait(timeout=4)
+            except sp.TimeoutExpired:
                 try:
                     if p is browser and os.getpgid(p.pid)==p.pid:
-                        os.killpg(p.pid,signal.SIGTERM)
+                        os.killpg(p.pid,signal.SIGKILL)
                     else:
-                        p.terminate()
+                        p.kill()
                 except ProcessLookupError:
                     pass
-                try:
-                    p.wait(timeout=4)
-                except sp.TimeoutExpired:
-                    try:
-                        if p is browser and os.getpgid(p.pid)==p.pid:
-                            os.killpg(p.pid,signal.SIGKILL)
-                        else:
-                            p.kill()
-                    except ProcessLookupError:
-                        pass
-                    p.wait()
+                p.wait()
         for p in (live/'state',live/'state.new',auth,sock,clip,stop,accepted):
             p.unlink(missing_ok=True)
         if desktop.exists() and shutil.rmtree.avoids_symlink_attacks:
