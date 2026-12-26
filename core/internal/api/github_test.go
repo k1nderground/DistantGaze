@@ -1,0 +1,204 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/k1nderground/DistantGaze/core/internal/identity"
+	"github.com/k1nderground/DistantGaze/core/internal/store"
+)
+
+type syntheticGitHubTransport func(*http.Request) (*http.Response, error)
+
+func (f syntheticGitHubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Controlled API fixture only: never calls a real GitHub account or network.
+func TestT25GitHubPATControlledAPI(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	db, e := store.Open(dbPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const host = "127.0.0.1:32123"
+	s := New(ctx, cancel, host, "portable", db, http.NotFoundHandler())
+	defer s.remote.Stop()
+	token := "ghp_syntheticFixtureTokenNotARealSecret001"
+	calls := 0
+	failMutation := false
+	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "api.github.com" || r.URL.Scheme != "https" || r.Header.Get("Authorization") != "Bearer "+token || strings.Contains(r.URL.String(), token) {
+			t.Fatal("token destination or envelope incorrect")
+		}
+		var body map[string]any
+		if r.Body != nil {
+			raw, e := io.ReadAll(r.Body)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if bytes.Contains(raw, []byte(token)) {
+				t.Fatal("credential in GitHub payload")
+			}
+			if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
+				t.Fatal("invalid body")
+			}
+		}
+		header := http.Header{"Content-Type": []string{"application/json"}}
+		status, response := 200, ""
+		switch r.Method + " " + r.URL.Path {
+		case "GET /user":
+			header.Set("X-OAuth-Scopes", "repo, read:user")
+			response = `{"login":"fixture-user"}`
+		case "GET /user/repos":
+			if r.URL.Query().Get("page") != "2" {
+				t.Fatal("repo pagination")
+			}
+			header.Set("Link", `<https://api.github.com/user/repos?page=3>; rel="next"`)
+			response = `[{"full_name":"fixture-user/demo","private":true,"default_branch":"main"}]`
+		case "POST /user/repos":
+			if body["private"] != true || body["name"] != "new-demo" {
+				t.Fatal("publish not private")
+			}
+			if failMutation {
+				return nil, fmt.Errorf("synthetic transport failure")
+			}
+			status = 201
+			response = `{"full_name":"fixture-user/new-demo","private":true,"default_branch":"main"}`
+		case "GET /repos/fixture-user/demo/pulls":
+			response = `[{"number":7,"title":"Fixture","state":"open","head":{"ref":"feature"},"base":{"ref":"main"}}]`
+		case "POST /repos/fixture-user/demo/pulls":
+			if body["head"] != "feature" || body["base"] != "main" || body["title"] != "Synthetic PR" || body["body"] != "Synthetic preview" {
+				t.Fatal("PR parameters changed")
+			}
+			status = 201
+			response = `{"number":8,"title":"Synthetic PR","state":"open","head":{"ref":"feature"},"base":{"ref":"main"}}`
+		default:
+			t.Fatal("unexpected external action", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(response)), Request: r}, nil
+	})}
+	master := []byte("synthetic-fixture-passphrase")
+	if e = s.remote.Vault.Unlock(ctx, master); e != nil {
+		t.Fatal(e)
+	}
+	cookie, a := s.authenticate(httptest.NewRequest("GET", "http://"+host, nil), s.Ticket())
+	if a == nil {
+		t.Fatal("auth")
+	}
+	call := func(method, p, body string, authenticated, csrf bool, status int) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://"+host+"/api/v1/github/"+p, strings.NewReader(body))
+		if method == "POST" {
+			req.Header.Set("Origin", "http://"+host)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", identity.ID())
+		}
+		if authenticated {
+			req.AddCookie(&http.Cookie{Name: s.cookieName, Value: cookie})
+		}
+		if csrf {
+			req.Header.Set("X-CSRF-Token", a.csrf)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s expected %d got %d", p, status, w.Code)
+		}
+		if strings.Contains(w.Body.String(), token) {
+			t.Fatal("token leaked in answer")
+		}
+		var out map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatal("non-JSON response")
+		}
+		return out
+	}
+	input := `{"token":"` + token + `"}`
+	call("POST", "connect", input, false, false, 401)
+	call("POST", "connect", input, true, false, 403)
+	if calls != 0 {
+		t.Fatal("unauthenticated GitHub network operation")
+	}
+	state := call("POST", "connect", input, true, true, 200)["data"].(map[string]any)
+	if state["login"] != "fixture-user" || state["connected"] != true || len(state["scopes"].([]any)) != 2 {
+		t.Fatal("identity/scope not verified")
+	}
+	before := calls
+	call("GET", "account", "", true, false, 200)
+	if calls != before {
+		t.Fatal("local state unexpectedly made a network request")
+	}
+	data := call("POST", "repos", `{"page":2}`, true, true, 200)["data"].(map[string]any)
+	if data["nextPage"] != float64(3) || len(data["items"].([]any)) != 1 {
+		t.Fatal("repo pagination")
+	}
+	before = calls
+	call("POST", "publish", `{"name":"new-demo","visibility":"private","confirm":false}`, true, true, 400)
+	call("POST", "publish", `{"name":"new-demo","confirm":true}`, true, true, 400)
+	call("POST", "pull-create", `{"owner":"../outside","repo":"demo","head":"feature","base":"main","title":"Synthetic PR","body":"Synthetic preview","confirm":true}`, true, true, 400)
+	if calls != before {
+		t.Fatal("unconfirmed or unsafe GitHub action contacted API")
+	}
+	publish := `{"name":"new-demo","visibility":"private","confirm":true}`
+	r := call("POST", "publish", publish, true, true, 200)["data"].(map[string]any)
+	if r["private"] != true || r["sshURL"] != "git@github.com:fixture-user/new-demo.git" {
+		t.Fatal("publish result")
+	}
+	call("POST", "pulls", `{"owner":"fixture-user","repo":"demo","page":1}`, true, true, 200)
+	pr := call("POST", "pull-create", `{"owner":"fixture-user","repo":"demo","head":"feature","base":"main","title":"Synthetic PR","body":"Synthetic preview","confirm":true}`, true, true, 200)["data"].(map[string]any)
+	if pr["number"] != float64(8) {
+		t.Fatal("PR result")
+	}
+	failMutation = true
+	before = calls
+	result := call("POST", "publish", publish, true, true, 502)["error"].(map[string]any)
+	if result["code"] != "GITHUB_UNCERTAIN" || calls != before+1 {
+		t.Fatal("mutation replay or uncertain state lost")
+	}
+	failMutation = false
+	files, _ := filepath.Glob(dbPath + "*")
+	for _, file := range files {
+		raw, e := os.ReadFile(file)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if bytes.Contains(raw, []byte(token)) {
+			t.Fatal("plaintext GitHub token in SQLite")
+		}
+	}
+	s.remote.Vault.Lock()
+	before = calls
+	data = call("GET", "account", "", true, false, 200)["data"].(map[string]any)
+	if data["locked"] != true || data["connected"] != false {
+		t.Fatal("locked state")
+	}
+	call("POST", "repos", `{"page":2}`, true, true, 403)
+	if calls != before {
+		t.Fatal("locked token still used")
+	}
+	if e = s.remote.Vault.Unlock(ctx, master); e != nil {
+		t.Fatal(e)
+	}
+	if restored := call("GET", "account", "", true, false, 200)["data"].(map[string]any); restored["connected"] != true || restored["login"] != "fixture-user" {
+		t.Fatal("encrypted account not restored")
+	}
+	call("POST", "logout", "{}", true, true, 200)
+	if after := call("GET", "account", "", true, false, 200)["data"].(map[string]any); after["connected"] != false {
+		t.Fatal("local token not removed")
+	}
+	if calls != before {
+		t.Fatal("local logout contacted external API")
+	}
+}
