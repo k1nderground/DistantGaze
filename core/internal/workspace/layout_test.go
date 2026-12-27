@@ -18,6 +18,11 @@ func TestT38WorkspaceSnapshotPersistenceScopeAndFutureVersion(t *testing.T) {
 	s := &Space{db: db.DB, scope: "fixture-a", home: "/home/fixture-a"}
 	other := &Space{db: db.DB, scope: "fixture-b", home: "/home/fixture-b"}
 	base := WorkspaceLayout{SchemaVersion: 2, Path: "/home/fixture-a", View: "table", Sort: "name", Width: 42, Height: 52, Tool: "editor", Editors: []LayoutEditor{{Path: "/home/fixture-a/main.go", Line: 22, Column: 5}}, ActiveEditor: "/home/fixture-a/main.go", Terminals: []LayoutTerminal{{ID: 1, Path: "/home/fixture-a", Mode: "bash"}}, ActiveTerminal: 1, TerminalSplit: "horizontal"}
+	base.Columns = &LayoutColumns{Size: true}
+	base.Tools = []LayoutTool{
+		{Kind: "git", ID: "00000000-0000-4000-8000-000000000001", Project: "/home/fixture-a/one"},
+		{Kind: "git", ID: "00000000-0000-4000-8000-000000000002", Project: "/home/fixture-a/two"},
+	}
 	save := func(s *Space, l WorkspaceLayout) (any, error) {
 		raw, _ := json.Marshal(l)
 		return s.layout(Request{Action: "save", Layout: raw})
@@ -48,6 +53,9 @@ func TestT38WorkspaceSnapshotPersistenceScopeAndFutureVersion(t *testing.T) {
 	if restored.SchemaVersion != 2 || restored.Revision != 1 || restored.Editors[0].Line != 22 || restored.TerminalSplit != "horizontal" {
 		t.Fatal("restart descriptor lost", restored)
 	}
+	if restored.Columns == nil || *restored.Columns != *base.Columns || len(restored.Tools) != 2 || restored.Tools[0] != base.Tools[0] || restored.Tools[1] != base.Tools[1] {
+		t.Fatal("repository or column preferences lost")
+	}
 	// Unsupported storage never silently replaced by matching guessed revision.
 	future := `{"schemaVersion":999,"privateFutureField":"preserve"}`
 	if _, e = db.Exec("UPDATE explorer SET layout=?,layout_revision=8 WHERE scope=?", future, s.scope); e != nil {
@@ -60,5 +68,31 @@ func TestT38WorkspaceSnapshotPersistenceScopeAndFutureVersion(t *testing.T) {
 	var got string
 	if e = db.QueryRow("SELECT layout FROM explorer WHERE scope=?", s.scope).Scan(&got); e != nil || got != future {
 		t.Fatal("future data changed", e)
+	}
+}
+
+func TestGitTabValidation(t *testing.T) {
+	s := Space{home: "/home/demo"}
+	const id = "00000000-0000-4000-8000-000000000001"
+	git := LayoutTool{ID: id, Kind: "git", Project: "/home/demo/repo"}
+	validate := func(tools ...LayoutTool) error {
+		l := WorkspaceLayout{Path: s.home, Tool: "git-" + id, Tools: tools}
+		return s.normalizeLayout(&l, false)
+	}
+	if err := validate(git); err != nil {
+		t.Fatal(err)
+	}
+	if validate() == nil || validate(git, git) == nil {
+		t.Fatal("missing or duplicate tab accepted")
+	}
+	for _, bad := range []LayoutTool{
+		{ID: id, Kind: "git", Project: "../escape"},
+		{ID: id, Kind: "git", Context: "docker"},
+		{ID: id, Kind: "git", Profile: "browser"},
+		{ID: id, Kind: "docker"},
+	} {
+		if validate(bad) == nil {
+			t.Fatal("invalid descriptor accepted", bad)
+		}
 	}
 }

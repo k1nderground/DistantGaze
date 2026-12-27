@@ -30,7 +30,14 @@ type LayoutTool struct {
 	Project string `json:"project,omitempty"`
 	Profile string `json:"profile,omitempty"`
 }
+type LayoutColumns struct {
+	Extension bool `json:"extension"`
+	Size      bool `json:"size"`
+	Modified  bool `json:"modified"`
+}
+
 type WorkspaceLayout struct {
+	Columns        *LayoutColumns   `json:"columns,omitempty"`
 	SchemaVersion  int              `json:"schemaVersion"`
 	Revision       int64            `json:"revision"`
 	Path           string           `json:"path"`
@@ -66,7 +73,7 @@ func layoutClamp(n, def, lo, hi int) int {
 }
 func (s *Space) layoutPath(p string) bool { return len(p) <= 4096 && valid(p) && !s.protected(p) }
 func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
-	if !s.layoutPath(l.Path) || l.GitPinned != "" && !s.layoutPath(l.GitPinned) || len(l.Favorites) > 100 || len(l.Tools) > 10 || len(l.Editors) > 16 || len(l.Terminals) > 4 || l.BrowserTabs < 0 || l.BrowserTabs > 4 {
+	if !s.layoutPath(l.Path) || l.GitPinned != "" && !s.layoutPath(l.GitPinned) || len(l.Favorites) > 100 || len(l.Tools) > 14 || len(l.Editors) > 16 || len(l.Terminals) > 4 || l.BrowserTabs < 0 || l.BrowserTabs > 4 {
 		return Invalid
 	}
 	if l.View == "" {
@@ -110,7 +117,7 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 		return Invalid
 	}
 	toolIDs := map[string]bool{}
-	nb, nd := 0, 0
+	nb, nd, ng := 0, 0, 0
 	for _, tool := range l.Tools {
 		if !legacyID.MatchString(tool.ID) || toolIDs[tool.ID] {
 			return Invalid
@@ -122,6 +129,11 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 			if tool.Context != "" || tool.Project != "" || tool.Profile != "" && !layoutBrowserName.MatchString(tool.Profile) {
 				return Invalid
 			}
+		case "git":
+			ng++
+			if tool.Context != "" || tool.Profile != "" || tool.Project != "" && !s.layoutPath(tool.Project) {
+				return Invalid
+			}
 		case "docker":
 			nd++
 			if tool.Profile != "" || tool.Context != "" && !layoutName.MatchString(tool.Context) || tool.Project != "" && tool.Project != "*" && !layoutName.MatchString(tool.Project) {
@@ -131,7 +143,7 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 			return Invalid
 		}
 	}
-	if nb > 4 || nd > 6 {
+	if nb > 4 || nd > 6 || ng > 4 {
 		return Limit
 	}
 	if !legacy {

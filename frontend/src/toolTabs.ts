@@ -1,0 +1,8 @@
+import type {LayoutTool} from './generated.ts'
+export const limits={git:4,browser:4,docker:6}
+export function restoredIds(kind:LayoutTool['kind'],live:string[],saved:LayoutTool[]){
+ return [...new Set([...live,...saved.filter(t=>t.kind===kind).map(t=>t.id)])].slice(0,limits[kind])
+}
+export function homeTool(previous:string,tools:LayoutTool[]){
+ return tools.some(t=>t.kind+'-'+t.id===previous)?previous:'properties'
+}

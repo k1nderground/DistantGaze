@@ -5273,7 +5273,8 @@
           "kind": {
             "enum": [
               "browser",
-              "docker"
+              "docker",
+              "git"
             ]
           },
           "context": {
@@ -5295,6 +5296,26 @@
       "Layout": {
         "type": "object",
         "properties": {
+          "columns": {
+            "type": "object",
+            "properties": {
+              "extension": {
+                "type": "boolean"
+              },
+              "size": {
+                "type": "boolean"
+              },
+              "modified": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "extension",
+              "size",
+              "modified"
+            ],
+            "additionalProperties": false
+          },
           "browserTabs": {
             "type": "integer"
           },
