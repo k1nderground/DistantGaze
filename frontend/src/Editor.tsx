@@ -218,9 +218,9 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
    instance.layout()
    applyReveal(instance)
   }
-  const visible=new ResizeObserver(revealVisible)
-  visible.observe(node);revealVisible()
-  return ()=>visible.disconnect()
+  const observer=new ResizeObserver(revealVisible)
+  observer.observe(node);revealVisible()
+  return ()=>observer.disconnect()
  },[visible,compare,selected?.model])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  // Persist descriptors only. No model content, undo/redo, arbitrary Monaco view
