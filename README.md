@@ -2,13 +2,34 @@
 
 Local, cross-platform server development workspace for Ubuntu and Debian, using SSH/SFTP with an optional server agent.
 
-**Development status:** private, pre-alpha. The application is not yet a release.
+**Unsigned preview.** Native platform acceptance and release signing are pending.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
-## Local foundation
-
 [Русский](README.ru.md)
+
+## Start here
+
+Use windows-amd64 for Windows x64, darwin-amd64 for Intel Macs, darwin-arm64
+for Apple Silicon and linux-amd64 or linux-arm64 for Linux. Compare the archive
+digest with a trusted SHA256SUMS before extraction. A checksum alone cannot
+authenticate an unsigned download. Follow OS security warnings.
+
+Extract a fresh unsigned development bundle. Launch Start.exe on Windows,
+Start.app on macOS, or Start on Linux (executable permission and xdg-open
+required). Keep app/ beside the launcher. Choose system storage or portable
+app/data on a private local disk. On Linux without Zenity or KDialog use
+a terminal or pass `-storage system` or `-storage portable`. These options select
+separate databases and do not move existing data. Reopen Start to sign in again.
+Closing a tab leaves Core running. Use Settings → Stop Core to quit.
+
+Double-click the launcher to start the local Core and open your default
+browser. Client packages include the UI and require no Go, Node, Python or
+Docker installation. The server needs OpenSSH, a user account and SFTP for file
+operations. Access follows that account's permissions. Settings controls theme,
+language, scaling and notifications.
+
+## Connect
 
 Create a profile or select an SSH config file to preview explicit Host entries.
 Test the connection and verify the SHA-256 fingerprint independently before
@@ -20,7 +41,7 @@ interactive terminals use separate SSH channels. No server agent is required.
 
 Use the context menu for file actions. Delete moves items to a private trash
 directory in the remote home when a same-filesystem rename is possible.
-Permanent removal is separate and limited to files, links and empty folders.
+Permanent removal has a separate confirmation and bounded directory traversal.
 Undo checks contents before reversal. External writes can still race an SFTP
 operation. Refresh after an interrupted operation before retrying. Staging
 directories may remain after loss of connectivity. Archive support is ZIP.
@@ -78,6 +99,25 @@ settings link to revoke it. OAuth device sign-in is not configured in this
 development build; the PAT fallback is optional. Real GitHub account tests
 require a separately authorized test account.
 
+## Language tools and Docker
+
+Turn on **Spell RU/EN** for local dictionary checks. Large documents are
+sampled and the marker list is capped at 200. Enable language services only
+for trusted projects. An LSP runs as your SSH user and receives document
+contents, including unsaved edits. Install the required server executable in
+a supported system directory such as /usr/bin or /usr/local/bin. Options include
+Pyright, typescript-language-server, gopls, clangd, rust-analyzer, the VS Code
+HTML/CSS/JSON servers, yaml-language-server and bash-language-server.
+
+Open **＋ Docker**, select an accessible Unix socket context and optionally a
+Compose project. The tool manages containers, images, networks and volumes,
+with separate Exec, logs and statistics. The server needs a Docker Engine
+accessible to the SSH account and the Docker CLI. Compose operations also
+require the trusted Compose plugin. Prefer rootless Docker. Access to a shared
+privileged daemon can grant host-level control. Review resource lists before
+confirming changes. If a write result is unknown, inspect daemon state before
+unlocking writes. Canceling a client does not prove a daemon build stopped.
+
 ## Remote Chromium
 
 Open **＋ Chrome** within a connected workspace, create or select a profile,
@@ -117,18 +157,26 @@ Linux account/UID permissions plus Chromium's own renderer sandbox; server
 administrators and processes running as that same UID are not a separate
 confidentiality boundary.
 
+## Local data and recovery
+
 Unlock the vault before choosing to remember credentials. System mode uses
-the OS credential store. In portable mode the first unlock creates a master
+Keychain, Windows Credential Manager or Linux Secret Service. In portable mode the first unlock creates a master
 password. Losing it prevents recovery. Leave storage disabled to enter
 credentials on demand. Only enable automatic login on a trusted device.
 
-Extract a fresh unsigned development bundle. Launch Start.exe on Windows,
-Start.app on macOS, or Start on Linux (executable permission and xdg-open
-required). Keep app/ beside the launcher. Choose system storage or portable
-app/data on a private local disk. On Linux without Zenity or KDialog use
-a terminal or pass `-storage system` or `-storage portable`. These options select
-separate databases and do not move existing data. Reopen Start to sign in again.
-Closing a tab leaves Core running. Use Settings → Stop Core to quit.
+System data lives in DistantGaze under %LOCALAPPDATA% on Windows,
+~/Library/Application Support on macOS, or $XDG_DATA_HOME (default
+~/.local/share) on Linux. Portable data lives in app/data. SQLite stores
+profiles, paths, workspace state and activity. The vault protects secrets
+and drafts. Protect the whole directory and backups from other users.
+
+Before updating, stop Core, save unsaved work and back up the entire closed
+data directory and app/storage. Extract the new build separately. Choose the
+same mode and, for portable storage, restore app/data before launch. To roll
+back, stop Core, set aside the upgraded directory and restore the old binary
+and matching complete backup. Keep the original OS keyring or portable master
+password. Switching storage modes omits vault contents including encrypted
+drafts. Never open upgraded data with an older binary.
 
 ### Development
 
@@ -146,7 +194,12 @@ go run ./core/cmd/distantgaze -storage system
 Use `make lint test` or run `go vet ./...`, `go test ./...`,
 `npm --prefix frontend run typecheck` and `npm --prefix frontend test`.
 Run `node packaging/package.mjs` after the UI build for a native bundle,
-archive and SHA-256 file under dist/. Never redistribute a used portable directory.
+archive and SHA256SUMS under dist/. Use `make candidates` from a clean
+checkout for all five clients and both unsigned agent architectures. Each
+output directory is single-use. The manifest records commit, tool versions,
+lock hashes, artifact hashes and pending native gates. CycloneDX inventories
+cover Go modules and frontend runtime dependencies. Cross-builds do not
+establish native compatibility. Never redistribute a used portable directory.
 
 ### Offline storage switch
 
@@ -158,7 +211,26 @@ fresh credentials. If the switch fails the original selection remains in
 effect. Reopen with `-storage system` or `-storage portable` to access the
 retained original explicitly. Both copies contain private profile information.
 
-[Optional Linux agent, manual installation and scoped audit](AGENT.md)
+## Synchronization and logs
+
+SSH polling periodically refreshes visible resources. Docker events and the
+[optional signed Linux agent](AGENT.md) can accelerate updates. In Agent,
+review the target, version and hash before installation. Unsigned clients
+without a trusted bundle keep polling. Check state after interruptions.
+Changes between polls may be missed. Resolve conflicting editor buffers before saving.
+
+Logs shows local actions grouped by session start date. Two hours without
+user activity start a new session on the next action. Retention is 14 days
+after sessions and pending work finish. Terminal input is not recorded.
+Other-user audit requires a configured administrator feed, reader access
+and explicit consent. Filesystem events alone cannot identify the writer.
+Disabling viewing does not stop the independent collector.
+
+There is no required cloud service. Optional GitHub requests, remote
+processes and sites opened in Chromium have their own network access.
+Report suspected security issues privately to the maintainer. Include the
+commit and sanitized reproduction steps. Omit credentials, paths containing
+personal data, logs and browser profiles.
 
 ## Monitoring, forwards and workspace continuity
 
