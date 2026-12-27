@@ -140,6 +140,28 @@ func root(db *sql.DB) (*os.Root, error) {
 	}
 	return os.OpenRoot(filepath.Dir(file))
 }
+
+// Inspect existing projection files before appending, rebuilding, or
+// removing a pending file. The actual append handle is checked again.
+func existingLogFile(r *os.Root, path string) (bool, error) {
+	info, err := r.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, os.ErrPermission
+	}
+	f, err := r.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	return true, verifyLogFile(f)
+}
+
 func project(db *sql.DB, scope, day, line string) error {
 	r, e := root(db)
 	if e != nil {
@@ -147,41 +169,52 @@ func project(db *sql.DB, scope, day, line string) error {
 	}
 	defer r.Close()
 	dir := filepath.Join("logs", scope, "activity")
-	if e = r.MkdirAll(dir, 0700); e != nil {
+	if e = ensureLogDir(r, dir); e != nil {
 		return e
 	}
 	dest := filepath.Join(dir, day+".jsonl")
-	if line != "" {
-		if info, err := r.Lstat(dest); err == nil {
-			if !info.Mode().IsRegular() || info.Mode().Perm()&0027 != 0 {
-				return os.ErrPermission
-			}
-			f, err := r.OpenFile(dest, os.O_WRONLY|os.O_APPEND, 0)
-			if err != nil {
-				return err
-			}
-			if _, err = f.WriteString(line + "\n"); err == nil {
-				err = f.Sync()
-			}
-			closeErr := f.Close()
-			if err != nil {
-				return err
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			_, err = db.Exec("DELETE FROM log_dirty WHERE scope=? AND day=?", scope, day)
-			return err
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	tmp := dest + ".pending"
-	if e = r.Remove(tmp); e != nil && !errors.Is(e, os.ErrNotExist) {
+	exists, e := existingLogFile(r, dest)
+	if e != nil {
 		return e
 	}
-	f, e := r.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if line != "" && exists {
+		f, err := r.OpenFile(dest, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			return err
+		}
+		if err = verifyLogFile(f); err != nil {
+			f.Close()
+			return err
+		}
+		if _, err = f.WriteString(line + "\n"); err == nil {
+			err = f.Sync()
+		}
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		_, err = db.Exec("DELETE FROM log_dirty WHERE scope=? AND day=?", scope, day)
+		return err
+	}
+	tmp := dest + ".pending"
+	exists, e = existingLogFile(r, tmp)
 	if e != nil {
+		return e
+	}
+	if exists {
+		if e = r.Remove(tmp); e != nil {
+			return e
+		}
+	}
+	f, e := createLogFile(r, tmp)
+	if e != nil {
+		return e
+	}
+	if e = verifyLogFile(f); e != nil {
+		f.Close()
 		return e
 	}
 	defer f.Close()
@@ -260,7 +293,12 @@ func Maintain(db *sql.DB, now time.Time, restart bool) error {
 			if e != nil {
 				return e
 			}
-			e = r.Remove(filepath.Join("logs", v.scope, "activity", v.day+".jsonl"))
+			path := filepath.Join("logs", v.scope, "activity", v.day+".jsonl")
+			exists, checkErr := existingLogFile(r, path)
+			e = checkErr
+			if e == nil && exists {
+				e = r.Remove(path)
+			}
 			r.Close()
 			if e != nil && !os.IsNotExist(e) {
 				return e
