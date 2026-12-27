@@ -4,23 +4,35 @@ import type {Remote,StreamRequest,Directory,Entry} from './generated.ts'
 import {workspaceSocket} from './api.ts'
 export type Command=Omit<StreamRequest,'id'>
 export type Sink={write:(chunk:Uint8Array<ArrayBuffer>)=>Promise<void>,close:()=>Promise<void>,abort:()=>Promise<void>}
-type Options={onJob?:(id:string)=>void,onLog?:(data:Uint8Array)=>void,signal?:AbortSignal,file?:File,sink?:Sink,progress?:(n:number)=>void}
+export class UnknownMutation extends Error{
+ readonly target:string
+ constructor(req:Command){
+  super('OUTCOME_UNKNOWN')
+  this.target=[req.path,req.dest].filter(Boolean).join(' → ')
+ }
+}
+type Options={trackMutation?:boolean,onJob?:(id:string)=>void,onLog?:(data:Uint8Array)=>void,signal?:AbortSignal,file?:File,sink?:Sink,progress?:(n:number)=>void}
 export function run<T=unknown>(remote:Remote,req:Command,opt:Options={}):Promise<T>{
  return new Promise((resolve,reject)=>{
   if(opt.signal?.aborted){reject(Error('CANCELED'));return}
-  const ws=workspaceSocket(remote.sid,remote.generation,req)
+  let sent=false
+  const ws=workspaceSocket(remote.sid,remote.generation,req,()=>{sent=true})
   let n=0,ended=false
   const hash=sha256.create()
-  function finish(error?:string,data?:T){
+  function finish(error?:string|UnknownMutation,data?:T){
    if(ended)return
    ended=true
    opt.signal?.removeEventListener('abort',cancel)
+   ws.onopen=null
    ws.close()
-   if(error)reject(Error(error));else resolve(data as T)
+   if(error)reject(typeof error==='string'?Error(error):error);else resolve(data as T)
   }
-  function cancel(){finish('CANCELED')}
+  function interrupted(reason:string){
+   finish(sent&&opt.trackMutation?new UnknownMutation(req):reason)
+  }
+  function cancel(){interrupted('CANCELED')}
   opt.signal?.addEventListener('abort',cancel)
-  ws.onclose=()=>finish('DISCONNECTED')
+  ws.onclose=()=>interrupted('DISCONNECTED')
   ws.onmessage=async({data})=>{
    try{
     if(data instanceof ArrayBuffer){
@@ -33,6 +45,7 @@ export function run<T=unknown>(remote:Remote,req:Command,opt:Options={}):Promise
     }
     const msg=JSON.parse(data)
     if(msg.type==='job'&&(req.action==='docker'||req.action==='browser')){opt.onJob?.(msg.jobId);return}
+    if(msg.error==='CANCELED'){interrupted(msg.error);return}
     if(msg.error){finish(msg.error);return}
     if(msg.type==='pull'&&opt.file){
      opt.progress?.(n)
@@ -42,7 +55,7 @@ export function run<T=unknown>(remote:Remote,req:Command,opt:Options={}):Promise
     }
     if(opt.sink&&bytesToHex(hash.digest())!==msg.data.sha256){finish('INTEGRITY');return}
     finish(undefined,msg.data)
-   }catch{finish('IO_ERROR')}
+   }catch{interrupted('IO_ERROR')}
   }
  })
 }

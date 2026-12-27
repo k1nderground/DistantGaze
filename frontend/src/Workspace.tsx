@@ -8,7 +8,7 @@ import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
 import {terminalIntent,restoredIds,limits} from './toolTabs.ts'
 import {useId,useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
 import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type GitDiscovery,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
-import {list,run,join,parent,ref,ext,type Command} from './files.ts'
+import {UnknownMutation,list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
 import {BrowserPane} from './BrowserPane.tsx'
@@ -293,7 +293,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  function batch(action:Command['action'],items:Entry[],dir=path){
   if(!requireVerified())return
   void perform(async signal=>{
-   const result:BatchResult={total:items.length,succeeded:0,errors:[],canceled:false}
+   const result:BatchResult={total:items.length,succeeded:0,unknown:[],errors:[],canceled:false}
    for(const e of items){
     if(signal.aborted)break
     const cmd:Command={action,...ref(e)}
@@ -308,10 +308,11 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
       if(!confirm(profile.username+'@'+profile.host+' · '+e.path+'\n'+t[action]+' '+(cmd.mode??'')+'\n'+(action==='delete'&&e.type==='directory'?t.recursiveDelete:t.confirm)))continue
       cmd.token=c.token
      }
-     if(!await resolveConflict(remote,cmd,t,{signal}))continue
+     if(!await resolveConflict(remote,cmd,t,{signal,trackMutation:true}))continue
      result.succeeded++
      if(action==='move')setClipboard(old=>old&&({...old,items:old.items.filter(i=>i.path!==e.path)}))
     }catch(error){
+     if(error instanceof UnknownMutation){result.unknown.push(error.target);break}
      if(error instanceof Error&&error.message==='CANCELED'){result.canceled=true;break}
      result.errors.push(e.path+' · '+message(t,error))
     }
@@ -522,7 +523,8 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   {(err||summary)&&<div className="issue">
    {err&&<div role="alert">{err}</div>}
    {summary&&counts&&<>
-    <div role="status">{summary.canceled&&t.CANCELED+' · '}{L('Всего','Total')} {counts.total} · {L('Выполнено','Succeeded')} {counts.succeeded} · {L('Ошибки','Failed')} {counts.failed} · {L('Пропущено','Skipped')} {counts.skipped}</div>
+    <div role="status">{summary.canceled&&t.CANCELED+' · '}{L('Всего','Total')} {counts.total} · {L('Выполнено','Succeeded')} {counts.succeeded} · {L('Ошибки','Failed')} {counts.failed} · {L('Пропущено','Skipped')} {counts.skipped} · {L('Неизвестно','Unknown')} {counts.unknown}</div>
+    {!!counts.unknown&&<div role="alert">{L('Проверьте результат перед повтором','Verify the outcome before retrying')}<ul>{summary.unknown.map((target,i)=><li key={i}>{target}</li>)}</ul></div>}
     {!!counts.failed&&<details><summary>{L('Все ошибки','All errors')}</summary><ul>{summary.errors.map((error,i)=><li key={i}>{error}</li>)}</ul></details>}
    </>}
    <button aria-label={t.close} onClick={()=>{setError('');setSummary(undefined)}}>×</button>

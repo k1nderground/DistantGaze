@@ -92,3 +92,37 @@ test('native download without picker sends neither path nor credentials in URL',
  await attachment({sid:'sid',generation:2},{size,path:'/private',version:'v'},new AbortController().signal,n=>sent=n,assert.fail)
  assert.equal(sent,size)
 })
+
+import {run,UnknownMutation} from '../src/files.ts'
+test('batch cancellation distinguishes unsent, unconfirmed and definitive responses',async t=>{
+ const previous=globalThis.WebSocket
+ let socket,sends=0
+ globalThis.WebSocket=class{
+  constructor(){socket=this}
+  send(){sends++}
+  close(){}
+ }
+ globalThis.location={host:'127.0.0.1'}
+ t.after(()=>{globalThis.WebSocket=previous;delete globalThis.location})
+ const start=signal=>run({sid:'fixture',generation:1},{action:'move',path:'/a',dest:'/b'},{signal,trackMutation:true})
+ const before=new AbortController()
+ const skipped=start(before.signal)
+ before.abort()
+ socket.onopen?.()
+ await assert.rejects(skipped,/CANCELED/)
+ assert.equal(sends,0)
+ const after=new AbortController()
+ const attempted=start(after.signal)
+ socket.onopen()
+ after.abort()
+ await assert.rejects(attempted,e=>e instanceof UnknownMutation&&e.target==='/a → /b')
+ const lost=start()
+ socket.onopen()
+ socket.onclose()
+ await assert.rejects(lost,UnknownMutation)
+ const denied=start()
+ socket.onopen()
+ socket.onmessage({data:JSON.stringify({error:'PERMISSION'})})
+ await assert.rejects(denied,/PERMISSION/)
+ assert.equal(sends,3)
+})

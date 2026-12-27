@@ -69,10 +69,13 @@ export function subscribe(refresh:()=>void,offline:()=>void,expired:()=>void){
   return ()=>{closed=true;clearTimeout(timer);socket.close()}
 }
 
-export function workspaceSocket(sid:string,generation:number,request:Omit<import('./generated.ts').StreamRequest,'id'>){
+export function workspaceSocket(sid:string,generation:number,request:Omit<import('./generated.ts').StreamRequest,'id'>,onSent?:()=>void){
  const id=crypto.randomUUID()
  const socket=new WebSocket('ws://'+location.host+'/api/v1/connections/'+encodeURIComponent(sid)+'/streams/'+id)
  socket.binaryType='arraybuffer'
- socket.onopen=()=>socket.send(JSON.stringify({csrf,generation,request:{...request,id}}))
+ socket.onopen=()=>{
+  socket.send(JSON.stringify({csrf,generation,request:{...request,id}}))
+  onSent?.()
+ }
  return socket
 }

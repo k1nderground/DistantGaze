@@ -70,5 +70,5 @@ test('range selection keeps the original path through reverse and reorder',()=>{
 })
 test('partial cancellation accounts for every item including more than four failures',()=>{
  const errors=Array.from({length:6},(_,i)=>'error '+i)
- assert.deepEqual(batchCounts({total:11,succeeded:2,errors,canceled:true}),{total:11,succeeded:2,failed:6,skipped:3})
+ assert.deepEqual(batchCounts({total:11,succeeded:2,errors,unknown:["/pending"],canceled:true}),{total:11,succeeded:2,failed:6,unknown:1,skipped:2})
 })
