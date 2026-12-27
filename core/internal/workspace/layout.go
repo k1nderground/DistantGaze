@@ -91,7 +91,7 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 	l.Width = layoutClamp(l.Width, 42, 27, 73)
 	l.Height = layoutClamp(l.Height, 52, 27, 73)
 	editorWidth, editorHeight := 42, 52
-	if legacy {
+	if l.SchemaVersion != 3 {
 		editorWidth, editorHeight = l.Width, l.Height
 	}
 	l.EditorWidth = layoutClamp(l.EditorWidth, editorWidth, 27, 73)

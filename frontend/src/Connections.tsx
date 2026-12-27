@@ -1,4 +1,4 @@
-import {reserve,RecordUncertain} from './operation.ts'
+import {reserve} from './operation.ts'
 import {useTabList} from './tabList.ts'
 import {Workspace} from './Workspace.tsx'
 import {useEffect,useRef,useState} from 'react'
@@ -22,7 +22,6 @@ export function Connections({density,lang,portable,notify}:Props){
  const [profiles,setProfiles]=useState<Profiles>()
  const [sessions,setSessions]=useState<Remote[]>([])
  const [workspaces,setWorkspaces]=useState<WorkspaceView[]>([])
- const [receipts,setReceipts]=useState<{id:string,profile:string,subject:string,operation:string}[]>([])
  const leases=useRef(new Map<string,number>())
  const [locked,setLocked]=useState<string[]>([])
  function reserveServer(id:string){
@@ -197,26 +196,20 @@ export function Connections({density,lang,portable,notify}:Props){
    </div>
    <div {...serverTabs.panel} className="panelContents">
    {workspaces.filter(w=>w.remote.stale&&retained.current.has(w.key)).map(w=><button key={w.key+'-offline'} className="offlineWorkspaceTab" aria-pressed={offlineTab===w.key} onClick={()=>{exit();setSelected(w.profile.id);setOfflineTab(w.key)}}>{lang==='ru'?'Офлайн-файлы':'Offline files'} · {w.profile.name}</button>)}
-   {receipts.filter(item=>item.profile===selected).map(item=><div key={item.id} role="alert" className="gitNotice mutationReceipt">
-    <strong>{lang==='ru'?'Результат не подтверждён':'Outcome unconfirmed'}</strong> · {item.subject} · {item.operation} · {lang==='ru'?'Проверьте перед повтором.':'Verify before retrying.'}
-    <button onClick={()=>setReceipts(old=>old.filter(r=>r.id!==item.id))}>{lang==='ru'?'Прочитано':'Dismiss'}</button>
-   </div>)}
    {workspaces.map(w=>{
     const r=w.remote,p=w.profile,visible=w.key===activeWorkspace&&!!selected
     const exists=sessions.some(s=>s.sid===r.sid&&s.fingerprint===r.fingerprint)
     return <div key={w.key} hidden={!visible}>
-     <RecordUncertain.Provider value={operation=>setReceipts(old=>[...old,{id:crypto.randomUUID(),profile:p.id,subject:p.username+'@'+p.host+':'+p.port+' · '+r.fingerprint+' · #'+r.generation,operation}])}>
      <Workspace reserveServer={()=>reserveServer(p.id)} density={density} remote={r} profile={p} active={visible} lang={lang} disconnected={!exists||locked.includes(p.id)}
       onDocs={has=>{if(has)retained.current.add(w.key);else retained.current.delete(w.key)}}
       disconnect={()=>{if(exists&&!leases.current.has(p.id)&&confirmEnd(p))void perform(()=>api.disconnect(r.sid,{}))}}/>
-     </RecordUncertain.Provider>
     </div>
    })}
    {current?tab?.state.startsWith('ready')?null:<div className="panel selectedServer">
     <h1>{current.name} · {current.username}@{current.host}:{current.port}</h1>
     <div className="form" style={{'--label-width':width+'%'} as React.CSSProperties}>
      <label>{t.width} · {width}%<input type="range" min="20" max="80" value={width} onChange={e=>setWidth(Number(e.target.value))} onBlur={()=>{if(width!==current.width)void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width,close:false}))}}/></label>
-     {tab?status(tab,current.authMode):<><p>{t.disconnected}</p><button className="primary" onClick={()=>void perform(()=>start(current))}>{t.connect}</button></>}
+     {tab?status(tab,current.authMode):<><p>{t.disconnected}</p><small>{lang==='ru'?'Подключитесь к подтверждённому серверу, чтобы проверить исход предыдущих операций.':'Reconnect to the verified server to check previous operation outcomes.'}</small><button className="primary"  onClick={()=>void perform(()=>start(current))}>{t.connect}</button></>}
      {!tab&&<button disabled={locked.includes(current.id)} onClick={()=>closeServer(current)}>{t.close}</button>}
     </div>
    </div>:<>

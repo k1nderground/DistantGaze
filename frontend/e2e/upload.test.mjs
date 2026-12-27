@@ -270,7 +270,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   const {closeNeighbor}=await import('./lifecycle.mjs')
   const {reconnectNoReplay}=await import('./lifecycle.mjs')
   await reconnectNoReplay({send,js,until,name,shellPids,beforeShells,connectAgain:()=>js('('+connect.toString()+')('+JSON.stringify({config,key,pins,count:2,reuse:true})+')')})
-  await closeNeighbor({send,js,until,name})
+  await closeNeighbor({send,js,until,name,shellPids,beforeShells})
   assert.deepEqual(runtimeErrors,[],'no React runtime exceptions')
  }
 })

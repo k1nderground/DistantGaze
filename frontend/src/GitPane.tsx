@@ -1,5 +1,5 @@
 import {useTabList} from './tabList.ts'
-import {Operation,RecordUncertain} from './operation.ts'
+import {Operation} from './operation.ts'
 import {useContext} from 'react'
 import {WorkMenu} from './WorkMenu.tsx'
 import {adaptive} from './sync.ts'
@@ -37,7 +37,7 @@ const errorLabels:Record<string,[string,string]>={
 }
 function err(lang:'ru'|'en',e:unknown){const code=e instanceof Error?e.message:String(e);return errorLabels[code]?.[lang==='ru'?0:1]??code}
 export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
- const acquire=useContext(Operation),uncertain=useContext(RecordUncertain)
+ const acquire=useContext(Operation)
  const t=(ru:string,en:string)=>label(lang,ru,en)
  const [repos,setRepos]=useState<GitRepo[]>([])
  const [repo,setRepo]=useState<GitRepo>()
@@ -149,7 +149,6 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
 
-   if(['CANCELED','DISCONNECTED','IO_ERROR','TIMEOUT'].includes(result.code))uncertain('Git · '+operation+' · '+dest)
    setOutcome('git · '+operation+' · '+t('код','exit')+' '+result.exit+' · '+dest+(result.code==='OK'?'':' · '+err(lang,result.code)))
    const stillCurrent=target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
    if(!stillCurrent||current.current.remote.stale)return
@@ -160,7 +159,6 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
    if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setMessage('');setDescription('')}setDiff(undefined);setConflict(undefined)}
    if(!result.repo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
    }catch(e){
-   uncertain('Git · '+operation+' · '+dest)
    setOutcome('git · '+operation+' · '+dest+' · '+err(lang,e)+' · '+t('Проверьте результат перед повтором','Verify outcome before retrying'))
   }
   finally{write?.finish();release();if(action.current===ctrl){action.current=null;setBusy(false)}}
@@ -293,7 +291,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
 
    </div>}
    </div></>:<p>{discovering?t('Поиск репозитория…','Discovering repositories…'):t('Выберите папку с Git-репозиторием, Init или Clone.','Choose a folder with a Git repository, Init or Clone.')}</p>}
-  {(visited||tab==='remotes')&&<div hidden={tab!=='remotes'} style={{overflow:'auto',maxHeight:'50%'}}>    <GitHubPane lang={lang} branch={status?.branch??''} canAdd={writable} onClone={url=>newRepo('clone',url)} onAdd={url=>{const n=prompt('Remote','origin');if(n)void mutate('remoteAdd',{name:n,url})}}/></div>}
+  {(visited||tab==='remotes')&&<div hidden={tab!=='remotes'} style={{overflow:'auto',maxHeight:'50%'}}>    <GitHubPane remote={remote} lang={lang} branch={status?.branch??''} canAdd={writable} onClone={url=>newRepo('clone',url)} onAdd={url=>{const n=prompt('Remote','origin');if(n)void mutate('remoteAdd',{name:n,url})}}/></div>}
  </div>
 }
 const colors=['#58b1a2','#ba7cdb','#f2ae6c','#749de8','#d96a85','#92ad57']

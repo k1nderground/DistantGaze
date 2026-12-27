@@ -1,12 +1,12 @@
-import {Operation,RecordUncertain} from './operation.ts'
+import {Operation} from './operation.ts'
 import {useContext} from 'react'
 import {useEffect,useRef,useState} from 'react'
 import {api} from './api.ts'
 import {githubBinding,sameGitHubBinding} from './githubScope.ts'
-import type {GitHubState,GitHubRepo,GitHubPull} from './generated.ts'
-type Props={lang:'ru'|'en',branch:string,canAdd:boolean,onClone:(url:string)=>void,onAdd:(url:string)=>void}
-export function GitHubPane({lang,branch,canAdd,onClone,onAdd}:Props){
- const acquire=useContext(Operation),uncertain=useContext(RecordUncertain)
+import type {GitHubState,GitHubRepo,GitHubPull,Remote} from './generated.ts'
+type Props={remote:Remote,lang:'ru'|'en',branch:string,canAdd:boolean,onClone:(url:string)=>void,onAdd:(url:string)=>void}
+export function GitHubPane({remote,lang,branch,canAdd,onClone,onAdd}:Props){
+ const acquire=useContext(Operation)
  const t=(ru:string,en:string)=>lang==='ru'?ru:en
  const [account,setAccount]=useState<GitHubState>()
  const accountRef=useRef<GitHubState|undefined>(undefined),selectedRef=useRef<GitHubRepo|undefined>(undefined),busyRef=useRef(false),statusEpoch=useRef(0)
@@ -38,7 +38,7 @@ export function GitHubPane({lang,branch,canAdd,onClone,onAdd}:Props){
   const v=e instanceof Error?e.message:String(e)
   return ({VAULT_LOCKED:t('Разблокируйте локальный vault на странице подключений.','Unlock the local vault on Connections.'),GITHUB_UNAUTHORIZED:t('Токен отклонён или отозван GitHub.','Token rejected or revoked by GitHub.'),GITHUB_FORBIDDEN:t('Нет разрешения токена для этого действия.','Token permissions do not authorize this action.'),GITHUB_RATE_LIMITED:t('GitHub ограничил частоту запросов.','GitHub rate limit reached.'),GITHUB_REJECTED:t('GitHub отклонил параметры или состояние объекта.','GitHub rejected parameters or resource state.'),GITHUB_UNAVAILABLE:t('GitHub API недоступен.','GitHub API unavailable.'),GITHUB_UNCERTAIN:t('Неизвестный результат. Проверьте GitHub перед повтором.','Outcome unknown. Check GitHub before retrying.'),STALE_STATE:t('Аккаунт GitHub изменился в другой панели. Обновите локальный статус.','GitHub account changed in another pane. Refresh local status.'),INPUT_INVALID:t('Проверьте параметры.','Check parameters.') } as Record<string,string>)[v]??v
  }
- async function perform(fn:()=>Promise<void>,mutation?:string){if(busyRef.current)return;const release=acquire();busyRef.current=true;statusEpoch.current++;setBusy(true);setError('');try{await fn()}catch(e){if(mutation&&(e instanceof TypeError||e instanceof DOMException||e instanceof SyntaxError||e instanceof Error&&e.message==='GITHUB_UNCERTAIN')){uncertain('GitHub · '+mutation);setError(code(Error('GITHUB_UNCERTAIN')))}else setError(code(e))}finally{release();busyRef.current=false;setBusy(false)}}
+ async function perform(fn:()=>Promise<void>,mutation?:string){if(busyRef.current)return;const release=acquire();busyRef.current=true;statusEpoch.current++;setBusy(true);setError('');try{await fn()}catch(e){if(mutation&&(e instanceof TypeError||e instanceof DOMException||e instanceof SyntaxError||e instanceof Error&&e.message==='GITHUB_UNCERTAIN')){setError(code(Error('GITHUB_UNCERTAIN')))}else setError(code(e))}finally{release();busyRef.current=false;setBusy(false)}}
  function pick(r:GitHubRepo){selectedRef.current=r;setSelected(r);setPulls([]);setPullPage(1);setPullNext(0);setBase(r.defaultBranch||'main');setHead(branch)}
  async function loadRepos(n:number){const expected=binding();await perform(async()=>{const result=await api.githubRepos({page:n,...expected});if(sameGitHubBinding(expected,accountRef.current)){setRepos(result.items);setPage(n);setNext(result.nextPage)}})}
  async function loadPulls(n:number){
@@ -58,7 +58,7 @@ export function GitHubPane({lang,branch,canAdd,onClone,onAdd}:Props){
    <fieldset disabled={busy} className="githubFields"><legend>{t('Создать репозиторий','Create repository')}</legend>
     <input aria-label={t('Имя репозитория','Repository name')} value={repoName} onChange={e=>setRepoName(e.target.value)} placeholder={t('Имя','Name')}/>
     <select aria-label={t('Видимость','Visibility')} value={visibility} onChange={e=>setVisibility(e.target.value as 'private'|'public')}><option value="private">Private</option><option value="public">Public</option></select>
-    <button disabled={!repoName.trim()} onClick={()=>{const expected=binding();if(confirm(t('Создать репозиторий в аккаунте ','Create repository in account ')+account.login+'/'+repoName+' · '+visibility+'\n'+t('Код автоматически не отправляется.','Code will not be pushed automatically.')))void perform(async()=>{const r=await api.githubPublish({name:repoName,visibility,confirm:true,...expected});if(!sameGitHubBinding(expected,accountRef.current))return;setRepos(old=>[r,...old.filter(x=>x.fullName!==r.fullName)]);pick(r);setRepoName('')},account.login+'/'+repoName)}}>{t('Создать на GitHub','Create on GitHub')}</button>
+    <button disabled={!repoName.trim()||remote.stale||remote.state!=='ready'} onClick={()=>{const expected=binding();if(confirm(t('Создать репозиторий в аккаунте ','Create repository in account ')+account.login+'/'+repoName+' · '+visibility+'\n'+t('Код автоматически не отправляется.','Code will not be pushed automatically.')))void perform(async()=>{const r=await api.githubWorkspacePublish({name:repoName,visibility,confirm:true,...expected,sid:remote.sid,generation:remote.generation});if(!sameGitHubBinding(expected,accountRef.current))return;setRepos(old=>[r,...old.filter(x=>x.fullName!==r.fullName)]);pick(r);setRepoName('')},account.login+'/'+repoName)}}>{t('Создать на GitHub','Create on GitHub')}</button>
    </fieldset>
    {selected&&<div className="githubSelected">
     <strong>{selected.fullName}</strong> · {selected.private?'Private':'Public'} <a href={selected.htmlURL} target="_blank" rel="noopener noreferrer">↗ GitHub</a>
@@ -70,7 +70,7 @@ export function GitHubPane({lang,branch,canAdd,onClone,onAdd}:Props){
      <label>Base <input value={base} onChange={e=>setBase(e.target.value)}/></label>
      <input aria-label={t('Заголовок PR','PR title')} placeholder={t('Заголовок','Title')} value={title} onChange={e=>setTitle(e.target.value)}/>
      <textarea aria-label={t('Описание PR','PR body')} value={body} onChange={e=>setBody(e.target.value)}/>
-     <button disabled={!title.trim()||!head||!base||head===base} onClick={()=>{const full=selected.fullName,[owner,repo]=full.split('/'),expected=binding();if(confirm(selected.fullName+'\n'+head+' → '+base+'\n'+title+'\n'+body+'\n'+t('Создать Pull Request?','Create Pull Request?')))void perform(async()=>{const pr=await api.githubPullCreate({owner,repo,head,base,title,body,confirm:true,...expected});if(!sameGitHubBinding(expected,accountRef.current)||selectedRef.current?.fullName!==full)return;setPulls(old=>[pr,...old]);setTitle('');setBody('')},full+' · PR · '+head+' → '+base)}}>{t('Создать PR','Create PR')}</button>
+     <button disabled={!title.trim()||!head||!base||head===base||remote.stale||remote.state!=='ready'} onClick={()=>{const full=selected.fullName,[owner,repo]=full.split('/'),expected=binding();if(confirm(selected.fullName+'\n'+head+' → '+base+'\n'+title+'\n'+body+'\n'+t('Создать Pull Request?','Create Pull Request?')))void perform(async()=>{const pr=await api.githubWorkspacePullCreate({owner,repo,head,base,title,body,confirm:true,...expected,sid:remote.sid,generation:remote.generation});if(!sameGitHubBinding(expected,accountRef.current)||selectedRef.current?.fullName!==full)return;setPulls(old=>[pr,...old]);setTitle('');setBody('')},full+' · PR · '+head+' → '+base)}}>{t('Создать PR','Create PR')}</button>
     </fieldset>
    </div>}
   </>:<fieldset disabled={busy} className="githubFields"><legend>{t('Подключить аккаунт с PAT','Connect with PAT')}</legend>

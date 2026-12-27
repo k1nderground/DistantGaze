@@ -1,4 +1,4 @@
-import {Operation,RecordUncertain} from './operation.ts'
+import {Operation} from './operation.ts'
 import {useContext} from 'react'
 import {WorkMenu} from './WorkMenu.tsx'
 import {useEffect,useRef,useState} from 'react'
@@ -24,7 +24,7 @@ const split=(s:string)=>s.split('\n').filter(Boolean)
 const call=<T,>(remote:Remote,docker:Q,signal:AbortSignal)=>run<T>(remote,{action:'docker',docker},{signal})
 
 export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Props){
- const acquire=useContext(Operation),uncertain=useContext(RecordUncertain)
+ const acquire=useContext(Operation)
  const t=words(lang),l=(ru:string,en:string)=>lang==='ru'?ru:en
  const [action,chooseAction]=useState<typeof operations[number]>('compose-up')
  const [progress,output]=useState('')
@@ -138,7 +138,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
    }})
    if(q.op==='services')preview(result)
    else{open(undefined);preview(undefined);report(q.op==='recover'?l('Запись разрешена вручную. Исход операции не подтверждён.','Writes manually enabled. Prior outcome unconfirmed.'):t.OK)}
-  }catch(e){preview(undefined);mark(true);const unknown=ctrl.signal.aborted||e instanceof Error&&['DISCONNECTED','DOCKER_UNKNOWN','CANCELED'].includes(e.message);if(unknown&&q.op!=='services')uncertain('Docker · '+context+' · '+q.op+' · '+(q.resource??q.project??''));error(unknown?Error('DOCKER_UNKNOWN'):e)}
+  }catch(e){preview(undefined);mark(true);const unknown=ctrl.signal.aborted||e instanceof Error&&['DISCONNECTED','DOCKER_UNKNOWN','CANCELED'].includes(e.message);error(unknown?Error('DOCKER_UNKNOWN'):e)}
   finally{task.current='';requestCancel(false);busy(undefined);jobRef.current=undefined;invalidateDocker(scope)}
   }finally{release()}
  }

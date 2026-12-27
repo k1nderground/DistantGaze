@@ -2,9 +2,6 @@ import {createContext} from 'react'
 
 // One lease per independent action (Git and GitHub can overlap).
 export const Operation=createContext<()=>()=>void>(()=>()=>{})
-// Receipts belong to the verified connection that dispatched the write, not to
-// the selected tool or the currently live SSH generation. Never persist secrets.
-export const RecordUncertain=createContext<(operation:string)=>void>(()=>{})
 export function reserve(active:Map<string,number>,key:string){
  active.set(key,(active.get(key)??0)+1)
  let released=false

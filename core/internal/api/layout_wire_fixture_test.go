@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,4 +283,113 @@ func TestT38T39T46E09SnapshotWire(t *testing.T) {
 		t.Fatal("future-schema snapshot overwritten despite unsupported load")
 	}
 	t.Log("future-schema unsupported snapshot preserved byte-for-byte")
+	// Controlled GitHub transport, no live external access. Deliver 201 and
+	// uncertain 502 only after the actual SSH workspace has been torn down.
+	if e = s.remote.Vault.Unlock(ctx, []byte("synthetic-e112-receipt-passphrase")); e != nil {
+		t.Fatal(e)
+	}
+	account := githubAccount{Token: "gh" + "p_" + strings.Repeat("X", 36), Login: "fixture-user", Revision: identity.ID()}
+	rawAccount, _ := json.Marshal(account)
+	if e = s.remote.Vault.ReplaceGitHub(ctx, rawAccount); e != nil {
+		t.Fatal(e)
+	}
+	clear(rawAccount)
+	var external atomic.Int32
+	for _, status := range []int{201, 502} {
+		started, release := make(chan struct{}), make(chan struct{})
+		s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != "POST" || r.URL.Host != "api.github.com" || r.URL.Path != "/user/repos" {
+				return nil, fmt.Errorf("unexpected controlled request")
+			}
+			external.Add(1)
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			payload := `{"full_name":"fixture-user/receipt-fixture","private":true,"default_branch":"main"}`
+			return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload)), Request: r}, nil
+		})}
+		in := obj{"name": "receipt-fixture", "visibility": "private", "confirm": true, "expectedRevision": account.Revision, "expectedLogin": account.Login, "sid": va.ID, "generation": va.Generation}
+		raw, _ := json.Marshal(in)
+		// Generation conflict is definitive before dispatch, never a new receipt.
+		in["generation"] = va.Generation + 1
+		bad, _ := json.Marshal(in)
+		if _, err := s.githubMutation(a, "POST", "/github/workspace-publish", bad); err == nil {
+			t.Fatal("stale dispatch accepted")
+		}
+		before := external.Load()
+		type result struct {
+			data any
+			err  error
+		}
+		finished := make(chan result, 1)
+		go func() {
+			v, err := s.githubMutation(a, "POST", "/github/workspace-publish", raw)
+			finished <- result{v, err}
+		}()
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("controlled dispatch not reached")
+		}
+		if pending, err := s.receiptList(a, va.ID); err != nil || pending.(obj)["items"].([]store.Receipt)[0].Result != "running" {
+			close(release)
+			t.Fatal("receipt missing before dispatch", err)
+		}
+		if err := s.remote.Answer(a.owner, va.ID, "disconnect", remote.Answer{}); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		f := <-finished
+		want := "succeeded"
+		if status == 502 {
+			want = "unknown"
+			if f.err != githubUncertain {
+				t.Fatal("uncertain result not reported", f.err)
+			}
+		} else if f.err != nil {
+			t.Fatal(f.err)
+		}
+		if external.Load() != before+1 {
+			t.Fatal("external write replayed")
+		}
+		if _, err := s.receiptList(a, va.ID); err == nil {
+			t.Fatal("unverified disconnected scope exposed")
+		}
+		va = connect(a, pa, pA)
+		v, err := s.receiptList(a, va.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := v.(obj)["items"].([]store.Receipt)
+		if len(rows) == 0 || rows[0].Module != "github" || rows[0].Result != want {
+			t.Fatal("result lost during disconnect/reconnect", want, err)
+		}
+		id := rows[0].ID
+		if v, err = s.receiptList(a, vb.ID); err != nil || len(v.(obj)["items"].([]store.Receipt)) != 0 {
+			t.Fatal("receipt exposed to different profile", err)
+		}
+		if _, err = s.receiptList(b, va.ID); err == nil {
+			t.Fatal("receipt exposed to other owner")
+		}
+		if _, err = s.receiptDismiss(a, "/receipts/"+vb.ID+"/dismiss", []byte(fmt.Sprintf(`{"generation":%d,"receipt":%q}`, vb.Generation, id))); err == nil {
+			t.Fatal("foreign receipt acknowledged")
+		}
+		// Cookie reuse simulates browser reload, not an unrelated authenticated owner.
+		request := httptest.NewRequest("GET", ts.URL+"/api/v1/receipts/"+va.ID, nil)
+		request.AddCookie(&http.Cookie{Name: s.cookieName, Value: cookie})
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, request)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), id) || strings.Contains(w.Body.String(), "receipt-fixture") {
+			t.Fatal("reload receipt missing or raw resource leaked", w.Code)
+		}
+		if _, err = s.receiptDismiss(a, "/receipts/"+va.ID+"/dismiss", []byte(fmt.Sprintf(`{"generation":%d,"receipt":%q}`, va.Generation, id))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 }

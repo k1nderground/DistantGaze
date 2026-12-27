@@ -280,7 +280,7 @@ type githubExpected struct {
 func (g githubExpected) matches(account githubAccount) bool {
 	return g.ExpectedRevision != "" && g.ExpectedRevision == account.Revision && g.ExpectedLogin == account.Login
 }
-func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, error) {
+func (s *Server) githubMutation(a *session, method, p string, raw []byte) (result any, failure error) {
 	if method != "POST" {
 		return nil, store.ErrInput
 	}
@@ -349,9 +349,10 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 			}
 		}
 		return obj{"items": items, "nextPage": githubNext(headers, in.Page)}, nil
-	case "/github/publish":
+	case "/github/publish", "/github/workspace-publish":
 		var in struct {
 			githubExpected
+			receiptConnection
 			Name       string `json:"name"`
 			Visibility string `json:"visibility"`
 			Confirm    bool   `json:"confirm"`
@@ -361,6 +362,15 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 		}
 		if !in.matches(account) {
 			return nil, store.ErrConflict
+		}
+		if p == "/github/workspace-publish" {
+			finish, err := s.beginGitHubReceipt(a, account, in.receiptConnection, "publish")
+			if err != nil {
+				return nil, err
+			}
+			defer func() { finish(failure) }()
+		} else if in.SID != "" || in.Generation != 0 {
+			return nil, store.ErrInput
 		}
 		var data wireRepo
 		_, e = s.githubRequest(ctx, account.Token, "POST", "/user/repos", obj{"name": in.Name, "private": in.Visibility == "private", "auto_init": false}, &data)
@@ -398,13 +408,14 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 			}
 		}
 		return obj{"items": items, "nextPage": githubNext(headers, in.Page)}, nil
-	case "/github/pull-create":
+	case "/github/pull-create", "/github/workspace-pull-create":
 		var in struct {
 			githubExpected
-			Owner   string `json:"owner"`
-			Repo    string `json:"repo"`
-			Head    string `json:"head"`
-			Base    string `json:"base"`
+			Owner string `json:"owner"`
+			Repo  string `json:"repo"`
+			Head  string `json:"head"`
+			Base  string `json:"base"`
+			receiptConnection
 			Title   string `json:"title"`
 			Body    string `json:"body"`
 			Confirm bool   `json:"confirm"`
@@ -416,6 +427,15 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (any, 
 			return nil, store.ErrConflict
 		}
 		full := in.Owner + "/" + in.Repo
+		if p == "/github/workspace-pull-create" {
+			finish, err := s.beginGitHubReceipt(a, account, in.receiptConnection, "pull-create")
+			if err != nil {
+				return nil, err
+			}
+			defer func() { finish(failure) }()
+		} else if in.SID != "" || in.Generation != 0 {
+			return nil, store.ErrInput
+		}
 		var data wirePR
 		_, e := s.githubRequest(ctx, account.Token, "POST", "/repos/"+full+"/pulls", obj{"title": in.Title, "body": in.Body, "head": in.Head, "base": in.Base}, &data)
 		if e != nil {

@@ -1,5 +1,6 @@
 import {useTabList} from './tabList.ts'
 import {subscribeGit} from './gitStore.ts'
+import {MutationReceipts} from './MutationReceipts.tsx'
 import {Operation,reserve} from './operation.ts'
 import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
 import {terminalIntent,restoredIds,limits} from './toolTabs.ts'
@@ -482,6 +483,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
    </WorkMenu>
   </div>
+  <MutationReceipts remote={remote} active={active} lang={lang}/>
   {pendingSnapshot&&<div className="snapshotBanner" role="status"><div><strong>{lang==='ru'?'Восстановить рабочее пространство?':'Restore workspace?'}</strong><small>{pendingSnapshot.path} · {pendingSnapshot.editors?.length??0} {lang==='ru'?'файлов':'files'} · {pendingSnapshot.terminals?.length??0} {lang==='ru'?'терминалов (без запуска)':'terminal descriptors (not started)'}</small></div><button onClick={()=>void applySnapshot(true)}>{t.restore}</button><button onClick={()=>void applySnapshot(false)}>{lang==='ru'?'Продолжить без восстановления':'Continue without restoring'}</button></div>}
   {snapshotPaused&&<div className="snapshotBanner"><span>{lang==='ru'?'Прежний снимок сохранён. Нажмите «Сохранить пространство», только если хотите его заменить. Защищённые черновики остаются в хранилище.':'Previous snapshot is retained. Use Save workspace only to replace it. Protected drafts stay in the vault.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.restore}</button></div>}
   {snapshotConflict&&<div className="snapshotBanner"><span>{lang==='ru'?'Снимок не сохранён. Проверьте текущую версию.':'Snapshot not saved. Check the current version.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.reload}</button></div>}

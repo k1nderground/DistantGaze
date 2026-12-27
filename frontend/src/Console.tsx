@@ -22,8 +22,11 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{
  const latest=useRef({t,report,fallback,onCwd,onEnded});latest.current={t,report,fallback,onCwd,onEnded}
  useEffect(()=>{
   const el=root.current!
-  let focusTarget=document.activeElement
-  const focusIfIntended=()=>{if(el.clientWidth&&el.clientHeight&&(document.activeElement===focusTarget||el.contains(document.activeElement)))term.focus()}
+  let focusTarget=document.activeElement,focusIntended=true
+  const moved=(e:Event)=>{if(!el.contains(e.target as Node)&&e.target!==focusTarget)focusIntended=false}
+  const focusIfIntended=()=>{if(el.clientWidth&&el.clientHeight&&(focusIntended&&document.activeElement===focusTarget||el.contains(document.activeElement)))term.focus()}
+  document.addEventListener('focusin',moved)
+  document.addEventListener('pointerdown',moved)
   const term=new Terminal({scrollback:4000,fontSize:13,fontFamily:'Menlo,Consolas,monospace',allowProposedApi:false,linkHandler:{activate:()=>{}},theme:{background:'#121c18',foreground:'#e1f1e8',cursor:'#4bc49a'}})
   const fit=new FitAddon(),search=new SearchAddon()
   term.loadAddon(fit);term.loadAddon(search);term.open(el);fit.fit()
@@ -87,9 +90,9 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{
   ws.onclose=()=>{ready=false;if(!disposed){setEnded(true);latest.current.onEnded?.()}}
   register({change:path=>{
    if(performance.now()<unsafeUntil||!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
-   focusTarget=document.activeElement;pending=path;ws.send(JSON.stringify({action:'cwd',path}))
+   focusTarget=document.activeElement;focusIntended=true;pending=path;ws.send(JSON.stringify({action:'cwd',path}))
   },find:value=>search.findNext(value)})
-  return ()=>{disposed=true;el.removeEventListener('paste',nativePaste,true);register();stopFont();observer.disconnect();ws.close();term.dispose()}
+  return ()=>{disposed=true;document.removeEventListener('focusin',moved);document.removeEventListener('pointerdown',moved);el.removeEventListener('paste',nativePaste,true);register();stopFont();observer.disconnect();ws.close();term.dispose()}
  },[tab,remote.sid,remote.generation])
  return <div className="emulator"><div ref={root}/>{ended&&<span role="status">{t.terminalEnded}</span>}</div>
 }

@@ -129,3 +129,24 @@ func TestIndependentPaneBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestFreshV3EditorAxesIndependent(t *testing.T) {
+	s := Space{home: "/home/demo"}
+	for _, version := range []int{0, 2, 3} {
+		l := WorkspaceLayout{SchemaVersion: version, Path: s.home, Width: 67, Height: 30}
+		if err := s.normalizeLayout(&l, version == 0); err != nil {
+			t.Fatal(err)
+		}
+		wantWidth, wantHeight := 42, 52
+		if version != 3 {
+			wantWidth, wantHeight = 67, 30
+		}
+		if l.EditorWidth != wantWidth || l.EditorHeight != wantHeight {
+			t.Fatal("incorrect original Editor dimensions", version, l)
+		}
+		l.Width, l.Height = 30, 73
+		if err := s.normalizeLayout(&l, false); err != nil || l.EditorWidth != wantWidth || l.EditorHeight != wantHeight {
+			t.Fatal("Home resize modified Editor defaults", err)
+		}
+	}
+}

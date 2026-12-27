@@ -170,6 +170,18 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		c.terminal(space, req)
 		return
 	}
+	module, action := receiptOperation(req)
+	if module != "" {
+		scope, gen, err := s.receiptScope(a, parts[2], hello.Generation)
+		if err != nil || scope.Subject != space.DraftScope() {
+			c.send(obj{"error": "DISCONNECTED"})
+			return
+		}
+		if err = s.db.BeginReceipt(scope, req.ID, parts[2], gen, module, action); err != nil {
+			c.send(obj{"error": "CONFLICT"})
+			return
+		}
+	}
 	var data any
 	if req.Action == "browser-stream" {
 		go c.readChunks(cancel)
@@ -228,6 +240,9 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	} else {
 		go c.readChunks(cancel)
 		data, e = space.Run(ctx, req, c)
+	}
+	if module != "" {
+		_ = s.db.FinishReceipt(a.owner, req.ID, streamReceiptStatus(data, e))
 	}
 	if e != nil {
 		c.send(obj{"error": workspace.Code(e)})

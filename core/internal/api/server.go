@@ -303,6 +303,10 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			s.workspace(w, r, a, path)
 			return
 		}
+		if sid, ok := strings.CutPrefix(path, "/receipts/"); ok && uuid.MatchString(sid) {
+			w.result(s.receiptList(a, sid))
+			return
+		}
 		if s.remoteGet(w, path, a) {
 			return
 		}
@@ -359,6 +363,18 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			w.fail(409, "STALE_STATE")
 			return
 		}
+		// A replay of an E11 scoped response cannot escape its dispatch generation.
+		if path == "/github/workspace-publish" || path == "/github/workspace-pull-create" {
+			var connection receiptConnection
+			if json.Unmarshal(raw, &connection) != nil || connection.Generation < 1 {
+				w.fail(409, "STALE_STATE")
+				return
+			}
+			if _, _, err := s.receiptScope(a, connection.SID, connection.Generation); err != nil {
+				w.fail(409, "STALE_STATE")
+				return
+			}
+		}
 		if previous.githubBound {
 			revision, err := s.githubReplayIdentity(a.ctx)
 			if err != nil || !previous.githubBindingValid || revision != previous.githubRevision {
@@ -377,6 +393,8 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	var err error
 	if path == "/downloads" || strings.HasPrefix(path, "/downloads/") {
 		result, err = s.downloadAction(a, r.Method, path, raw)
+	} else if r.Method == "POST" && strings.HasPrefix(path, "/receipts/") {
+		result, err = s.receiptDismiss(a, path, raw)
 	} else if strings.HasPrefix(path, "/github/") {
 		result, err = s.githubMutation(a, r.Method, path, raw)
 	} else if strings.HasPrefix(path, "/profiles") || strings.HasPrefix(path, "/connections/") || strings.HasPrefix(path, "/vault/") || strings.HasPrefix(path, "/workspaces/") {

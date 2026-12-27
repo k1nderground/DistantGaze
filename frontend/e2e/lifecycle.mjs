@@ -17,7 +17,8 @@ export async function githubLease({js,click,until}){
  window.fetch=async (url,options)=>{
   if(typeof url!=='string'||!url.startsWith('/api/v1/github/'))return fetchOriginal(url,options)
   if(url==='/api/v1/github/account')return Response.json({data:{connected:true,locked:false,revision:'demo-revision',login:'fixture',scopes:[],verifiedAt:'fixture'}})
-  if(url==='/api/v1/github/publish'&&options.method==='POST'&&JSON.parse(options.body).name==='e11-receipt'){
+  if(url==='/api/v1/github/workspace-publish'&&options.method==='POST'&&JSON.parse(options.body).name==='e11-receipt'){
+   const request=JSON.parse(options.body);if(!request.sid||request.generation<1)throw Error('missing verified workspace provenance')
    window.publishCalls++
    await new Promise(resolve=>window.releasePublish=resolve)
    return Response.json({error:{code:'GITHUB_UNCERTAIN'}},{status:502})
@@ -36,7 +37,7 @@ export async function githubLease({js,click,until}){
   await until('publish held after dispatch',()=>js('window.publishCalls===1&&!!window.releasePublish'))
   assert.ok(await parentGuard(js))
   await js('window.releasePublish();true')
-  await until('uncertain receipt',()=>js("document.querySelector('.mutationReceipt')?.textContent.includes('fixture/e11-receipt')"))
+  await until('controlled uncertain outcome',()=>js("/Outcome unknown|Неизвестный результат/.test(document.querySelector('.githubPane .gitNotice')?.textContent||'')"))
   assert.equal(await js('window.publishCalls'),1)
   await click(pane+' .gitTabs button')
  }finally{await js('window.restoreFetch();true')}
@@ -60,6 +61,7 @@ export async function problemsAndFocus({js,click,send,until,ssh,dir}){
  const match=/broken\.json:(\d+):(\d+)/.exec(marker)
  assert.ok(match)
  await click('.bottomProblems button')
+ assert.ok(await js("document.activeElement.closest('.remoteEditor .monaco-editor')&&document.activeElement.offsetWidth>0"),'diagnostic click must synchronously focus Monaco')
  await send('Input.insertText',{text:'X'})
  const lines=original.split('\n'),line=Number(match[1])-1,col=Number(match[2])-1
  lines[line]=lines[line].slice(0,col)+'X'+lines[line].slice(col)
@@ -161,29 +163,56 @@ export async function reconnectNoReplay({send,js,until,name,shellPids,beforeShel
   const r=await fetch('/api/v1/connections/'+s.sid+'/disconnect',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:'{}'})
   return r.ok
  })()`).then(value=>assert.equal(value,true))
- await until('no-doc workspace ended but its receipt remains',()=>js(`!document.querySelector('.work .console .xterm')&&document.querySelector('.selectedServer')?.textContent.includes(${JSON.stringify(name)})&&document.querySelector('.mutationReceipt')?.textContent.includes('fixture/e11-receipt')`))
+ await until('no-doc workspace ended; receipt is not exposed offline',()=>js(`!document.querySelector('.work .console .xterm')&&document.querySelector('.selectedServer')?.textContent.includes(${JSON.stringify(name)})&&!document.querySelector('.mutationReceipt')`))
  await js('new Promise(resolve=>setTimeout(resolve,2700))')
- assert.ok(await js("!!document.querySelector('.mutationReceipt')"))
+ assert.equal(await js("document.querySelectorAll('.mutationReceipt').length"),0)
  assert.ok(await connectAgain())
- await until('explicit reconnect created fresh workspace',()=>js(`document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+' ·')})&&[...document.querySelectorAll('.work')].some(w=>w.offsetWidth&&w.querySelector('.nativeUpload:enabled'))`))
+ await until('explicit reconnect created fresh workspace',()=>js(`document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+' ·')})&&[...document.querySelectorAll('.work')].some(w=>w.offsetWidth&&(w.querySelector('.nativeUpload:enabled')||w.querySelector('.snapshotBanner')))`))
+ await js("document.querySelector('.work .snapshotBanner button')?.click();true")
+ await until('restored workspace ready',()=>js("[...document.querySelectorAll('.work')].some(w=>w.offsetWidth&&w.querySelector('.nativeUpload:enabled'))"))
  await js('new Promise(resolve=>setTimeout(resolve,2700))')
  assert.equal(await js('window.intentStarts'),1)
  assert.equal(shellPids(),beforeShells)
- await js("document.querySelector('.mutationReceipt button').click();true")
+ await until('durable confirmed Git result on same verified reconnect',()=>js("document.querySelector('.mutationReceipt')?.textContent.includes('git · stage')"))
+ await js("document.querySelector('.mutationReceipt summary').click();true")
 }
-export async function closeNeighbor({send,js,until,name}){
+// Install the same observer before positive and negative checks. Browser Start
+// is encoded as q.mode, not q.browser.op.
+const startObserver=`(()=>{const original=WebSocket.prototype.send;window.remoteStarts=0;window.savedTerminal=false;WebSocket.prototype.send=function(frame){let q;try{q=typeof frame==='string'&&JSON.parse(frame).request}catch{}
+ if(q&&(q.action==='terminal'||q.action==='docker-exec'||(q.action==='browser'&&q.mode==='start')))window.remoteStarts++
+ if(q?.action==='save'&&q.layout?.terminals?.length){const old=this.onmessage;this.onmessage=e=>{let msg;try{msg=JSON.parse(e.data)}catch{};if(msg?.data?.revision)window.savedTerminal=true;return old.call(this,e)}}
+ return original.call(this,frame)}})()`
+export async function closeNeighbor({send,js,until,name,shellPids,beforeShells}){
+ const active='.ssh>fieldset>.panelContents>div:not([hidden])>.work'
+ const select=label=>js(`[...document.querySelectorAll('.ssh .tabs [role=tab]')].find(b=>b.textContent.startsWith(${JSON.stringify(label+' ·')})).click();true`)
  const sessions=()=>js("(async()=>{const r=await fetch('/api/v1/connections');return (await r.json()).data.items.map(v=>[v.profileId,v.sid,v.generation,v.state])})()")
  const before=await sessions()
  assert.equal(before.length,2)
+ await js(startObserver)
+ await select(name+'-second')
+ await until('second workspace active',()=>js(`document.querySelector('${active} .startTerm')?.offsetWidth>0`))
+ // Explicitly choose ordinary shell rather than interactive adapter consent.
+ await js(`document.querySelector('${active} .console .bar button[popovertarget]').click();true`)
+ await js(`(()=>{const m=document.querySelector('${active} .console select');m.value='';m.dispatchEvent(new Event('change',{bubbles:true}));m.closest('.workMenu').hidePopover()})()`)
+ await js(`document.querySelector('${active} .startTerm').click();true`)
+ await until('positive process-start observer',()=>js("window.remoteStarts===1"))
+ await until('second real terminal present',()=>shellPids()!==beforeShells)
+ await until('second populated snapshot persisted',()=>js("window.savedTerminal"))
+ await select(name)
+ await until('first active server',()=>js(`document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+' ·')})`))
  await js(`(()=>{const ask=window.confirm;try{window.confirm=m=>m.startsWith(${JSON.stringify(name+' ·')});document.querySelector('.ssh .tabs [aria-selected=true]+button').click()}finally{window.confirm=ask}})()`)
  await until('confirmed close selects live neighbor',()=>js(`document.querySelectorAll('.ssh .tabs [role=tab]').length===1&&document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+'-second')})`))
  const remaining=await sessions()
  assert.equal(remaining.length,1);assert.deepEqual(remaining,before.filter(v=>v[0]===remaining[0][0]))
- await send('Page.addScriptToEvaluateOnNewDocument',{source:`const original=WebSocket.prototype.send;window.remoteStarts=0;WebSocket.prototype.send=function(frame){let q;try{q=typeof frame==='string'&&JSON.parse(frame).request}catch{};if(q&&(q.action==='terminal'||q.action==='docker-exec'||(q.action==='browser'&&q.browser?.op==='start')))window.remoteStarts++;return original.call(this,frame)}`})
+ await send('Page.addScriptToEvaluateOnNewDocument',{source:startObserver})
  await send('Page.reload',{ignoreCache:true})
- await until('neighbor restored after reload',async()=>{try{return await js(`document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+'-second')})&&[...document.querySelectorAll('.inventory')].some(n=>n.offsetWidth)`)}catch{return false}})
+ await until('neighbor restored after reload',async()=>{try{return await js(`document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+'-second')})&&!!document.querySelector('.snapshotBanner')`)}catch{return false}})
+ await js("document.querySelector('.snapshotBanner button').click();true")
+ await until('populated terminal descriptor restored without launch',()=>js("!!document.querySelector('.pendingTerminals button')"))
+ await until('previous renderer shell ended',()=>shellPids()===beforeShells)
  await js('new Promise(resolve=>setTimeout(resolve,2800))')
  assert.deepEqual(await sessions(),remaining)
  assert.equal(await js('window.remoteStarts'),0)
  assert.equal(await js("document.querySelectorAll('.xterm,.remoteChrome canvas,.mutationReceipt').length"),0)
+ assert.equal(shellPids(),beforeShells)
 }
