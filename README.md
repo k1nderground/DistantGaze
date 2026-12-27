@@ -277,3 +277,5 @@ in the vault and are recovered separately, without replacing an open buffer.
 ### Memory limits for remote files
 
 The pinned SFTP client accumulates a directory listing before application limits apply. The ZIP reader allocates central directory metadata before the entry count check. Avoid opening untrusted, exceptionally large directories or archives until these allocation limits are enforced earlier. Peak memory use has not been measured.
+
+GitHub re-verification compares the credential, login, available numeric account ID and reported OAuth scope set. Legacy vault records require re-verification. Missing or empty scope evidence and fine-grained tokens cause a new grant on each verification, hiding previous receipts. The user endpoint cannot reveal all repository permissions or detect every permission change. Check remote outcomes before retrying.

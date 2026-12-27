@@ -310,7 +310,7 @@ func TestT38T39T46E09SnapshotWire(t *testing.T) {
 	if e = s.remote.Vault.Unlock(ctx, []byte("synthetic-e112-receipt-passphrase")); e != nil {
 		t.Fatal(e)
 	}
-	account := githubAccount{Token: "gh" + "p_" + strings.Repeat("X", 36), Login: "fixture-user", Revision: identity.ID()}
+	account := githubAccount{Verified: true, Token: "gh" + "p_" + strings.Repeat("X", 36), Login: "fixture-user", Revision: identity.ID()}
 	rawAccount, _ := json.Marshal(account)
 	if e = s.remote.Vault.ReplaceGitHub(ctx, rawAccount); e != nil {
 		t.Fatal(e)

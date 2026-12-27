@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,9 @@ var githubBranch = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
 var githubPAT = regexp.MustCompile(`^(ghp_|github_pat_)[A-Za-z0-9_]{20,500}$`)
 
 type githubAccount struct {
+	Verified   bool     `json:"verifiedGrant"`
+	UserID     int64    `json:"userID"`
+	Evidence   bool     `json:"scopeEvidence"`
 	Token      string   `json:"token"`
 	Revision   string   `json:"revision"`
 	Login      string   `json:"login"`
@@ -230,6 +234,26 @@ func (s *Server) githubState(ctx context.Context) (any, error) {
 	}
 	return githubPublic(account), nil
 }
+var githubScope = regexp.MustCompile(`^[a-z][a-z0-9_-]*(:[a-z0-9_-]+)*$`)
+
+func githubScopes(h http.Header, token string) ([]string, error) {
+	scopes := []string{}
+	for _, line := range h.Values("X-OAuth-Scopes") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		for _, part := range strings.Split(line, ",") {
+			scope := strings.TrimSpace(part)
+			if len(scope) >= 100 || !githubScope.MatchString(scope) || strings.Contains(scope, token) {
+				return nil, githubUnavailable
+			}
+			scopes = append(scopes, scope)
+		}
+	}
+	slices.Sort(scopes)
+	return slices.Compact(scopes), nil
+}
+
 func (s *Server) githubVerify(ctx context.Context, token string, previous githubAccount) (githubState, error) {
 	if !s.remote.Vault.Ready() {
 		return githubState{}, vault.Locked
@@ -238,6 +262,7 @@ func (s *Server) githubVerify(ctx context.Context, token string, previous github
 		return githubState{}, store.ErrInput
 	}
 	var user struct {
+		ID    json.RawMessage `json:"id"`
 		Login string `json:"login"`
 	}
 	headers, e := s.githubRequest(ctx, token, "GET", "/user", nil, &user)
@@ -247,19 +272,23 @@ func (s *Server) githubVerify(ctx context.Context, token string, previous github
 	if !githubName.MatchString(user.Login) {
 		return githubState{}, githubUnavailable
 	}
-	scopes := []string{}
-	for _, value := range strings.Split(headers.Get("X-OAuth-Scopes"), ",") {
-		v := strings.TrimSpace(value)
-		if v != "" && len(v) < 100 && !strings.Contains(v, token) {
-			scopes = append(scopes, v)
-		}
+	var userID int64
+	if user.ID != nil && (json.Unmarshal(user.ID, &userID) != nil || userID <= 0) {
+		return githubState{}, githubUnavailable
 	}
-	// The mutation lock covers the CAS read, verification and vault write.
+	scopes, e := githubScopes(headers, token)
+	if e != nil {
+		return githubState{}, e
+	}
+	// /user cannot establish complete fine-grained permissions. With no
+	// comparable evidence, mint a fresh grant even on successful refresh.
+	evidence := len(scopes) > 0 && strings.HasPrefix(token, "ghp_")
 	revision := previous.Revision
-	if revision == "" || previous.Login != user.Login || previous.Token != token {
+	if !previous.Verified || !previous.Evidence || !evidence || previous.UserID != userID ||
+		previous.Login != user.Login || previous.Token != token || !slices.Equal(previous.Scopes, scopes) {
 		revision = identity.ID()
 	}
-	account := githubAccount{Token: token, Revision: revision, Login: user.Login, Scopes: scopes, VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
+	account := githubAccount{Verified: true, Evidence: evidence, UserID: userID, Token: token, Revision: revision, Login: user.Login, Scopes: scopes, VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
 	raw, e := json.Marshal(account)
 	if e != nil {
 		return githubState{}, e
@@ -317,6 +346,10 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (resul
 	account, e := s.githubCredential(ctx)
 	if e != nil {
 		return nil, e
+	}
+	// Legacy encrypted records can be replaced, verified or removed only.
+	if !account.Verified && p != "/github/logout" && p != "/github/refresh" {
+		return nil, store.ErrConflict
 	}
 	switch p {
 	case "/github/logout", "/github/refresh":

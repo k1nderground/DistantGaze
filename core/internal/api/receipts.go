@@ -33,7 +33,7 @@ func receiptAccount(a githubAccount) string {
 }
 
 func (s *Server) accountScope(a *session, scope store.ReceiptScope) store.ReceiptScope {
-	if account, err := s.githubCredential(a.ctx); err == nil {
+	if account, err := s.githubCredential(a.ctx); err == nil && account.Verified {
 		scope.Account = receiptAccount(account)
 	}
 	return scope

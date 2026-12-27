@@ -40,6 +40,8 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	failMutation := false
 	malformedMutation := false
 	sharedLogin := false
+	scopes := "repo, read:user"
+	userID := "101"
 	escapedEcho := false
 	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -64,8 +66,8 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		status, response := 200, ""
 		switch r.Method + " " + r.URL.Path {
 		case "GET /user":
-			header.Set("X-OAuth-Scopes", "repo, read:user")
-			response = `{"login":"fixture-user"}`
+			header.Set("X-OAuth-Scopes", scopes)
+			response = `{"login":"fixture-user","id":` + userID + `}`
 			if !sharedLogin && authorization == "Bearer "+tokenB {
 				response = `{"login":"fixture-user-b"}`
 			}
@@ -185,6 +187,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 			t.Fatal("wrong receipt visibility after grant transition", err)
 		}
 	}
+	scopes = "read:user, repo, repo"
 	for _, action := range []string{"refresh", "refresh", "connect"} {
 		body := "{}"
 		if action == "connect" {
@@ -254,9 +257,30 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	// A second authenticated pane replaces the linked account while the first
 	// retains its old visible revision. None of its later actions may use B.
 	old := expected
+	rotate := func() {
+		t.Helper()
+		prior := expected
+		next := call("POST", "refresh", "{}", true, true, 200)["data"].(map[string]any)
+		if next["revision"] == prior.ExpectedRevision {
+			t.Fatal("grant reused across evidence boundary")
+		}
+		visible(0)
+		call("POST", "refresh", "{}", true, true, 409)
+		expected.ExpectedRevision = next["revision"].(string)
+	}
+	scopes = "read:user"
+	rotate()
+	userID = "202"
+	rotate()
+	scopes = ""
+	rotate()
+	rotate()
+	scopes = "repo"
+	rotate()
+	previousPAT := expected.ExpectedRevision
 	sharedLogin = true
 	sameLogin := call("POST", "connect", `{"token":"`+tokenB+`"}`, true, true, 200)["data"].(map[string]any)
-	if sameLogin["login"] != old.ExpectedLogin || sameLogin["revision"] == old.ExpectedRevision {
+	if sameLogin["login"] != old.ExpectedLogin || sameLogin["revision"] == previousPAT {
 		t.Fatal("new PAT inherited the old receipt grant")
 	}
 	visible(0)
@@ -320,5 +344,11 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	}
 	if calls != before {
 		t.Fatal("local logout contacted external API")
+	}
+	prior := expected
+	expected = githubExpected{}
+	again := call("POST", "connect", `{"token":"`+tokenB+`"}`, true, true, 200)["data"].(map[string]any)
+	if again["revision"] == prior.ExpectedRevision {
+		t.Fatal("logout reused grant")
 	}
 }
