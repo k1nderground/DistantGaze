@@ -3,8 +3,11 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
+	"os"
 	"path"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,13 +30,36 @@ func exerciseLSP(t *testing.T, m *Manager, first, second View) {
 		t.Fatal(e)
 	}
 	defer fs.Close()
-	for _, tc := range []struct {
+	type sample struct {
 		lang, name, source string
 		line, character    int
-	}{
+	}
+	cases := []sample{
 		{"python", "main.py", "class Client:\n    def connect(self):\n        return 1\nclient = Client()\nclient.\n", 4, 7},
 		{"typescript", "main.ts", "const client = { connect() { return 1 } };\nclient.\n", 1, 7},
-	} {
+	}
+	extras := map[string]sample{
+		"javascript": {"javascript", "main.js", "const client={connect:1};\nclient.\n", 1, 7},
+		"go":         {"go", "main.go", "package main\ntype Client struct{ connect int }\nfunc main(){ var client Client; client. }\n", 2, len("func main(){ var client Client; client.")},
+		"c":          {"c", "main.c", "struct Client { int connect; };\nint main(){ struct Client client;\nclient.\n}", 2, 7},
+		"cpp":        {"cpp", "main.cpp", "struct Client { int connect; };\nint main(){ Client client;\nclient.\n}", 2, 7},
+		"rust":       {"rust", "main.rs", "struct Client { connect: i32 }\nfn main(){ let client=Client{connect:0};\nclient.\n}", 2, 7},
+		"html":       {"html", "index.html", "<main>demo</main>", -1, 0},
+		"css":        {"css", "site.css", "body { color: red }", -1, 0},
+		"json":       {"json", "demo.json", "{}", -1, 0},
+		"yaml":       {"yaml", "demo.yaml", "example: true", -1, 0},
+		"shell":      {"shell", "demo.sh", "echo demo", -1, 0},
+	}
+	if value := os.Getenv("DG_LSP_EXTRA"); value != "" {
+		for _, lang := range strings.Split(value, ",") {
+			tc, ok := extras[lang]
+			if !ok {
+				t.Fatal("unknown fixture adapter")
+			}
+			cases = append(cases, tc)
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.lang, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
@@ -42,6 +68,20 @@ func exerciseLSP(t *testing.T, m *Manager, first, second View) {
 				t.Fatal(e)
 			}
 			defer fs.RemoveAll(root)
+			if tc.lang == "go" || tc.lang == "rust" {
+				name, body := "go.mod", "module example.invalid/demo\ngo 1.22\n"
+				if tc.lang == "rust" {
+					name, body = "Cargo.toml", "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n[[bin]]\nname='demo'\npath='main.rs'\n"
+				}
+				manifest, err := fs.Create(path.Join(root, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = manifest.Write([]byte(body))
+				if closeErr := manifest.Close(); err != nil || closeErr != nil {
+					t.Fatal("fixture manifest")
+				}
+			}
 			p := path.Join(root, tc.name)
 			f, e := fs.Create(p)
 			if e != nil {
@@ -116,6 +156,13 @@ func exerciseLSP(t *testing.T, m *Manager, first, second View) {
 			}
 			notify("initialized", map[string]any{})
 			notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri(p), "languageId": tc.lang, "version": 1, "text": tc.source}})
+			if tc.line < 0 {
+				request(2, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": uri(p)}})
+				notify("textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri(p)}})
+				request(20, "shutdown", nil)
+				notify("exit", nil)
+				return
+			}
 			found := false
 			for i := 0; i < 8; i++ {
 				time.Sleep(time.Second)
@@ -128,7 +175,7 @@ func exerciseLSP(t *testing.T, m *Manager, first, second View) {
 					items, _ = x["items"].([]any)
 				}
 				for _, v := range items {
-					if item, ok := v.(map[string]any); ok && item["label"] == "connect" {
+					if item, ok := v.(map[string]any); ok && strings.TrimSpace(fmt.Sprint(item["label"])) == "connect" {
 						found = true
 						break
 					}

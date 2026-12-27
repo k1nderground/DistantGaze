@@ -163,32 +163,48 @@ func (w response) ok(data any) {
 func (w response) fail(status int, code string) {
 	w.send(status, obj{"error": obj{"code": code, "messageKey": code, "requestId": w.id, "args": obj{}, "retryable": false, "requiresAction": true}})
 }
+func uniqueFields(d *json.Decoder, open json.Delim, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		field := ""
+		if open == '{' {
+			k, err := d.Token()
+			if err != nil {
+				return false
+			}
+			var ok bool
+			field, ok = k.(string)
+			canonical := strings.ToUpper(strings.ToLower(field))
+			if !ok || seen[canonical] {
+				return false
+			}
+			seen[canonical] = true
+		}
+		token, err := d.Token()
+		if err != nil || token == nil && depth == 1 && field != "sid" {
+			return false
+		}
+		if nested, ok := token.(json.Delim); ok && !uniqueFields(d, nested, depth+1) {
+			return false
+		}
+	}
+	end, err := d.Token()
+	return err == nil && (open == '{' && end == json.Delim('}') || open == '[' && end == json.Delim(']'))
+}
+
 func decode(raw []byte, v any) bool {
 	if !utf8.Valid(raw) {
 		return false
 	}
-	// Reject duplicate top-level keys, including case aliases accepted by
-	// encoding/json, before binding an authenticated command.
+	// Check nested requests before encoding/json can merge repeated objects.
 	scan := json.NewDecoder(bytes.NewReader(raw))
+	scan.UseNumber()
 	first, err := scan.Token()
-	if err != nil || first != json.Delim('{') {
+	if err != nil || first != json.Delim('{') || !uniqueFields(scan, '{', 1) {
 		return false
-	}
-	seen := make(map[string]bool)
-	for scan.More() {
-		key, err := scan.Token()
-		if err != nil {
-			return false
-		}
-		field, ok := key.(string)
-		if !ok || seen[strings.ToLower(field)] {
-			return false
-		}
-		seen[strings.ToLower(field)] = true
-		var value json.RawMessage
-		if scan.Decode(&value) != nil || string(value) == "null" && field != "sid" {
-			return false
-		}
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()

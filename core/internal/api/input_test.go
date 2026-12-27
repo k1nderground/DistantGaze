@@ -45,3 +45,22 @@ func TestExpiredAndMalformedTicket(t *testing.T) {
 		}
 	}
 }
+
+func TestT39T46AmbiguousCommands(t *testing.T) {
+	for _, raw := range []string{
+		`{"request":{"action":"transfer","Action":"terminal"}}`,
+		`{"request":{"tunnel":{"op":"list","op":"stop"}}}`,
+		`{"items":[{"confirm":false,"conf\u0069rm":true}]}`,
+		`{"config":{"key":"a","\u212Aey":"b"}}`,
+		`{"list":` + strings.Repeat("[", 65) + strings.Repeat("]", 65) + "}",
+	} {
+		var v any
+		if decode([]byte(raw), &v) {
+			t.Fatal("ambiguous request accepted")
+		}
+	}
+	var v any
+	if !decode([]byte(`{"sid":null,"items":[{"id":"a"},{"id":"b"}]}`), &v) {
+		t.Fatal("independent objects rejected")
+	}
+}
