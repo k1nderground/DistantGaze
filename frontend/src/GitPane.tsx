@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {useTabList} from './tabList.ts'
 import {Operation} from './operation.ts'
 import {useContext} from 'react'
@@ -58,8 +59,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const [diff,setDiff]=useState<GitDiff>()
  const [diffMode,setDiffMode]=useState<'worktree'|'index'>('worktree')
  const [split,setSplit]=useState(false)
- const [message,setMessage]=useState('')
- const [description,setDescription]=useState('')
+ const [draft,setDraft]=useState({key:'',message:'',description:''})
  const [commits,setCommits]=useState<GitCommit[]>([])
  const [more,setMore]=useState(false)
  const [historyRevision,setHistoryRevision]=useState('')
@@ -75,7 +75,9 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const labels={changes:t('Изменения','Changes'),history:t('История','History'),graph:t('Граф','Graph'),branches:t('Ветки','Branches'),stashes:t('Стэши','Stashes'),remotes:t('Remotes / Теги','Remotes / tags')}
  const staged=status?.entries.filter(x=>x.kind!=='ignored'&&x.kind!=='untracked'&&x.index!=='.').length??0
  const scopeKey=repo?remote.sid+'\x00'+remote.generation+'\x00'+repo.id:''
- const writable=ready&&!busy&&!!repo&&status?.repo.id===repo.id&&verified===scopeKey&&!!status?.mutationReady&&!repo.bare
+ const {message,description}=draft.key===scopeKey?draft:{message:'',description:''}
+ const known=ready&&!!repo&&verified===scopeKey&&status?.repo.id===repo.id&&currentGit(remote,repo.id)===status
+ const writable=known&&!busy&&!!status?.mutationReady&&!repo.bare
  const refsReady=writable&&refs.revision===status?.revision
  const matches=(target:GitRepo,r:Remote)=>!current.current.remote.stale&&current.current.remote.state==="ready"&&current.current.repo?.id===target.id&&current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation
  function chooseRepo(next?:GitRepo){
@@ -144,7 +146,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   const newRepo=operation==='init'||operation==='clone',target=repo
   if(!newRepo&&(!target||!writable||status?.repo.id!==target.id)){setWarning(t('Нет проверенной версии репозитория. Обновите состояние.','No verified repository revision. Refresh.'));return}
   const dest=newRepo?path:target!.root,r=remote
-  const describe=(explicit??operation)+'\n'+dest+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
+  const describe=(explicit??operation)+'\n'+dest+(params.path?'\n'+params.path:'')+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
   if(!confirm(describe))return
   read.current?.abort()
   const write=!newRepo&&target?beginGitRead(r,target.id):undefined
@@ -159,7 +161,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
    if(result.repo){setRepos([result.repo]);chooseRepo(result.repo);if(pinned)onPin(result.repo.root)}
 
    if(result.code!=='OK')setWarning(err(lang,result.code)+(result.exit>0?' · '+t('Проверьте состояние перед повтором','Reconcile status before retrying'):''))
-   if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setMessage('');setDescription('')}setDiff(undefined);setConflict(undefined)}
+   if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setDraft({key:scopeKey,message:'',description:''})}setDiff(undefined);setConflict(undefined)}
    if(!newRepo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
    }catch(e){
    setOutcome('git · '+operation+' · '+dest+' · '+err(lang,e)+' · '+t('Проверьте результат перед повтором','Verify outcome before retrying'))
@@ -235,12 +237,18 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const [visited,visit]=useState(false)
  useEffect(()=>{if(tab==='remotes')visit(true)},[tab])
  const strip=useTabList('Git')
- const activeEntries=status?.entries.filter(x=>x.kind!=='ignored')??[]
+ const activeEntries=known?status.entries.filter(x=>x.kind!=='ignored'):[]
+ const names=new Set<string>(),duplicates=new Set<string>()
+ for(const row of activeEntries){
+  const base=name(row.path)
+  if(names.has(base))duplicates.add(base)
+  names.add(base)
+ }
  const ignores=status?.entries.filter(x=>x.kind==='ignored').length??0
  const toolButton=(title:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={fn}>{title}</button>
  return <div className="gitPane" hidden={!show}>
   <div className="bar gitToolbar">
-   <strong>Git</strong>{toolButton('↻',()=>void discover(),discovering||busy||!ready)}
+   <strong>Git</strong><button disabled={discovering||busy||!ready} aria-label={t('Поиск репозиториев','Discover repositories')} onClick={()=>void discover()}><Icon symbol="↻"/></button>
    <select title={repo?.root??''} disabled={busy} aria-label={t('Репозиторий','Repository')} value={repo?.id??''} onChange={e=>{const next=repos.find(r=>r.id===e.target.value);chooseRepo(next);if(pinned)onPin(next?.root??'')}}><option value="">{t('Нет репозитория','No repository')}</option>{repos.map(r=><option key={r.id} value={r.id}>{r.root}{r.bare?' · bare':''}</option>)}</select>
    <button aria-pressed={!!pinned} disabled={busy||(!repo&&!pinned)} onClick={()=>onPin(pinned?'':repo!.root)}>{pinned?t('Закреплён','Pinned'):t('Следовать','Follow')}</button>
    {repo&&<select aria-label={t('Ветка','Branch')} disabled={!refsReady} value={refs.refs.find(r=>r.current)?.name??''}
@@ -256,7 +264,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
    {busy&&<button onClick={()=>action.current?.abort()}>{t('Отмена','Cancel')}</button>}
   </div>
   {selectedPath==='/'&&!rootConsent&&<div className="gitNotice"><button onClick={()=>{if(confirm(t('Ограниченный поиск Git-репозиториев от /?','Bounded Git discovery from /?'))){setRootConsent(true);void discover(true)}}}>{t('Разрешить поиск от /','Allow search from /')}</button></div>}
-  {repo&&<div className="gitSummary"><span title={repo.root}>{repo.root}</span><b>{status?.unborn?'unborn':status?.detached?'detached '+short(status.head):status?.branch||'—'}</b><span>↑{status?.ahead??0} ↓{status?.behind??0} {status?.upstream??''}</span><button disabled={!ready||busy} onClick={()=>void refresh()}>{t('Обновить статус','Refresh status')}</button></div>}
+  {repo&&<div className="gitSummary"><span title={repo.root}>{repo.root}</span><b>{status?.unborn?'unborn':status?.detached?'detached '+short(status.head):status?.branch||'—'}</b><span>↑{known?status.ahead:'—'} ↓{known?status.behind:'—'} {status?.upstream??''}</span><button disabled={!ready||busy} onClick={()=>void refresh()}>{t('Обновить статус','Refresh status')}</button></div>}
   {(warning||outcome||partial)&&<div className="gitNotice" role={warning?'alert':'status'}>{[warning,outcome].filter(Boolean).join(' · ')||t('Поиск частичный (ограничен).','Partial discovery (bounded).')} <button onClick={()=>{setWarning('');setOutcome('')}}>×</button></div>}
   {status&&!status.mutationReady&&!repo?.bare&&<div className="gitNotice">{t('Версию нельзя безопасно вычислить (лимит или недоступный путь). Изменения заблокированы.','Cannot establish a safe revision (limit or inaccessible path). Mutations blocked.')}</div>}
   {status?.nestedUnknown&&<div className="gitNotice">{t('Вложенные submodule: состояние не проверено. Открывайте отдельно.','Nested submodules: state unverified. Open them separately.')}</div>}
@@ -264,14 +272,15 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   {repo?<><div className="bar gitTabs" {...strip.list}>{tabs.filter((x,i)=>i<3||tab===x).map(x=><button key={x} role="tab" aria-selected={tab===x} aria-pressed={tab===x} onClick={()=>setTab(x)}>{labels[x]}</button>)}</div>
    <div className="gitBody" {...strip.panel}>
    {tab==='changes'&&<div className="gitChanges">
-    <div className="gitFiles"><div className="bar"><span>{staged} staged · {activeEntries.length} {t('изменений','changes')} · {ignores} ignored</span></div>
-     {activeEntries.length===0&&<p>{repo.bare?t('Bare: нет рабочего дерева','Bare: no worktree'):status?.nestedUnknown?t('Нет известных изменений; вложенные проекты не проверены','No known changes; nested projects unverified'):t('Рабочее дерево чистое','Working tree clean')}</p>}
+    <div className="gitFiles"><div className="bar"><span>{known?staged:'—'} staged · {known?activeEntries.length:'—'} {t('изменений','changes')} · {known?ignores:'—'} ignored</span></div>
+     {!known&&<p role="status">{t('Статус не подтверждён','Status unverified')}</p>}
+     {known&&activeEntries.length===0&&<p>{repo.bare?t('Bare: нет рабочего дерева','Bare: no worktree'):status?.nestedUnknown?t('Нет известных изменений; вложенные проекты не проверены','No known changes; nested projects unverified'):t('Рабочее дерево чистое','Working tree clean')}</p>}
      {activeEntries.map(row=><div key={row.path} className={'gitRow '+(picked?.path===row.path?'selected':'')}>
-      <button title={row.path+(row.oldPath?' ← '+row.oldPath:'')} onClick={()=>choose(row)}><code>{row.index}{row.worktree}</code> {name(row.path)} {row.kind==='rename'?'↔':row.kind==='conflict'?'!':''}</button>
-      {row.index!=='.'&&row.kind!=='untracked'&&row.kind!=='conflict'&&toolButton('−',()=>void mutate('unstage',{path:row.path}),!writable)}
-      {row.worktree!=='.'&&toolButton('+',()=>void mutate('stage',{path:row.path}),!writable)}
+      <button title={row.path+(row.oldPath?' ← '+row.oldPath:'')} onClick={()=>choose(row)}><code>{row.index}{row.worktree}</code> {duplicates.has(name(row.path))?row.path.slice(repo.root==='/'?1:repo.root.length+1):name(row.path)} {row.kind==='rename'?'↔':row.kind==='conflict'?'!':''}</button>
+      {row.index!=='.'&&row.kind!=='untracked'&&row.kind!=='conflict'&&<button disabled={!writable} aria-label={t('Убрать из индекса','unstage')+' '+row.path} onClick={()=>void mutate('unstage',{path:row.path})}>−</button>}
+      {row.worktree!=='.'&&<button disabled={!writable} aria-label={t('Индексировать','stage')+' '+row.path} onClick={()=>void mutate('stage',{path:row.path})}>+</button>}
      </div>)}
-     {!repo.bare&&<div className="gitCommit"><small>{status?.author||t('Git identity не задана','Git identity not configured')}</small><input aria-label={t('Сообщение коммита','Commit summary')} placeholder={t('Сообщение','Summary')} value={message} onChange={e=>setMessage(e.target.value)}/><textarea aria-label={t('Описание','Description')} placeholder={t('Описание','Description')} value={description} onChange={e=>setDescription(e.target.value)}/><div className="bar">{toolButton('Commit',()=>void mutate('commit',{message,description}),!writable||!message.trim()||staged===0)}{toolButton('Amend',()=>void mutate('amend',{message,description}),!writable||!message.trim())}{toolButton('Empty',()=>void mutate('commit',{message,description,mode:'allow-empty'}),!writable||!message.trim())}</div></div>}
+     {!repo.bare&&<div className="gitCommit"><small>{status?.author||t('Git identity не задана','Git identity not configured')}</small><input aria-label={t('Сообщение коммита','Commit summary')} placeholder={t('Сообщение','Summary')} value={message} onChange={e=>setDraft({key:scopeKey,message:e.target.value,description})}/><textarea aria-label={t('Описание','Description')} placeholder={t('Описание','Description')} value={description} onChange={e=>setDraft({key:scopeKey,message,description:e.target.value})}/><div className="bar">{toolButton('Commit',()=>void mutate('commit',{message,description}),!writable||!message.trim()||staged===0)}{toolButton('Amend',()=>void mutate('amend',{message,description}),!writable||!message.trim())}{toolButton('Empty',()=>void mutate('commit',{message,description,mode:'allow-empty'}),!writable||!message.trim())}</div></div>}
     </div>
     <div className="gitDetail">{picked?<><div className="bar"><b title={picked.path}>{name(picked.path)}</b>{toolButton(t('Редактор','Editor'),openEditor,!ready)}{toolButton('Worktree',()=>{setDiffMode('worktree');void loadDiff(picked,'worktree')},picked.kind==='untracked'||picked.kind==='conflict')}{toolButton('Index',()=>{setDiffMode('index');void loadDiff(picked,'index')},picked.kind==='untracked'||picked.kind==='conflict')}{toolButton(t('Восстановить','Restore'),()=>void mutate('restorePath',{path:picked.path},t('Отбросить незакоммиченные правки рабочего файла (индекс сохранится)','Discard working file edits (index retained)')+' · '+picked.path),!writable||picked.kind==='untracked'||diffMode!=='worktree'||diff?.revision!==status?.revision)}</div>
      {conflictCurrent?<div className="gitConflictView">{(['base','ours','theirs'] as const).map(key=><div key={key}><b>{key}{conflictCurrent.operation==='rebase'&&key!=='base'?(key==='ours'?' · upstream':' · replayed commit'):''}</b>{key!=='base'&&toolButton(t('Выбрать','Choose'),()=>void mutate('resolveConflict',{path:picked.path,mode:key}),!writable)}<pre>{conflictCurrent[key]??t('Недоступно','Unavailable')}</pre></div>)}{toolButton(t('Пометить решённым (stage)','Mark resolved (stage)'),()=>void mutate('stage',{path:picked.path}),!writable)}</div>:diff?<DiffView {...{diff,split,setSplit,lang}} partialAction={writable?(id,line)=>hunkAction(id,line):undefined}/>:<p>{t('Откройте файл в редакторе или добавьте в индекс.','Open file in editor or stage it.')}</p>}</>:<p>{t('Выберите изменённый файл','Select a changed file')}</p>}</div>
