@@ -156,6 +156,7 @@ func (s *Server) downloadGET(a *session, p string, r *http.Request, w response) 
 		return
 	}
 	defer job.space.Release()
+	defer s.hold(a, time.Now(), 2*time.Hour)()
 	ctx, cancel := context.WithTimeout(job.space.Context(), 2*time.Hour)
 	defer cancel()
 	revoke := context.AfterFunc(a.ctx, cancel)

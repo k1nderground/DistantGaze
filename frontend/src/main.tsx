@@ -42,6 +42,19 @@ function App(){
  const active=state==='ready'
  const disabled=busy||!active||offline
  useEffect(()=>{
+  if(!active)return
+  const stop=new AbortController()
+  let next=0
+  function input(event:Event){
+   if(!event.isTrusted||document.visibilityState!=='visible'||performance.now()<next)return
+   next=performance.now()+15000
+   void api.activity({}).catch(()=>{next=0})
+  }
+  for(const name of ['pointerdown','keydown','input','wheel','paste'])
+   window.addEventListener(name,input,{capture:true,passive:true,signal:stop.signal})
+  return ()=>stop.abort()
+ },[active])
+ useEffect(()=>{
   document.documentElement.lang=lang
   document.documentElement.dataset.theme=presentation?.theme??'light'
   document.documentElement.dataset.density=presentation?.density??'comfortable'

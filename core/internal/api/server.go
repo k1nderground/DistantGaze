@@ -24,6 +24,7 @@ import (
 )
 
 type session struct {
+	operations      map[*operationLease]bool
 	socketUse       [3]int // guarded by Server.sockets
 	downloads       downloads
 	draftGrants     draftGrants
@@ -97,7 +98,7 @@ func (s *Server) prune(now time.Time) {
 		}
 	}
 	for id, a := range s.sessions {
-		if !now.Before(a.expiry) || !now.Before(a.idle) {
+		if a.expired(now) {
 			a.revoke()
 			delete(s.sessions, id)
 		}
@@ -134,15 +135,12 @@ func (s *Server) authenticate(r *http.Request, ticket string) (string, *session)
 			}
 			id = identity.Token()
 			ctx, cancel := context.WithCancel(s.root)
-			a = &session{csrf: identity.Token(), expiry: now.Add(12 * time.Hour), ctx: ctx, revoke: cancel}
+			a = &session{idle: now.Add(30 * time.Minute), csrf: identity.Token(), expiry: now.Add(12 * time.Hour), ctx: ctx, revoke: cancel}
 			a.owner = identity.ID()
 			a.jobs = jobs.Scoped(ctx, s.db, a.owner, func(j jobs.Job) { s.events.publish("job.updated", ownedJob{a.owner, j}) })
 			a.started = map[string]bool{}
 			s.sessions[id] = a
 		}
-	}
-	if a != nil {
-		a.idle = now.Add(30 * time.Minute)
 	}
 	return id, a
 }
@@ -415,6 +413,11 @@ func (s *Server) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	} else if r.Method == "POST" && decode(raw, &struct{}{}) {
 		parts := strings.Split(path, "/")
 		switch {
+		case path == "/auth/activity":
+			if !s.activity(a, time.Now()) {
+				w.fail(401, "AUTH_REQUIRED")
+				return
+			}
 		case path == "/auth/logout":
 			s.auth.Lock()
 			delete(s.sessions, id)

@@ -133,7 +133,7 @@ const routes = [
  ['workspace','put','/workspaces/{id}','Empty','Workspace'],
  ['unlock','post','/vault/unlock','Empty','Unlock'],['lock','post','/vault/lock','Empty','Empty'],
  ['health','get','/health','Ready'],['exchange','post','/auth/exchange','Session','Ticket'],
- ['session','get','/auth/session','Session'],['logout','post','/auth/logout','Empty','Empty'],
+ ['session','get','/auth/session','Session'],['activity','post','/auth/activity','Empty','Empty'],['logout','post','/auth/logout','Empty','Empty'],
  ['settings','get','/settings','Settings'],['save','patch','/settings','Settings','Patch'],
  ['notices','get','/notifications','Notices'],['read','post','/notifications/{id}/read','Empty','Empty'],
  ['jobs','get','/jobs','Jobs'],['job','get','/jobs/{id}','Job'],

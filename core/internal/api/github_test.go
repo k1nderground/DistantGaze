@@ -39,6 +39,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	calls := 0
 	failMutation := false
 	malformedMutation := false
+	sharedLogin := false
 	escapedEcho := false
 	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -65,7 +66,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		case "GET /user":
 			header.Set("X-OAuth-Scopes", "repo, read:user")
 			response = `{"login":"fixture-user"}`
-			if authorization == "Bearer "+tokenB {
+			if !sharedLogin && authorization == "Bearer "+tokenB {
 				response = `{"login":"fixture-user-b"}`
 			}
 		case "GET /user/repos":
@@ -237,6 +238,13 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	// A second authenticated pane replaces the linked account while the first
 	// retains its old visible revision. None of its later actions may use B.
 	old := expected
+	sharedLogin = true
+	sameLogin := call("POST", "connect", `{"token":"`+tokenB+`"}`, true, true, 200)["data"].(map[string]any)
+	if sameLogin["login"] != old.ExpectedLogin || sameLogin["revision"] == old.ExpectedRevision {
+		t.Fatal("new PAT inherited the old receipt grant")
+	}
+	expected.ExpectedRevision = sameLogin["revision"].(string)
+	sharedLogin = false
 	stateB := call("POST", "connect", `{"token":"`+tokenB+`"}`, true, true, 200)["data"].(map[string]any)
 	if stateB["login"] != "fixture-user-b" || stateB["revision"] == old.ExpectedRevision {
 		t.Fatal("replacement revision")

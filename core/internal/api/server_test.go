@@ -76,7 +76,11 @@ func TestBrowserBoundary(t *testing.T) {
 	if err = json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 		t.Fatal(err)
 	}
+	request("POST", "auth/activity", "{}", ts.URL, host, 403)
 	csrf = envelope.Data.CSRF
+	request("POST", "auth/activity", "{}", "https://example.invalid", host, 403)
+	request("POST", "auth/activity", "{}", ts.URL, host, 200)
+	key = identity.ID()
 	patch := `{"theme":"dark","expectedRevision":1}`
 	request("PATCH", "settings", patch, ts.URL, host, 200)
 	request("PATCH", "settings", patch, ts.URL, host, 200)

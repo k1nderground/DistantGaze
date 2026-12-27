@@ -146,6 +146,7 @@ export function client(send: <T>(method:string,path:string,body?:object)=>Promis
   health: () => send<Ready>("GET", `/health`),
   exchange: (body:Ticket) => send<Session>("POST", `/auth/exchange`, body),
   session: () => send<Session>("GET", `/auth/session`),
+  activity: (body:Empty) => send<Empty>("POST", `/auth/activity`, body),
   logout: (body:Empty) => send<Empty>("POST", `/auth/logout`, body),
   settings: () => send<Settings>("GET", `/settings`),
   save: (body:Patch) => send<Settings>("PATCH", `/settings`, body),

@@ -161,7 +161,16 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	} else if req.Action == "upload" || req.Action == "download" {
 		limit = 2 * time.Hour
 	}
+	now := time.Now()
+	write := explicitWrite(req)
+	if write && !s.activity(a, now) {
+		return
+	}
+	if write || req.Action == "upload" || req.Action == "download" || req.Action == "editor-save" {
+		defer s.hold(a, now, limit)()
+	}
 	ctx, cancel := context.WithTimeout(space.Context(), limit)
+	defer context.AfterFunc(a.ctx, cancel)()
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer stop()
@@ -172,7 +181,7 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	if req.Action == "terminal" || req.Action == "docker-exec" {
-		c.terminal(space, req)
+		c.terminal(space, req, func() bool { return s.activity(a, time.Now()) })
 		return
 	}
 	module, action := receiptOperation(req)
@@ -288,7 +297,7 @@ func (c *streamSocket) readChunks(cancel context.CancelFunc) {
 		}
 	}
 }
-func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request) {
+func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request, input func() bool) {
 	init, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 	t, e := space.Terminal(init, r)
 	cancel()
@@ -330,6 +339,9 @@ func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request) {
 			return
 		}
 		if typ == websocket.BinaryMessage {
+			if len(b) > 0 && !input() {
+				return
+			}
 			if _, e = t.In.Write(b); e != nil {
 				return
 			}
