@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
 	"os"
 	"path/filepath"
@@ -29,9 +30,20 @@ func TestStorageMigration(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if _, e = db.Exec("INSERT INTO jobs(id,kind,status,metadata_json,created_at,updated_at) VALUES('fixture','transfer','running','{}','start','start')"); e != nil {
+		t.Fatal(e)
+	}
 	db.Close()
+	before, e := os.ReadFile(src)
+	if e != nil {
+		t.Fatal(e)
+	}
 	if e = Migrate(root, "system"); e != nil {
 		t.Fatal(e)
+	}
+	after, e := os.ReadFile(src)
+	if e != nil || !bytes.Equal(before, after) {
+		t.Fatal("rollback source modified", e)
 	}
 	dest, mode, e := Storage(root, "")
 	if e != nil || mode != "system" {

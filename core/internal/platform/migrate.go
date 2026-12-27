@@ -1,8 +1,10 @@
 package platform
 
 import (
+	"database/sql"
 	"errors"
 	"github.com/k1nderground/DistantGaze/core/internal/store"
+	"net/url"
 	"os"
 	"path/filepath"
 )
@@ -30,25 +32,24 @@ func Migrate(root, mode string) error {
 	}
 	src := filepath.Join(from, "state.sqlite")
 	dst := filepath.Join(to, "state.sqlite")
-	if _, e = os.Stat(src); e != nil {
-		return e
+	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
+		return errors.New("regular source database required")
 	}
 	if _, e = os.Lstat(dst); !os.IsNotExist(e) {
 		return errors.New("destination already exists")
 	}
-	source, e := store.Open(src)
+	// Opening a Store runs recovery and schema migrations. Apply those only
+	// to the snapshot, never to the user's rollback database.
+	path := filepath.ToSlash(src)
+	if filepath.VolumeName(src) != "" {
+		path = "/" + path
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	source, e := sql.Open("sqlite", uri.String())
 	if e != nil {
 		return e
 	}
 	defer source.Close()
-	original, e := source.Profiles("")
-	if e != nil {
-		return e
-	}
-	prefs, e := source.Settings()
-	if e != nil {
-		return e
-	}
 	tmp, e := os.MkdirTemp(to, "migration-")
 	if e != nil {
 		return e
@@ -66,6 +67,14 @@ func Migrate(root, mode string) error {
 		return e
 	}
 	defer target.Close()
+	original, e := target.Profiles("")
+	if e != nil {
+		return e
+	}
+	prefs, e := target.Settings()
+	if e != nil {
+		return e
+	}
 	if _, e = target.Exec("PRAGMA secure_delete=ON; DELETE FROM vault; UPDATE profiles SET secret_ref=NULL; DELETE FROM jobs; VACUUM"); e != nil {
 		return e
 	}

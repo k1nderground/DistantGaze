@@ -53,10 +53,21 @@ func (v *Local) Unlock(ctx context.Context, password []byte) error {
 	if create {
 		blob = random(16)
 	}
-	if len(blob) < 16 {
+	if !create && len(blob) != 16+12+32+16 {
 		return Locked
 	}
 	var wrap []byte
+	var pendingAccount string
+	defer func() {
+		if pendingAccount != "" {
+			// A failed commit can have an ambiguous result. Never destroy the
+			// protector if the associated record might have reached disk.
+			var n int
+			if v.db.QueryRow("SELECT count(*) FROM vault WHERE id='master-v1' AND substr(ciphertext,1,16)=?", blob[:16]).Scan(&n) == nil && n == 0 {
+				_ = keyring.Delete("DistantGaze", pendingAccount)
+			}
+		}
+	}()
 	if v.portable {
 		if len(password) < 10 || len(password) > 1024 {
 			return Locked
@@ -68,6 +79,7 @@ func (v *Local) Unlock(ctx context.Context, password []byte) error {
 			if keyring.Set("DistantGaze", account, identity.Token()) != nil {
 				return Locked
 			}
+			pendingAccount = account
 		}
 		encoded, e := keyring.Get("DistantGaze", account)
 		if e != nil {
@@ -91,6 +103,7 @@ func (v *Local) Unlock(ctx context.Context, password []byte) error {
 			return e
 		}
 	}
+	pendingAccount = ""
 	key, e := crypt(wrap, "master-v1", blob[16:], false)
 	if e != nil {
 		return Locked
