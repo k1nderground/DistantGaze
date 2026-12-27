@@ -348,9 +348,12 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    else if(k==='z'||k==='y')simple(k==='y'||e.shiftKey?'redo':'undo')
    else if((k==='c'||k==='x')&&one)setClipboard({items:picked,cut:k==='x'})
    else return
+  }else if(k===' '&&currentIndex>=0){
+   setSelected(old=>old.includes(cursor)?old.filter(p=>p!==cursor):[...old,cursor])
+   anchor.current=cursor
   }else if(one&&k==='f2')create('move')
   else if(one&&k==='delete')batch('trash',picked)
-  else if(one&&k==='enter')open(one)
+  else if(k==='enter'&&(currentIndex>=0||one))open(rows[currentIndex]??one)
   else if(k==='arrowdown'||k==='arrowup'){
    if(!rows.length)return
    const i=Math.max(0,Math.min(rows.length-1,currentIndex+(k==='arrowdown'?1:-1)))

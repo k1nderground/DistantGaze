@@ -76,7 +76,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const staged=status?.entries.filter(x=>x.kind!=='ignored'&&x.kind!=='untracked'&&x.index!=='.').length??0
  const scopeKey=repo?remote.sid+'\x00'+remote.generation+'\x00'+repo.id:''
  const {message,description}=draft.key===scopeKey?draft:{message:'',description:''}
- const known=ready&&!!repo&&verified===scopeKey&&status?.repo.id===repo.id&&currentGit(remote,repo.id)===status
+ const known=ready&&!discovering&&!!repo&&verified===scopeKey&&status?.repo.id===repo.id&&currentGit(remote,repo.id)===status
  const writable=known&&!busy&&!!status?.mutationReady&&!repo.bare
  const refsReady=writable&&refs.revision===status?.revision
  const matches=(target:GitRepo,r:Remote)=>!current.current.remote.stale&&current.current.remote.state==="ready"&&current.current.repo?.id===target.id&&current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation
@@ -146,7 +146,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   const newRepo=operation==='init'||operation==='clone',target=repo
   if(!newRepo&&(!target||!writable||status?.repo.id!==target.id)){setWarning(t('Нет проверенной версии репозитория. Обновите состояние.','No verified repository revision. Refresh.'));return}
   const dest=newRepo?path:target!.root,r=remote
-  const describe=(explicit??operation)+'\n'+dest+(params.path?'\n'+params.path:'')+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
+  const describe=(explicit??operation)+'\n'+dest+(params.path?'\n'+JSON.stringify(params.path):'')+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
   if(!confirm(describe))return
   read.current?.abort()
   const write=!newRepo&&target?beginGitRead(r,target.id):undefined

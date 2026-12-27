@@ -18,6 +18,7 @@ test('T03 countdown pauses independently of action expiration',()=>{
 })
 test('generated client scopes opaque path segments and sends revision',async()=>{
  const api=client(async(...args)=>args)
+ assert.deepEqual(await api.activity({}),['POST','/auth/activity',{}])
  assert.deepEqual(await api.cancel('one/two',{}),['POST','/jobs/one%2Ftwo/cancel',{}])
  const patch={theme:'dark',expectedRevision:1}
  assert.deepEqual(await api.save(patch),['PATCH','/settings',patch])
