@@ -1,6 +1,6 @@
 # Security reporting / Сообщения об уязвимостях
 
-DistantGaze is an unsigned preview. Release signing, production acceptance and the complete platform matrix remain pending. Do not treat a checksum as proof of publisher identity.
+DistantGaze has an unsigned first public release. Release signing, production acceptance and the complete platform matrix remain pending. Do not treat a checksum as proof of publisher identity.
 
 If you suspect a vulnerability, report it privately to the maintainer. Use GitHub private vulnerability reporting for this repository if it is available ([Security tab](https://github.com/k1nderground/DistantGaze/security)); otherwise contact the maintainer through an independently verified private channel. Include the affected commit/version, the environment, impact and minimal sanitized reproduction. Do not send credentials, live server details, logs containing private paths, browser profiles or sensitive data. Do not publish vulnerability details to public issues or the community while they are being assessed. Do not test against systems you do not own or have permission to test.
 

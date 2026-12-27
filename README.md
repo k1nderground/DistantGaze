@@ -3,16 +3,16 @@
 <p align="center"><strong>Your remote server, in one local workspace.</strong><br>SSH/SFTP explorer, terminals, code editor, Git, Docker and Linux server tools.</p>
 
 <p align="center">
-<a href="https://github.com/k1nderground/DistantGaze/releases/tag/v0.1.0-preview.1"><img src="site/assets/download-en.svg" alt="Download preview"></a>
+<a href="https://github.com/k1nderground/DistantGaze/releases/latest"><img src="site/assets/download-en.svg" alt="Download DistantGaze"></a>
 <a href="https://k1nderground.github.io/DistantGaze/"><img src="site/assets/website-en.svg" alt="Project website"></a>
 <a href="https://t.me/cardboardrockets"><img src="site/assets/community-en.svg" alt="Cardboard Rockets community"></a>
 </p>
-<p align="center"><code>v0.1.0-preview.1</code> · Unsigned preview · <a href="LICENSE">Apache-2.0</a> · <a href="README.ru.md">Русский</a></p>
+<p align="center"><code>v0.1.0</code> · First public release · Unsigned · <a href="LICENSE">Apache-2.0</a> · <a href="README.ru.md">Русский</a></p>
 
 <p align="center"><a href="site/assets/workspace-git.png"><img src="site/assets/workspace-git.png" width="100%" alt="Actual DistantGaze workspace with the remote file explorer, staged Git changes and terminal panel"></a></p>
 <p align="center"><em>Actual DistantGaze session: a synthetic Debian SSH workspace with a staged file and its Git diff. Product revision 26896f5; no mockups or real server data.</em></p>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#workflows">Workflows</a> · <a href="#preview-boundaries">Preview boundaries</a> · <a href="GUIDE.md">Full guide</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#workflows">Workflows</a> · <a href="#release-boundaries">Release boundaries</a> · <a href="GUIDE.md">Full guide</a></p>
 
 ## What is DistantGaze?
 
@@ -20,7 +20,7 @@ A desktop-oriented development and administration workspace for Ubuntu and Debia
 
 ## Quick start
 
-1. **Download.** Choose the archive for your system from the [preview release](https://github.com/k1nderground/DistantGaze/releases/tag/v0.1.0-preview.1). Compare its SHA-256 with a trusted copy of `SHA256SUMS`; a checksum is not a signature.
+1. **Download.** Choose the archive for your system from the [latest release](https://github.com/k1nderground/DistantGaze/releases/latest). Compare its SHA-256 with a trusted copy of `SHA256SUMS`; a checksum is not a signature.
 2. **Open.** Extract the whole directory and run the launcher below. Keep `app/` beside it. The launcher opens the local Core in your default browser. Choose system or private portable storage.
 3. **Connect.** Add a server profile or preview an SSH config, verify the host fingerprint independently, then open the workspace. Your SSH user's permissions and the server's installed tools determine what is available.
 
@@ -33,7 +33,7 @@ A desktop-oriented development and administration workspace for Ubuntu and Debia
 | Linux ARM64 | `DistantGaze-linux-arm64.tar.gz` | `Start` |
 
 > [!IMPORTANT]
-> This is an unsigned preview. A target archive is not proof of native compatibility. Signing, notarization and the complete native platform/browser/credential-store acceptance matrix remain open. Respect OS security warnings; do not disable protections to run it. Linux requires executable permission and `xdg-open`.
+> This is the first public release; its binaries are unsigned. A target archive is not proof of native compatibility. Signing, notarization and the complete native platform/browser/credential-store acceptance matrix remain open. Respect OS security warnings; do not disable protections to run it. Linux requires executable permission and `xdg-open`.
 
 The client includes its UI, with no Go, Node, Python or Docker runtime installation required on your workstation. The server needs OpenSSH, SFTP and a permitted account. See the [full startup, storage and recovery guide](GUIDE.md). Closing the browser tab leaves Core running; select **Settings → Stop Core** to exit.
 
@@ -52,7 +52,7 @@ The client includes its UI, with no Go, Node, Python or Docker runtime installat
 
 The screenshots are actual isolated synthetic sessions. Light/dark, Russian/English, scale and density are adjustable. The product uses the remote user's tools and access, not an unrestricted administrator account.
 
-## Preview boundaries
+## Release boundaries
 
 - **Trust:** verify the SSH host and numeric user identity. Without verified UID, only read-only Explorer navigation is available. Remote operations require actual access; unknown results must be reconciled, not automatically repeated.
 - **Optional tools:** Docker, Compose, LSP and remote Chromium require appropriate remote prerequisites. The Chromium adapter supports specific unprivileged Linux configurations; no automatic installation or privileged fallback. Real GitHub account verification is not claimed.

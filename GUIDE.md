@@ -2,7 +2,7 @@
 
 Local, cross-platform server development workspace for Ubuntu and Debian, using SSH/SFTP with an optional server agent.
 
-**Unsigned preview.** Native platform acceptance and release signing are pending.
+**First public release (unsigned).** Native platform acceptance and release signing are pending.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
