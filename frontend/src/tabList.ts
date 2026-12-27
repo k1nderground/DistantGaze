@@ -15,8 +15,9 @@ export function useTabList(label:string){
   const panel=document.getElementById(id)
   if(selected)panel?.setAttribute('aria-labelledby',selected.id)
   else panel?.removeAttribute('aria-labelledby')
-  if(items.length<previous.current.length&&pending.current!==null){
-   const next=items[Math.min(items.length-1,pending.current)]??root.current?.querySelector<HTMLButtonElement>('button')
+  if(pending.current!==null&&!previous.current[Math.max(0,pending.current)]?.isConnected){
+   const next=items[Math.min(items.length-1,pending.current)]??root.current?.querySelector<HTMLButtonElement>('button:enabled')
+    ??root.current?.closest('.work')?.querySelector<HTMLButtonElement>('.studioRail button:nth-of-type(2)')
    restore.current=next??null;pending.current=null
   }
   if(restore.current&&!restore.current.matches(':disabled')){
@@ -38,6 +39,6 @@ export function useTabList(label:string){
   list:{ref:root,role:'tablist','aria-label':label,onKeyDown},
   tab:(selected:boolean)=>({role:'tab','aria-selected':selected,tabIndex:selected?0:-1}),
   panel:{role:'tabpanel',id,'aria-label':label},
-  closing:(index:number)=>{pending.current=index}
+  closing:(index:number,last=false)=>{pending.current=last?-1:index}
  }
 }

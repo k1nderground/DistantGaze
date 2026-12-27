@@ -119,3 +119,13 @@ func TestUpgradeLegacyWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestIndependentPaneBounds(t *testing.T) {
+	s := Space{home: "/home/demo"}
+	l := WorkspaceLayout{SchemaVersion: 3, Path: s.home, Width: 32, Height: 54, EditorWidth: 20, EditorHeight: 78}
+	for range 2 {
+		if err := s.normalizeLayout(&l, false); err != nil || l.Width != 32 || l.Height != 54 || l.EditorWidth != 27 || l.EditorHeight != 73 {
+			t.Fatal("pane size drift", err)
+		}
+	}
+}

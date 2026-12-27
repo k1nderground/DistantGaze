@@ -52,3 +52,12 @@ test('same repository events never cross SSH sessions or generations',()=>{
  stop()
  assert.deepEqual(seen,['one10'])
 })
+
+test('observer resubscription must not replay old Git cache over fresh polling',()=>{
+ const r={sid:'watch',generation:1},seen=[]
+ publishGit(r,{repo:{id:'r'},revision:'old'})
+ const stop=subscribeGit(r,'r',s=>seen.push(s.revision),false)
+ publishGit(r,{repo:{id:'r'},revision:'new'})
+ stop()
+ assert.deepEqual(seen,['new'])
+})

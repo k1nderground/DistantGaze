@@ -105,6 +105,15 @@ func TestGitSyntheticFixture(t *testing.T) {
 		}
 		return x
 	}
+	for _, tc := range []struct {
+		dir  string
+		want int
+	}{{root, 0}, {path.Join(root, "primary"), 1}} {
+		result, err := s.Run(t.Context(), workspace.Request{Action: "git-discover", Path: tc.dir, Mode: "containing", ID: identity.ID()}, nil)
+		if err != nil || len(result.(map[string]any)["items"].([]workspace.GitRepo)) != tc.want {
+			t.Fatal("containing lookup must not enumerate nested repositories", err)
+		}
+	}
 	primary, linked := discover(path.Join(root, "primary")), discover(path.Join(root, "linked"))
 	clean := discover(path.Join(root, "clean"))
 	if clean.ID == linked.ID || clean.CommonDir != linked.CommonDir {

@@ -15,7 +15,7 @@ import {run} from './files.ts'
 type Tab={docker?:import('./generated.ts').DockerRequest,id:number,path:string,mode:string}
 type Controller={change:(path:string)=>void,find:(text:string)=>void}
 type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
-type Props={problems:(el:HTMLDivElement|null)=>void,lang:"ru"|"en",consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:{path:string},report:(text:string)=>void,restore?:{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number},onSnapshot?:(terminals:LayoutTerminal[],split:NonNullable<Layout['terminalSplit']>,active:number)=>void}
+type Props={problems:(el:HTMLDivElement|null)=>void,lang:"ru"|"en",consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:(current:Remote)=>string|undefined,report:(text:string)=>void,restore?:{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number},onSnapshot?:(terminals:LayoutTerminal[],split:NonNullable<Layout['terminalSplit']>,active:number)=>void}
 export function Emulator({tab,t,remote,register,fallback,report,onCwd}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report'],onCwd?:(path:string)=>void}){
  const root=useRef<HTMLDivElement>(null)
  const [ended,setEnded]=useState(false)
@@ -104,7 +104,6 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
  const [logs,setLogs]=useState<Log[]>([])
  const controllers=useRef(new Map<number,Controller>())
  const serial=useRef(0)
- const last=useRef<Props['request']>(undefined)
  function add(path:string,descriptor?:LayoutTerminal){
   if(tabs.length>=4){report(t.LIMIT);return}
   const id=descriptor?.id??++serial.current
@@ -117,10 +116,11 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
  const descriptorKey=JSON.stringify([...tabs.map(t=>({id:t.id,path:cwd[t.id]??t.path,mode:t.mode})),...descriptors])
  useEffect(()=>{const v=JSON.parse(descriptorKey) as LayoutTerminal[];snapshot.current?.(v,split,v.some(d=>d.id===selected)?selected:0)},[descriptorKey,split,selected])
  useEffect(()=>{
-  if(!request||request===last.current||remote.stale)return
-  last.current=request;setActivity(false)
+  const path=request?.(remote)
+  if(!path)return
+  setActivity(false)
   const controller=controllers.current.get(selected)
-  if(controller)controller.change(request.path);else add(request.path)
+  if(controller)controller.change(path);else add(path)
  },[request])
  useEffect(()=>{
   if(!active||!activity)return
@@ -136,7 +136,7 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
    {!tabs.length&&<button {...strip.tab(panel==='pty')} onClick={()=>setActivity(false)}>{t.terminal}</button>}
    {tabs.map(v=><span key={v.id}><button {...strip.tab(selected===v.id&&panel==='pty')} onClick={()=>{select(v.id);setActivity(false)}}
     onContextMenu={e=>{e.preventDefault();select(v.id);setActivity(false);e.currentTarget.closest('.bar')?.querySelector<HTMLElement>('.workMenu')?.showPopover()}}>{t.terminal} {v.id}</button>
-    <button aria-label={t.close+' '+v.id} onClick={()=>{const i=tabs.indexOf(v);strip.closing(i);const rest=tabs.filter(x=>x!==v);setTabs(rest);if(selected===v.id)select((rest[i]??rest[i-1])?.id??0)}}>×</button></span>)}
+    <button aria-label={t.close+' '+v.id} onClick={()=>{const i=tabs.indexOf(v);strip.closing(i,tabs.length===1);const rest=tabs.filter(x=>x!==v);setTabs(rest);if(selected===v.id)select((rest[i]??rest[i-1])?.id??0)}}>×</button></span>)}
    <button {...strip.tab(activity)} onClick={()=>setActivity(true)}>{t.activity}</button>
    <button {...strip.tab(panel==='problems')} onClick={()=>panelSelect('problems')}>{lang==='ru'?'Проблемы':'Problems'}</button>
    <WorkMenu icon="⋯" label={t.actions} keep>

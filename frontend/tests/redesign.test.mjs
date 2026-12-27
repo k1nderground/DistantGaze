@@ -47,3 +47,16 @@ import {ext} from '../src/toolTabs.ts'
 test('extension sort keys exclude dotfiles and extensionless names',()=>{
  assert.deepEqual(['README','Makefile','.gitignore','.env.local','archive.tar.gz'].map(ext),['','','','local','gz'])
 })
+
+import {terminalIntent} from '../src/toolTabs.ts'
+test('terminal here is consumed once and cannot cross a fast reconnect',()=>{
+ const owner={sid:'one',generation:4,stale:false}
+ const request=terminalIntent(owner,'/demo')
+ assert.equal(request(owner),'/demo')
+ assert.equal(request(owner),undefined)
+ for(const change of [{generation:5},{stale:true},{sid:'two'}]){
+  const pending=terminalIntent(owner,'/demo')
+  assert.equal(pending({...owner,...change}),undefined)
+  assert.equal(pending(owner),undefined)
+ }
+})

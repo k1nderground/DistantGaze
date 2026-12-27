@@ -36,7 +36,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
  const [job,busy]=useState<AbortController>(),[file,path]=useState(''),[name,title]=useState(''),[plan,preview]=useState<Plan>()
  const [panel,open]=useState<{mode:string,id?:string}>()
  const [shell,pick]=useState('/bin/sh')
- const [term,attach]=useState<{id:number,path:string,mode:string,docker:Q}>()
+ const [session,attach]=useState<{scope:string,id:number,path:string,mode:string,docker:Q}>()
  const task=useRef('')
  const [canceling,requestCancel]=useState(false)
  function cancelJob(ctrl:AbortController){
@@ -49,6 +49,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
  }
  const jobRef=useRef<AbortController|undefined>(undefined)
  const scope=dockerScope(remote,context,data?.daemon??'')
+ const term=!remote.stale&&session?.scope===scope?session:undefined
  const visible=active&&show&&!remote.stale
  const snapshot=useRef(onSnapshot);snapshot.current=onSnapshot
  useEffect(()=>snapshot.current?.(context,project),[context,project])
@@ -184,7 +185,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
   {panel?.id&&!c?<p>{t.stale}</p>:panel?<><div className="bar"><button onClick={()=>{open(undefined);attach(undefined)}}>← {t.back}</button><strong>{c?.name} · {label(panel.mode)}</strong>
     {c&&['inspect','stats','logs','Exec'].includes(panel.mode)&&<>
      {['inspect','logs','stats'].map(mode=><button key={mode} aria-pressed={mode===panel.mode} disabled={mode==='stats'&&c.state!=='running'} onClick={()=>{open({mode,id:c.id})}}>{label(mode)}</button>)}
-     <button aria-pressed={panel.mode==='Exec'} disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',id:c.id});if(!term)attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button>
+     <button aria-pressed={panel.mode==='Exec'} disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',id:c.id});if(!term)attach({scope,id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button>
     </>}
    </div>
    {term&&<div className="execHost" hidden={panel.mode!=='Exec'}><Emulator tab={term} t={t} remote={remote} register={()=>{}} fallback={()=>{}} report={report}/></div>}
@@ -217,7 +218,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
      <WorkMenu icon="⋯" label={t.actions+' · '+c.name}>
      {(['restart','remove'] as const).map(op=><button key={op} disabled={op==='remove'?c.state==='running':c.state!=='running'} onClick={()=>void act({op,resource:c.id},c.name+' · '+c.id)}>{lang==='en'?op:{start:'Запуск',stop:'Стоп',restart:'Перезапуск',remove:'Удалить'}[op]}</button>)}
      {['inspect','stats','logs','update','recreate'].map(mode=><button key={mode} disabled={mode==='recreate'&&(!!c.project||c.state==='running')||mode==='stats'&&c.state!=='running'} onClick={()=>open({mode,id:c.id})}>{lang==='en'?mode:({inspect:'Свойства',stats:'Нагрузка',logs:'Логи',update:'Изменить',recreate:'Пересоздать'} as Record<string,string>)[mode]}</button>)}
-     <button disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',id:c.id});if(!term)attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button></WorkMenu></div>
+     <button disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',id:c.id});if(!term)attach({scope,id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button></WorkMenu></div>
     </article>)}
    </>}
    {section===1&&<><button onClick={()=>image('pull')}>{label('pull')}</button><button onClick={()=>image('build')}>{label('build')}</button>

@@ -10,3 +10,14 @@ export function ext(path:string){
  const name=path.slice(path.lastIndexOf('/')+1),dot=name.lastIndexOf('.')
  return dot>0?name.slice(dot+1).toLowerCase():''
 }
+
+type Connection={sid:string,generation:number,stale:boolean}
+export function terminalIntent(owner:Connection,path:string){
+ const {sid,generation}=owner
+ let pending=true
+ return (current:Connection)=>{
+  const allowed=pending&&!current.stale&&current.sid===sid&&current.generation===generation
+  pending=false
+  return allowed?path:undefined
+ }
+}

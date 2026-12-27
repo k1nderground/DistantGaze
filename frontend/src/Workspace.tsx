@@ -2,7 +2,7 @@ import {useTabList} from './tabList.ts'
 import {subscribeGit} from './gitStore.ts'
 import {Operation,reserve} from './operation.ts'
 import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
-import {restoredIds,limits} from './toolTabs.ts'
+import {terminalIntent,restoredIds,limits} from './toolTabs.ts'
 import {useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
 import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type GitDiscovery,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
@@ -78,7 +78,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   if(value==='editor'||value==='logs'||value==='monitor'){navigate(value);return}
   navigate(undefined);chooseHome(value)
  }
- const [request,setRequest]=useState<{path:string}>()
+ const [request,setRequest]=useState<ReturnType<typeof terminalIntent>>()
  const [hover,setHover]=useState<Entry>()
  const [homeFocus,focusHome]=useState(''),[editFocus,focusEditor]=useState('')
  const [homeCollapse,collapseHome]=useState(''),[editCollapse,collapseEditor]=useState('')
@@ -106,17 +106,20 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   async function observe(signal:AbortSignal){
    if(running)return
    running=true
+   let newer=false
    try{
-    const found=await run<GitDiscovery>(remote,{action:'git-discover',path},{signal})
+    const found=await run<GitDiscovery>(remote,{action:'git-discover',path,mode:'containing'},{signal})
     if(!live())return
     const repo=found.items.find(v=>!v.bare&&(path===v.root||path.startsWith(v.root+'/')))
     unsubscribe?.()
     if(!repo){setGitStatus(undefined);return}
+    newer=false
+    unsubscribe=subscribeGit(remote,repo.id,v=>{if(live()){newer=true;setGitStatus(v)}},false)
+
     const status=await run<GitStatus>(remote,{action:'git-status',path:repo.root,git:{repo:repo.id}},{signal})
     if(!live())return
-    unsubscribe=subscribeGit(remote,repo.id,v=>{if(live())setGitStatus(v)})
-    setGitStatus(status)
-   }catch{if(live()){unsubscribe?.();setGitStatus(undefined)}}
+    if(!newer)setGitStatus(status)
+   }catch{if(live()&&!newer){unsubscribe?.();setGitStatus(undefined)}}
    finally{running=false}
   }
   void observe(initialRead.signal)
@@ -274,7 +277,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   catch(e){if(reload)await refresh();setError(message(t,e))}
   finally{setBusy(false);operation.current=null}
  }
- function terminal(p:string){setMenu(undefined);setFocus('');collapse('');setRequest({path:p})}
+ function terminal(p:string){setMenu(undefined);setFocus('');collapse('');setRequest(()=>terminalIntent(remote,p))}
  function batch(action:Command['action'],items:Entry[],dir=path){
   void perform(async signal=>{
    const errors:string[]=[]
@@ -338,17 +341,22 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   e.preventDefault()
  }
  function open(e:Entry){if(e.type==='directory')go(e.path);else if(e.type==='file'&&!visual(e.name)){edit(e.path)}else{setSelected([e.path]);setTool(e.type==='file'?'preview':'properties')}}
+ const dimensions=section==='editor'?{width:layout.editorWidth??42,height:layout.editorHeight??52}:layout
+ function adjust(key:'width'|'height',value:number){
+  const field=section==='editor'?(key==='height'?'editorHeight':'editorWidth'):key
+  update({[field]:Math.max(27,Math.min(73,Math.round(value)))})
+ }
  function resize(e:PointerEvent,vertical:boolean){
   if(!e.currentTarget.hasPointerCapture(e.pointerId))return
   const rect=root.current!.getBoundingClientRect()
-  if(vertical)update({height:Math.min(78,Math.max(20,Math.round((e.clientY-rect.top)*100/rect.height)))})
-  else update({width:Math.min(73,Math.max(27,Math.round((e.clientX-rect.left)*100/rect.width)))})
+  if(vertical)adjust('height',(e.clientY-rect.top)*100/rect.height)
+  else adjust('width',(e.clientX-rect.left)*100/rect.width)
  }
  function divider(vertical:boolean){
   const k=vertical?'height':'width'
-  return <div role="separator" aria-label={t[k]} aria-orientation={vertical?'horizontal':'vertical'} aria-valuenow={layout[k]} tabIndex={0} className={'divider '+k}
-   onDoubleClick={()=>update({[k]:initial[k]})} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
-   onPointerMove={e=>resize(e,vertical)} onKeyDown={e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();update({[k]:Math.max(27,Math.min(73,layout[k]+(['ArrowUp','ArrowLeft'].includes(e.key)?-2:2)))})}}}/>
+  return <div role="separator" aria-label={t[k]} aria-orientation={vertical?'horizontal':'vertical'} aria-valuemin={27} aria-valuemax={73} aria-valuenow={dimensions[k]} tabIndex={0} className={'divider '+k}
+   onDoubleClick={()=>adjust(k,initial[k])} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+   onPointerMove={e=>resize(e,vertical)} onKeyDown={e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();adjust(k,dimensions[k]+(['ArrowUp','ArrowLeft'].includes(e.key)?-2:2))}}}/>
  }
  const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled} onClick={fn}>{icon}</button>
  useEffect(()=>{
@@ -378,6 +386,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  const target=one?.type==='directory'?one.path:path
  const L=(ru:string,en:string)=>lang==='ru'?ru:en
  const stripTabs=useTabList(L('Инструменты','Tools'))
+ const hiddenPanes=section==='logs'||section==='monitor'?L('Откройте Главную или Редактор','Open Home or Editor'):undefined
  const obscured=tool==='logs'||tool==='monitor'||focus==='terminal'||collapsed==='left'
  const unavailable=obscured?L('Сначала покажите проводник','Show Explorer first'):!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
  const needsSelection=unavailable||(!picked.length?t.select:undefined),needsFile=unavailable||(!one||one.type!=='file'||picked.length!==1?t.select:undefined)
@@ -439,9 +448,9 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   {id:'redo',group:t.files,label:t.redo,run:()=>simple('redo'),disabled:unavailable||(!history.redo?t.none:undefined)},
   {id:'terminal',group:t.terminal,label:t.here,run:()=>terminal(target),disabled:unavailable||(focus==='explorer'||collapsed==='bottom'?t.terminal:undefined)},
   {id:'save-workspace',group:L('Пространство','Workspace'),label:L('Сохранить пространство','Save workspace'),run:()=>void persistSnapshot(true),disabled:unavailable||(snapshotConflict?t.CONFLICT:undefined)},
-  {id:'normal',group:L('Пространство','Workspace'),label:t.normal,run:()=>{setFocus('');collapse('')}},
-  {id:'maximize-explorer',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.explorer,run:()=>{setFocus('explorer');collapse('')}},
-  {id:'maximize-terminal',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.terminal,run:()=>{setFocus('terminal');collapse('')}},
+  {id:'normal',disabled:hiddenPanes,group:L('Пространство','Workspace'),label:t.normal,run:()=>{setFocus('');collapse('')}},
+  {id:'maximize-explorer',disabled:hiddenPanes,group:L('Пространство','Workspace'),label:t.maximize+' · '+t.explorer,run:()=>{setFocus('explorer');collapse('')}},
+  {id:'maximize-terminal',disabled:hiddenPanes,group:L('Пространство','Workspace'),label:t.maximize+' · '+t.terminal,run:()=>{setFocus('terminal');collapse('')}},
   ...([['editor',L('Редактор','Editor')],['git','Git'],['monitor',L('Мониторинг','Monitor')],['tunnels',L('Туннели','Tunnels')],['transfers',t.transfers],['bin',t.bin],['logs',L('Журналы','Logs')],['agent',L('Агент','Agent')]] as [Tool,string][]).map(([v,label])=>({id:'tool-'+v,group:L('Инструменты','Tools'),label,run:()=>showTool(v)})),
   {id:'docker',group:L('Инструменты','Tools'),label:L('Новая вкладка Docker','New Docker tab'),disabled:unavailable||(dockers.length>=6?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);showTool(`docker-${id}`)}},
   {id:'chrome',group:L('Инструменты','Tools'),label:L('Новая вкладка Chrome','New Chrome tab'),disabled:unavailable||(browsers.length>=4?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);showTool(`browser-${id}`)}}
@@ -466,9 +475,9 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    <button onClick={()=>showTool('transfers')}>{t.transfers} · {transfers.count}</button>
    <Palette actions={paletteActions} lang={lang} active={active} owner={workspaceRoot}/>
    <WorkMenu label={L('Рабочее пространство','Workspace')} icon="◫">
-   {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
-   {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
-   {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
+   {(['explorer','terminal','normal'] as const).map(k=><button disabled={!!hiddenPanes} key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
+   {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')},!!hiddenPanes)}
+   {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')},!!hiddenPanes)}
    <button disabled={!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot(true)}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
    <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
    </WorkMenu>
@@ -477,7 +486,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   {snapshotPaused&&<div className="snapshotBanner"><span>{lang==='ru'?'Прежний снимок сохранён. Нажмите «Сохранить пространство», только если хотите его заменить. Защищённые черновики остаются в хранилище.':'Previous snapshot is retained. Use Save workspace only to replace it. Protected drafts stay in the vault.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.restore}</button></div>}
   {snapshotConflict&&<div className="snapshotBanner"><span>{lang==='ru'?'Снимок не сохранён. Проверьте текущую версию.':'Snapshot not saved. Check the current version.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.reload}</button></div>}
   {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
-  <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:layout.width+'% 7px minmax(0,1fr)'}}>
+  <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:dimensions.width+'% 7px minmax(0,1fr)'}}>
    <section className="explorerPane" onKeyDown={key}>
     <fieldset disabled={!ready||busy||loading||!loaded}>
      <div className="bar">
@@ -560,7 +569,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
     </div>}
    </section>
    {divider(false)}
-   <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
+   <div className="rightPane" style={{gridTemplateRows:dimensions.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
      <div className="bar toolStrip" {...stripTabs.list}>
       <WorkMenu icon="＋" label={L('Добавить инструмент','Add tool')}>

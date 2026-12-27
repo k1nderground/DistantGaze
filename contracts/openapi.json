@@ -5296,6 +5296,12 @@
       "Layout": {
         "type": "object",
         "properties": {
+          "editorWidth": {
+            "type": "integer"
+          },
+          "editorHeight": {
+            "type": "integer"
+          },
           "section": {
             "enum": [
               "editor",

@@ -211,7 +211,18 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
  useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
- useEffect(()=>{if(show&&editor.current){editor.current.layout();applyReveal(editor.current)}},[show,compare])
+ useEffect(()=>{
+  const node=host.current,instance=editor.current
+  if(!show||compare||!node||!instance)return
+  const revealVisible=()=>{
+   if(!node.clientWidth||!node.clientHeight)return
+   instance.layout()
+   applyReveal(instance)
+  }
+  const visible=new ResizeObserver(revealVisible)
+  visible.observe(node);revealVisible()
+  return ()=>visible.disconnect()
+ },[show,compare])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  // Persist descriptors only. No model content, undo/redo, arbitrary Monaco view
  // contributions or live LSP information crosses this snapshot boundary.

@@ -37,6 +37,8 @@ type LayoutColumns struct {
 }
 
 type WorkspaceLayout struct {
+	EditorWidth    int              `json:"editorWidth,omitempty"`
+	EditorHeight   int              `json:"editorHeight,omitempty"`
 	Section        string           `json:"section,omitempty"`
 	Columns        *LayoutColumns   `json:"columns,omitempty"`
 	SchemaVersion  int              `json:"schemaVersion"`
@@ -88,6 +90,8 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 	}
 	l.Width = layoutClamp(l.Width, 42, 27, 73)
 	l.Height = layoutClamp(l.Height, 52, 27, 73)
+	l.EditorWidth = layoutClamp(l.EditorWidth, l.Width, 27, 73)
+	l.EditorHeight = layoutClamp(l.EditorHeight, l.Height, 27, 73)
 	if l.Focus != "" && !member("explorer terminal", l.Focus) || l.Collapsed != "" && !member("left bottom", l.Collapsed) {
 		return Invalid
 	}

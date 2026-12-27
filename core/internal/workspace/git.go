@@ -395,6 +395,9 @@ func (s *Space) gitDiscover(ctx context.Context, f *sftp.Client, r Request) (any
 	if !os.IsNotExist(e) {
 		return nil, e
 	}
+	if r.Mode == "containing" {
+		return Object{"items": []GitRepo{}, "partial": false}, nil
+	}
 	type candidate struct {
 		dir   string
 		depth int
