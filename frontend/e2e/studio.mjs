@@ -87,6 +87,20 @@ export async function execContinuity({send,js,click,until}){
 export async function delayedStage({js,until,dir}){
  const row='.gitPane:not([hidden]) .gitRow:has(button[title$="note.txt"])'
  await until('stage ready',()=>js(`!!document.querySelector('${row} button:nth-child(2):enabled')`))
+ const form='.gitPane:not([hidden]) .gitCommit'
+ const readDraft=()=>js(`[...document.querySelectorAll('${form} input,${form} textarea')].map(el=>el.value)`)
+ const editDraft=async values=>{
+  await js(`(()=>{
+   const values=${JSON.stringify(values)}
+   document.querySelectorAll('${form} input,${form} textarea').forEach((el,i)=>{
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,values[i])
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+   })
+  })()`)
+  assert.deepEqual(await readDraft(),values)
+ }
+ const original=['draft A','line 1\nline 2']
+ await editDraft(original)
  await js(`(()=>{
   const send=WebSocket.prototype.send,ask=window.confirm
   window.stageCalls=0
@@ -133,6 +147,11 @@ export async function delayedStage({js,until,dir}){
  assert.equal(await js('window.stageCalls'),1)
  await until('follow B after A settles',()=>js(`document.querySelector('.gitPane:not([hidden]) .gitToolbar select').title===${JSON.stringify(dir+'/repo-b')}`))
  assert.ok(await js(`document.querySelector('.gitPane:not([hidden]) .gitNotice').textContent.includes(${JSON.stringify(dir)})`))
+ await until('B commit form',async()=>(await readDraft()).length===2)
+ assert.deepEqual(await readDraft(),['',''])
+ await editDraft(['draft B','other description'])
  await navigate(dir)
  await until('back to A',()=>js("!!document.querySelector('.fileRow[title$=\"/note.txt\"]')"))
+ await until('A restores its own draft',async()=>(await readDraft())[0]===original[0])
+ assert.deepEqual(await readDraft(),original)
 }
