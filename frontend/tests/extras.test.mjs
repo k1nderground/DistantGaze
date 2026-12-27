@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {allowsPaletteShortcut} from '../src/paletteScope.ts'
+import {allowsPaletteShortcut,dismissPalette} from '../src/paletteScope.ts'
 import {eligibleTransfers,transferReceipt} from '../src/transferPlan.ts'
 import {readFileSync} from 'node:fs'
 
@@ -32,4 +32,14 @@ test('T38 snapshot and transfer wire contract contain no persisted content or li
  assert.ok(schemas.TransferInfo.properties.state.enum.includes('unknown'))
  assert.ok(schemas.TransferInfo.properties.state.enum.includes('paused'))
  assert.ok(!schemas.TransferRequest.properties.op.enum.includes('resume'))
+})
+
+test('palette dismisses on Escape or toggle inside its dialog',()=>{
+ const escape={...event,key:'Escape',ctrlKey:false,shiftKey:false}
+ assert.equal(dismissPalette(escape),true)
+ assert.equal(dismissPalette(event),true)
+ assert.equal(dismissPalette({...event,ctrlKey:false,metaKey:true}),true)
+ assert.equal(dismissPalette({...escape,isComposing:true}),false)
+ assert.equal(dismissPalette({...event,defaultPrevented:true}),false)
+ assert.equal(dismissPalette({...escape,key:'Enter'}),false)
 })
