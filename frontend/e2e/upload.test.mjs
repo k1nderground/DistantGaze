@@ -22,12 +22,13 @@ async function until(label,fn){
 
 function protocol(child){
  let id=0,sessionId,buffer=''
- const pending=new Map()
+ const pending=new Map(),runtimeErrors=[]
  child.stdio[4].setEncoding('utf8').on('data',chunk=>{
   const frames=(buffer+chunk).split('\0')
   buffer=frames.pop()
   for(const frame of frames){
    const msg=JSON.parse(frame)
+   if(msg.method==='Runtime.exceptionThrown'||msg.method==='Runtime.consoleAPICalled'&&msg.params.type==='error')runtimeErrors.push(msg.method)
    pending.get(msg.id)?.(msg)
   }
  })
@@ -45,7 +46,7 @@ function protocol(child){
    child.stdio[3].write(JSON.stringify({id:key,method,params,sessionId})+'\0')
   })
  }
- return {send,async attach(){
+ return {send,runtimeErrors,async attach(){
   const {targetId}=await send('Target.createTarget',{url:'about:blank'})
   sessionId=(await send('Target.attachToTarget',{targetId,flatten:true})).sessionId
  },async js(expression){
@@ -122,10 +123,14 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
  if(redesign)ssh("cd "+dir+" && git init -q --template= && echo demo >note.txt")
  child=spawn(DG_CHROMIUM,['--user-data-dir='+join(tmp,'profile'),'--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-pipe','--window-size=1440,960'],{stdio:['ignore','ignore','ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:tmp}})
  await once(child,'spawn')
- const {attach,send,js}=protocol(child)
+ const {attach,send,js,runtimeErrors}=protocol(child)
  await attach()
+ await send('Runtime.enable')
+ await send('Network.enable')
+ await send('Network.setCacheDisabled',{cacheDisabled:true})
  await send('Page.navigate',{url:DG_CORE_URL})
- await until('Core',async()=>{
+ await until('cold profile list',async()=>{
+  assert.deepEqual(runtimeErrors,[])
   try{return await js('!!document.querySelector(".ssh .tabs")')}catch{return false}
  })
  const config={name,username,port,host:'127.0.0.1',authMode:'key',startingPath:dir,keepAliveSec:10,connectTimeoutSec:10,autoConnect:false,autoReconnect:false}
@@ -133,6 +138,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
  await until('SSH tab',()=>js(`[...document.querySelectorAll('.ssh .tabs button')].some(b=>{if(!b.textContent.startsWith('${name}'))return false;b.click();return true})`))
  const ready=()=>js(`document.querySelector('.explorerPane .bar input')?.value==='${dir}'&&!!document.querySelector('input.nativeUpload:enabled')`)
  await until('Explorer',ready)
+ assert.deepEqual(runtimeErrors,[],'cold start through live workspace')
  const press=async(key,modifiers=0)=>{
   for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,modifiers,code:key==='P'?'KeyP':key,windowsVirtualKeyCode:key==='P'?80:27})
  }

@@ -15,6 +15,7 @@ type Label=keyof typeof sshLabels.en
 type WorkspaceView={key:string,remote:Remote,profile:Profile}
 const remoteKey=(remote:Remote)=>remote.sid+'\x00'+remote.fingerprint
 export function Connections({density,lang,portable,notify}:Props){
+ const serverTabs=useTabList(messages[lang].connections)
  const t=sshLabels[lang]
  const notified=useRef(new Set<string>())
  const [profiles,setProfiles]=useState<Profiles>()
@@ -164,7 +165,6 @@ export function Connections({density,lang,portable,notify}:Props){
    min={numeric?k==='keepAliveSec'?0:1:undefined} max={numeric?k==='port'?65535:k==='keepAliveSec'?3600:120:undefined}
    onChange={e=>setConfig({...config,[k]:numeric?Number(e.target.value):e.target.value})}/></label>
  }
- const serverTabs=useTabList(messages[lang].connections)
  const confirmEnd=(p:Profile)=>confirm(p.name+' · '+p.username+'@'+p.host+'\n'+(lang==='ru'?'Отключить SSH? Терминалы завершатся. Проверьте незавершённые операции и несохранённые файлы.':'Disconnect SSH? Terminals will end. Check running operations and unsaved files.'))
  function closeServer(p:Profile){
   const session=sessions.find(v=>v.profileId===p.id)

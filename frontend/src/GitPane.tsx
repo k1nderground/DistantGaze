@@ -117,7 +117,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  }
  useEffect(()=>{
   if(!ready||!active||!selectedPath)return
-  
+
   void discover()
   return ()=>{read.current?.abort()}
  },[remote.sid,remote.generation,ready,active,selectedPath])
@@ -145,7 +145,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   const ctrl=new AbortController();const release=acquire();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
-   
+
    const stillCurrent=target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
    if(!stillCurrent||current.current.remote.stale)return
    if(result.status)publishGit(r,result.status)
