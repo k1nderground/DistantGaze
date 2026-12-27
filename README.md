@@ -273,3 +273,7 @@ session grant, password or document content is included; terminal/browser starts
 require their normal explicit actions. Declining restoration retains the previous
 snapshot until Save workspace is explicitly selected. Protected drafts remain
 in the vault and are recovered separately, without replacing an open buffer.
+
+### Memory limits for remote files
+
+The pinned SFTP client accumulates a directory listing before application limits apply. The ZIP reader allocates central directory metadata before the entry count check. Avoid opening untrusted, exceptionally large directories or archives until these allocation limits are enforced earlier. Peak memory use has not been measured.
