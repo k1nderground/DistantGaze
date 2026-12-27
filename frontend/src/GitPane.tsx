@@ -144,6 +144,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   const describe=(explicit??operation)+'\n'+dest+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
   if(!confirm(describe))return
   read.current?.abort()
+  const write=target?beginGitRead(r,target.id):undefined
   const ctrl=new AbortController();const release=acquire();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
@@ -152,9 +153,9 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
    setOutcome('git · '+operation+' · '+t('код','exit')+' '+result.exit+' · '+dest+(result.code==='OK'?'':' · '+err(lang,result.code)))
    const stillCurrent=target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
    if(!stillCurrent||current.current.remote.stale)return
-   if(result.status)publishGit(r,result.status)
+   if(result.status&&(!write||write.current()))publishGit(r,result.status)
    if(result.repo){setRepos([result.repo]);chooseRepo(result.repo);if(pinned)onPin(result.repo.root)}
-   if(result.status&&!result.repo)accept(result.status,r)
+
    if(result.code!=='OK')setWarning(err(lang,result.code))
    if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setMessage('');setDescription('')}setDiff(undefined);setConflict(undefined)}
    if(!result.repo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
@@ -162,7 +163,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
    uncertain('Git · '+operation+' · '+dest)
    setOutcome('git · '+operation+' · '+dest+' · '+err(lang,e)+' · '+t('Проверьте результат перед повтором','Verify outcome before retrying'))
   }
-  finally{release();if(action.current===ctrl){action.current=null;setBusy(false)}}
+  finally{write?.finish();release();if(action.current===ctrl){action.current=null;setBusy(false)}}
  }
  async function loadDiff(row?:GitEntry,mode=diffMode,c?:GitCommit,par=commitParent){
   if(!repo||!ready)return

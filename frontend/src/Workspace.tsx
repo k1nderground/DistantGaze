@@ -24,7 +24,7 @@ import './workspace.css'
 import {adaptive,subscribe,watchState} from './sync.ts'
 import {Logs,Agent} from './Audit.tsx'
 
-const initial:Layout={schemaVersion:3,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+const initial:Layout={schemaVersion:3,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,editorWidth:42,editorHeight:52,hidden:false,reverse:false,favorites:[]}
 type Tool='properties'|'preview'|'transfers'|'bin'|'editor'|'git'|`git-${string}`|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`
 type Props={reserveServer:()=>()=>void,density:'comfortable'|'compact',profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
@@ -340,7 +340,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   }else return
   e.preventDefault()
  }
- function open(e:Entry){if(e.type==='directory')go(e.path);else if(e.type==='file'&&!visual(e.name)){edit(e.path)}else{setSelected([e.path]);setTool(e.type==='file'?'preview':'properties')}}
+ function open(e:Entry){if(e.type==='directory')go(e.path);else if(e.type==='file'&&!visual(e.name)){edit(e.path)}else{setSelected([e.path]);showTool(e.type==='file'?'preview':'properties')}}
  const dimensions=section==='editor'?{width:layout.editorWidth??42,height:layout.editorHeight??52}:layout
  function adjust(key:'width'|'height',value:number){
   const field=section==='editor'?(key==='height'?'editorHeight':'editorWidth'):key
@@ -553,10 +553,10 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
      {menuAction(t.newFile,()=>create('create'))}{menuAction(t.mkdir,()=>create('mkdir'))}
      {menuAction(t.paste,()=>paste(target),!clipboard?.items.length)}
      {one&&<>
-      {menuAction(t.properties,()=>setTool('properties'))}
+      {menuAction(t.properties,()=>showTool('properties'))}
       {menuAction(lang==='ru'?'Редактировать':'Edit',()=>edit(one.path),one.type!=='file')}
-      {menuAction(t.preview,()=>setTool('preview'),one.type!=='file')}
-      {menuAction(t.download,()=>{setTool('transfers');void transfers.download(one)},one.type!=='file')}
+      {menuAction(t.preview,()=>showTool('preview'),one.type!=='file')}
+      {menuAction(t.download,()=>{showTool('transfers');void transfers.download(one)},one.type!=='file')}
       {menuAction(t.move,()=>create('move'))}
       {menuAction(t.copy,()=>setClipboard({items:picked,cut:false}))}
       {menuAction(t.cut,()=>setClipboard({items:picked,cut:true}))}
@@ -594,7 +594,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
      {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>closeTool('browser',id)}/>)}
      {dockers.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><DockerPane {...{remote,lang,edit}} restored={toolMeta[id]} onSnapshot={(context,project)=>toolSnapshot({id,kind:'docker',context,project})} show={tool==='docker-'+id} active={active}/></Operation.Provider>)}
      {gits.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><GitPane remote={remote} path={path} lang={lang} show={tool==='git-'+id} active={active&&tool==='git-'+id} pinned={toolMeta[id]?.project??''} onPin={project=>toolSnapshot({id,kind:'git',project})} edit={edit}/></Operation.Provider>)}
-     <Editor problemHost={problemHost} revealEditor={()=>{navigate('editor');focusEditor('');collapseEditor('')}} track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
+     <Editor problemHost={problemHost} revealEditor={()=>{navigate('editor');focusEditor('');collapseEditor('')}} track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} visible={active&&tool==='editor'&&focus!=='terminal'&&focus!=='explorer'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
      {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool.startsWith('git-')||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)

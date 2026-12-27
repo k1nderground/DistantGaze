@@ -16,12 +16,14 @@ type Tab={docker?:import('./generated.ts').DockerRequest,id:number,path:string,m
 type Controller={change:(path:string)=>void,find:(text:string)=>void}
 type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
 type Props={problems:(el:HTMLDivElement|null)=>void,lang:"ru"|"en",consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:(current:Remote)=>string|undefined,report:(text:string)=>void,restore?:{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number},onSnapshot?:(terminals:LayoutTerminal[],split:NonNullable<Layout['terminalSplit']>,active:number)=>void}
-export function Emulator({tab,t,remote,register,fallback,report,onCwd}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report'],onCwd?:(path:string)=>void}){
+export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report'],onCwd?:(path:string)=>void,onEnded?:()=>void}){
  const root=useRef<HTMLDivElement>(null)
  const [ended,setEnded]=useState(false)
- const latest=useRef({t,report,fallback,onCwd});latest.current={t,report,fallback,onCwd}
+ const latest=useRef({t,report,fallback,onCwd,onEnded});latest.current={t,report,fallback,onCwd,onEnded}
  useEffect(()=>{
   const el=root.current!
+  let focusTarget=document.activeElement
+  const focusIfIntended=()=>{if(el.clientWidth&&el.clientHeight&&(document.activeElement===focusTarget||el.contains(document.activeElement)))term.focus()}
   const term=new Terminal({scrollback:4000,fontSize:13,fontFamily:'Menlo,Consolas,monospace',allowProposedApi:false,linkHandler:{activate:()=>{}},theme:{background:'#121c18',foreground:'#e1f1e8',cursor:'#4bc49a'}})
   const fit=new FitAddon(),search=new SearchAddon()
   term.loadAddon(fit);term.loadAddon(search);term.open(el);fit.fit()
@@ -75,17 +77,17 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd}:{tab:Tab,
    if(e.data instanceof ArrayBuffer){term.write(new Uint8Array(e.data),()=>{if(ws.readyState===1)ws.send(JSON.stringify({action:"ack"}))});return}
    const msg=JSON.parse(e.data)
    if(msg.error){latest.current.report(message(latest.current.t,msg.error));return}
-   if(msg.type==='ready'){ready=true;term.focus();fit.fit()}
+   if(msg.type==='ready'){ready=true;fit.fit();focusIfIntended()}
    if(msg.type==='cwd'){
     const target=pending;pending=''
     if(!msg.changed)latest.current.fallback(target)
-    else {latest.current.onCwd?.(target);term.focus()}
+    else {latest.current.onCwd?.(target);focusIfIntended()}
    }
   }
-  ws.onclose=()=>{ready=false;if(!disposed)setEnded(true)}
+  ws.onclose=()=>{ready=false;if(!disposed){setEnded(true);latest.current.onEnded?.()}}
   register({change:path=>{
    if(performance.now()<unsafeUntil||!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
-   pending=path;ws.send(JSON.stringify({action:'cwd',path}))
+   focusTarget=document.activeElement;pending=path;ws.send(JSON.stringify({action:'cwd',path}))
   },find:value=>search.findNext(value)})
   return ()=>{disposed=true;el.removeEventListener('paste',nativePaste,true);register();stopFont();observer.disconnect();ws.close();term.dispose()}
  },[tab,remote.sid,remote.generation])

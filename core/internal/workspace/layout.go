@@ -90,8 +90,12 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 	}
 	l.Width = layoutClamp(l.Width, 42, 27, 73)
 	l.Height = layoutClamp(l.Height, 52, 27, 73)
-	l.EditorWidth = layoutClamp(l.EditorWidth, l.Width, 27, 73)
-	l.EditorHeight = layoutClamp(l.EditorHeight, l.Height, 27, 73)
+	editorWidth, editorHeight := 42, 52
+	if legacy {
+		editorWidth, editorHeight = l.Width, l.Height
+	}
+	l.EditorWidth = layoutClamp(l.EditorWidth, editorWidth, 27, 73)
+	l.EditorHeight = layoutClamp(l.EditorHeight, editorHeight, 27, 73)
 	if l.Focus != "" && !member("explorer terminal", l.Focus) || l.Collapsed != "" && !member("left bottom", l.Collapsed) {
 		return Invalid
 	}

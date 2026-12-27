@@ -2,7 +2,7 @@ import {useTabList} from './tabList.ts'
 import {observeFont} from './operation.ts'
 import {createPortal} from 'react-dom'
 import {adaptive} from './sync.ts'
-import {useEffect,useRef,useState,type RefObject} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState,type RefObject} from 'react'
 import type {Remote,EditorRead,EditorSave,LayoutEditor} from './generated.ts'
 import type {Words} from './words.ts'
 import {run,memorySink,parent} from './files.ts'
@@ -23,7 +23,7 @@ type Draft={formatChanged?:boolean,path:string,base:string,text:string,version:s
 type Request={path:string,id:number}
 type DefinitionView={doc:Doc,version:number,position:Position,session:LspSession,locations:languages.Location[]}
 type CompletionView={doc:Doc,version:number,position:Position,session:LspSession,items:languages.CompletionItem[],incomplete?:boolean}
-type Props={problemHost:HTMLDivElement|null,revealEditor:()=>void,track:(dir:string)=>void,remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void,restore?:{id:number,editors:LayoutEditor[],active:string},onSnapshot?:(editors:LayoutEditor[],active:string)=>void,onRestoreDone?:()=>void}
+type Props={problemHost:HTMLDivElement|null,revealEditor:()=>void,track:(dir:string)=>void,remote:Remote,t:Words,lang:'ru'|'en',show:boolean,visible:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void,restore?:{id:number,editors:LayoutEditor[],active:string},onSnapshot?:(editors:LayoutEditor[],active:string)=>void,onRestoreDone?:()=>void}
 const LIMIT=8<<20
 const isDirty=(d:Doc)=>!!d.formatChanged||d.model.getValue()!==d.base
 const text=(lang:'ru'|'en',ru:string,en:string)=>lang==='ru'?ru:en
@@ -41,7 +41,7 @@ function errorText(lang:'ru'|'en',e:unknown){
  const code=e instanceof Error?e.message:'IO_ERROR'
  return ({LSP_DOCUMENT_SCOPE_DENIED:text(lang,'LSP не смог привязать документ: путь вне проверенного пространства или изменился.','LSP could not attach the document: path changed or outside verified workspace.'),LSP_REQUEST_FAILED:text(lang,'Сервер языка отклонил запрос.','The language server rejected the request.'),UNVERIFIED_RENAME_TARGET:text(lang,'Переименование затрагивает неоткрытый или изменённый файл. Откройте его в редакторе и повторите запрос.','Rename touches an unopened or changed file. Open it in Editor and retry.'),METADATA_UNSAFE:text(lang,'Файл содержит ACL, расширенные атрибуты или жёсткие ссылки. Чтобы не потерять метаданные, используйте «Сохранить как».','File has ACLs, extended attributes or hardlinks. Use Save as to preserve its metadata.'),METADATA_UNAVAILABLE:text(lang,'Без безопасной проверки метаданных исходник не заменяется. Требуется системный /usr/bin/python3 на сервере. Используйте «Сохранить как».','Existing file cannot be replaced without a safe metadata probe. Server /usr/bin/python3 is required. Use Save as.'),BINARY:text(lang,'Двоичный файл. Используйте предпросмотр или скачивание.','Binary file. Use Preview or Download.'),UNSUPPORTED_ENCODING:text(lang,'Неизвестная кодировка. Скачайте файл вместо редактирования.','Unknown encoding. Download instead of editing.'),VAULT_LOCKED:text(lang,'Хранилище закрыто. Черновики не сохраняются.','Vault locked. Drafts are not saved.'),LIMIT:text(lang,'Лимит редактора 8 МиБ; скачайте файл.','Editor limit 8 MiB; download the file instead.'),MIXED_EOL:text(lang,'Выберите окончания строк перед записью.','Choose line endings before saving.'),CONFLICT:text(lang,'Файл изменён извне. Сравните версии.','File changed outside this editor. Compare versions.'),MISSING:text(lang,'Файл удалён. Локальный буфер сохранён.','File deleted. Local buffer retained.'),UNSAFE:text(lang,'Небезопасный путь.','Unsafe path.'),UNSUPPORTED:text(lang,'Недоступно для редактирования.','Cannot edit this file.'),DENIED:text(lang,'Нет прав на запись.','Write permission denied.'),DISCONNECTED:text(lang,'Соединение потеряно. Буфер сохранён.','Disconnected. Buffer retained.') } as Record<string,string>)[code]??code
 }
-export function Editor({problemHost,revealEditor,track,remote,t,lang,show,request,dirty,root,onDocs,restore,onSnapshot,onRestoreDone}:Props){
+export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visible,request,dirty,root,onDocs,restore,onSnapshot,onRestoreDone}:Props){
  const [active,setActive]=useState<string>()
  const [error,setError]=useState('')
  const [closeIntent,setCloseIntent]=useState<Doc>()
@@ -95,7 +95,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
  }
  function requestReveal(d:Doc,selection:IRange|IPosition){
   reveal.current.request(d.model,selection);setActive(d.path)
-  if(show&&editor.current)applyReveal(editor.current)
+  if(visible&&editor.current)applyReveal(editor.current)
  }
  async function editorAction(id:string){
   const instance=editor.current,model=instance?.getModel(),selection=instance?.getSelection()
@@ -197,7 +197,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
   const problems=monaco.editor.onDidChangeMarkers(()=>setMarkers([...docs.current.values()].flatMap(d=>monaco.editor.getModelMarkers({resource:d.model.uri})).slice(0,200)))
   return ()=>{definitionCancel.current?.cancel();definitionCancel.current?.dispose();completionCancel.current?.cancel();completionCancel.current?.dispose();opener.dispose();for(const session of sessions.current.values())void session.stop();sessions.current.clear();spelling.current?.terminate();for(const d of docs.current.values())clearTimeout(d.draftTimer);problems.dispose();stopFont();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
  },[])
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const e=editor.current;if(!e)return
   if(e.getModel()!==selected?.model){
    const old=[...docs.current.values()].find(d=>d.model===e.getModel())
@@ -206,14 +206,13 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
    if(selected?.viewState)e.restoreViewState(selected.viewState)
   }
   if(selected)attach(selected)
-  if(show)applyReveal(e)
   e.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent,ariaLabel:selected?.path??'Remote text editor'})
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
  useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const node=host.current,instance=editor.current
-  if(!show||compare||!node||!instance)return
+  if(!visible||compare||!node||!instance)return
   const revealVisible=()=>{
    if(!node.clientWidth||!node.clientHeight)return
    instance.layout()
@@ -222,7 +221,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
   const visible=new ResizeObserver(revealVisible)
   visible.observe(node);revealVisible()
   return ()=>visible.disconnect()
- },[show,compare])
+ },[visible,compare,selected?.model])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  // Persist descriptors only. No model content, undo/redo, arbitrary Monaco view
  // contributions or live LSP information crosses this snapshot boundary.
