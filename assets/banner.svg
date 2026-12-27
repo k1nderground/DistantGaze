@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="258" viewBox="0 0 1200 258" role="img" aria-labelledby="title">
+<title id="title">DistantGaze</title><rect width="1200" height="258" rx="8" fill="#14241d"/>
+<g fill="none" stroke="#4bc49a" stroke-opacity=".16" stroke-width="1.3"><path d="M-30 210 C230 115 352 272 585 218 S900 145 1230 206"/><path d="M-30 218 C230 122 352 268 585 220 S900 154 1230 210"/><path d="M-30 226 C230 129 352 264 585 222 S900 163 1230 214"/><path d="M-30 234 C230 136 352 260 585 224 S900 172 1230 218"/><path d="M-30 242 C230 143 352 256 585 226 S900 181 1230 222"/><path d="M-30 250 C230 150 352 252 585 228 S900 190 1230 226"/><path d="M-30 258 C230 157 352 248 585 230 S900 199 1230 230"/></g>
+<g transform="translate(314 91) scale(2.6)" stroke="#4bc49a" stroke-width="2.4" stroke-linecap="round" fill="none"><path d="M2 9 C11 -7 20 23 32 4"/><path d="M2 14 C11 -2 20 28 32 9"/><path d="M2 19 C11 3 20 33 32 14"/></g>
+<text x="419" y="143" font-family="Arial, Helvetica, sans-serif" font-size="69" font-weight="700" letter-spacing="-2.6" fill="#e1f1e8">DistantGaze</text>
+<path d="M314 164H889" stroke="#577868" stroke-width="1"/>
+</svg>
