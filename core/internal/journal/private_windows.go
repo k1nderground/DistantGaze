@@ -82,3 +82,11 @@ func createLogFile(r *os.Root, path string) (*os.File, error) {
 	}
 	return privatefs.CreateAt(parent, filepath.Base(path), false)
 }
+
+// Go's pinned Windows Root.OpenFile maps O_RDWR to FILE_GENERIC_READ
+// (including READ_ATTRIBUTES) plus FILE_GENERIC_WRITE; O_APPEND removes
+// FILE_WRITE_DATA when O_TRUNC is unset. The verified handle therefore retains
+// append-only writes and supports GetFileInformationByHandle/GetSecurityInfo.
+func openLogAppend(r *os.Root, path string) (*os.File, error) {
+	return r.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
+}
