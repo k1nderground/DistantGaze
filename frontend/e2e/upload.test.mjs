@@ -57,7 +57,7 @@ function protocol(child){
 }
 
 // Executed only in the disposable local Core's authenticated origin.
-async function connect({config,key,pins,count=0}){
+async function connect({config,key,pins,count=0,reuse=false}){
  const {csrf}=(await (await fetch('/api/v1/auth/session')).json()).data
  async function api(path,body){
   const r=await fetch('/api/v1/'+path,{method:body?'POST':'GET',redirect:'error',
@@ -65,9 +65,11 @@ async function connect({config,key,pins,count=0}){
   if(!r.ok)throw Error(path)
   return (await r.json()).data
  }
- if((await api('profiles')).items.length!==count)throw Error('requires empty Core')
+ const profiles=(await api('profiles')).items
+ if(profiles.length!==count)throw Error('unexpected fixture profile count')
  const credential={key,password:'',passphrase:''}
- const p=await api('profiles',{config,remember:false,expectedRevision:0,credential})
+ const p=reuse?profiles.find(p=>p.name===config.name&&p.username===config.username&&p.host===config.host&&p.port===config.port):await api('profiles',{config,remember:false,expectedRevision:0,credential})
+ if(!p)throw Error('missing fixture profile')
  const {sid}=await api('profiles/'+p.id+'/connect',{expectedRevision:p.revision,credential})
  for(let i=0;i<100;i++){
   const v=await api('connections/'+sid)
@@ -103,6 +105,8 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
  const known=join(tmp,'known_hosts')
  writeFileSync(known,'[127.0.0.1]:'+port+' '+type+' '+data+'\n')
  const ssh=cmd=>execFileSync('ssh',['-F','/dev/null','-p',String(port),'-i',keyPath,'-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','GlobalKnownHostsFile=/dev/null','-o','UserKnownHostsFile='+known,username+'@127.0.0.1',cmd],{encoding:'utf8',timeout:5000})
+ const shellPids=()=>ssh("ps -u dg_e08_alice -o pid=,tty=,comm= | awk '$2 ~ /^pts\\// && $3 ~ /^(ba|da|z)?sh$/ { print $1 }'").trim()
+ const beforeShells=redesign?shellPids():''
  const files=process.env.DG_E092==='1'?['drop.bin','input.bin']:[]
  let created=false,child
  t.after(async()=>{
@@ -114,13 +118,13 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
     try{await done}finally{clearTimeout(timer)}
    }
   }finally{
-   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git '+dir+'/repo-b && ':'')+'rm -f -- '+[...files,'note.txt'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
+   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git '+dir+'/repo-b && ':'')+'rm -f -- '+[...files,'note.txt','broken.json'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
    finally{rmSync(tmp,{recursive:true,force:true})}
   }
  })
  ssh('mkdir -m 700 -- '+dir)
  created=true
- if(redesign)ssh("cd "+dir+" && git init -q --template= && git init -q --template= repo-b && echo demo >note.txt")
+ if(redesign)ssh("cd "+dir+" && git init -q --template= && git init -q --template= repo-b && echo demo >note.txt && printf '%s\\n' '{\"value\": ?}' >broken.json")
  child=spawn(DG_CHROMIUM,['--user-data-dir='+join(tmp,'profile'),'--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-pipe','--window-size=1440,960'],{stdio:['ignore','ignore','ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:tmp}})
  await once(child,'spawn')
  const {attach,send,js,runtimeErrors}=protocol(child)
@@ -164,14 +168,14 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   await until('Git decorations before Git tab',()=>js("!!document.querySelector('.fileRow .gitDecoration')"))
   await click('[data-actions=explorer]')
   await until('Explorer action focused',()=>js("document.activeElement.matches('.popup button')"))
-  assert.ok(await js("(()=>{const b=document.querySelector('.popup').getBoundingClientRect();return b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight})()"))
+  assert.ok(await js("(()=>{const b=document.querySelector('.popup').getBoundingClientRect();const a=document.querySelector('[data-actions=explorer]').getBoundingClientRect();return b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight&&Math.abs(b.left-Math.max(4,Math.min(a.left,innerWidth-b.width-5)))<=2&&Math.abs(b.top-Math.max(4,Math.min(a.bottom,innerHeight-b.height-5)))<=2})()"))
   await press('Escape')
   await until('Explorer focus restored',()=>js("!document.querySelector('.popup')&&document.activeElement.matches('[data-actions=explorer]')"))
   await click('.fileRow[title$="/note.txt"]')
   for(const n of [3,4]){
    await click('.studioRail button:nth-of-type('+n+')')
    await press('P',10)
-   await until('hidden targets blocked',()=>js("['trash','delete','terminal','upload'].every(id=>document.querySelector('.commandPalette[open] [data-action='+id+']')?.getAttribute('aria-disabled')==='true')"))
+   await until('hidden targets blocked',()=>js("['trash','delete','terminal','upload','maximize-explorer','maximize-terminal','normal'].every(id=>document.querySelector('.commandPalette[open] [data-action='+id+']')?.getAttribute('aria-disabled')==='true')"))
    await press('Escape')
    await click('.studioRail button')
   }
@@ -184,8 +188,11 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
    await until('independent Git view',()=>js(`document.querySelectorAll('.gitPane').length===${n}&&document.querySelectorAll('.gitPane:not([hidden])').length===1`))
   }
   const {delayedStage}=await import('./studio.mjs')
+  const {githubLease,problemsAndFocus,dockerSibling}=await import('./lifecycle.mjs')
   await delayedStage({js,until,dir})
   assert.equal(ssh('cd '+dir+' && git diff --cached --name-only').trim(),'note.txt')
+  assert.equal(ssh('cd '+dir+'/repo-b && git diff --cached --name-only').trim(),'')
+  await githubLease({js,click,until})
   await js("document.querySelector('.toolStrip [aria-selected=true]').focus();true")
   for(const [key,index] of [['Home',0],['ArrowRight',1],['End',1],['ArrowLeft',0]]){
    await send('Input.dispatchKeyEvent',{type:'rawKeyDown',key,code:key})
@@ -207,6 +214,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   await js("window.shellNode=document.querySelector('.console .xterm');true")
   const {matrix,execContinuity}=await import('./studio.mjs')
   await matrix({send,js,click,until})
+  await problemsAndFocus({js,click,send,press,until,ssh,dir})
   for(let n=1;n>=0;n--){
    await click('.toolStrip span button+button')
    await until('Git tab close',()=>js(`document.querySelectorAll('.gitPane').length===${n}`))
@@ -222,11 +230,13 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
    await openMenu()
    await click(menu+' button:nth-child(2)')
    await execContinuity({send,js,click,until})
+   await dockerSibling({js,click,until,openMenu,menu,ssh})
   }
   const other={...config,name:name+'-second',startingPath:'/home/'+username}
   assert.ok(await js('('+connect.toString()+')('+JSON.stringify({config:other,key,pins,count:1})+')'))
   await until('two server tabs',()=>js("document.querySelectorAll('.ssh .tabs [role=tab]').length===2"))
   await js(`[...document.querySelectorAll('.ssh .tabs [role=tab]')].find(b=>b.textContent.startsWith('${other.name}')).click();true`)
+  await until('receipt stays owned by first server',()=>js("!document.querySelector('.mutationReceipt')"))
   await until('isolated second workspace',()=>js(`[...document.querySelectorAll('.work')].some(w=>w.offsetWidth&&w.querySelector('.explorerPane input').value==='${other.startingPath}'&&!w.querySelector('.xterm,.editorTabs [role=tab],.remoteChrome'))`))
   await js(`[...document.querySelectorAll('.ssh .tabs [role=tab]')].find(b=>b.textContent.startsWith('${name} ·')).click();true`)
   await until('first PTY retained',()=>js("window.shellNode.isConnected&&window.shellNode.offsetWidth>0"))
@@ -255,5 +265,12 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   }
   const digest=await until(file,()=>ssh('if test -f '+dir+'/'+file+'; then sha256sum -- '+dir+'/'+file+'; fi').split(' ')[0])
   assert.equal(digest,sha(bytes).digest('hex'))
+ }
+ if(redesign){
+  const {closeNeighbor}=await import('./lifecycle.mjs')
+  const {reconnectNoReplay}=await import('./lifecycle.mjs')
+  await reconnectNoReplay({send,js,until,name,shellPids,beforeShells,connectAgain:()=>js('('+connect.toString()+')('+JSON.stringify({config,key,pins,count:2,reuse:true})+')')})
+  await closeNeighbor({send,js,until,name})
+  assert.deepEqual(runtimeErrors,[],'no React runtime exceptions')
  }
 })

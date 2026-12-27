@@ -126,7 +126,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   setVerified('');setStatus(undefined);setRefs(emptyRefs);diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort();selection.current=undefined
   if(!repo||!ready)return
   setPicked(undefined);setDiff(undefined);setConflict(undefined);setCommits([]);setCommit(undefined);setWarning('')
-  const unsubscribe=subscribeGit(remote,repo.id,st=>{if(matches(st.repo,remote)){setVerified(remote.sid+'\x00'+remote.generation+'\x00'+st.repo.id);setStatus(st)}})
+  const unsubscribe=subscribeGit(remote,repo.id,st=>{if(matches(st.repo,remote)){setVerified(remote.sid+'\x00'+remote.generation+'\x00'+st.repo.id);setStatus(st)}},false)
   const ctrl=new AbortController()
   if(ready)void refresh(repo,ctrl.signal)
   return ()=>{ctrl.abort();unsubscribe()}

@@ -14,7 +14,7 @@ export async function matrix({send,js,click,until}){
  for(const [width,height] of [[1024,768],[1440,900]]){
   await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
   for(const lang of ['ru','en'])for(const theme of ['light','dark']){
-   let prevCell=0,prevGlyph=0
+   let prevCell=0,prevGlyph=0,prevDiff=0
    for(const scale of [100,125,150]){
     await click('.studioRail button:nth-of-type(6)')
     await preference('label:first-child select',lang,`document.documentElement.lang==='${lang}'`)
@@ -28,6 +28,16 @@ export async function matrix({send,js,click,until}){
      const left=box('.explorerPane'),right=box('.inspector'),bottom=box('.console'),rail=box('.studioRail')
      return left.width>0&&right.width>0&&bottom.height>0&&left.right<=right.left+1&&right.bottom<=bottom.top+1&&right.right<=rail.left+1&&rail.right<=innerWidth+1
     })()`))
+    const pane='.gitPane:not([hidden])'
+    if(!await js(`document.querySelector('${pane} .diffLines code')?.offsetWidth>0`)){
+     await until('staged row available',()=>js(`!!document.querySelector('${pane} button[title$="note.txt"]')`))
+     await click(pane+' button[title$="note.txt"]')
+     await js(`[...document.querySelectorAll('${pane} .gitDetail button')].find(b=>b.textContent==='Index').click();true`)
+    }
+    prevDiff=await until('larger real diff text',async()=>{
+     const size=await glyph(pane+' .diffLines code')
+     return size>prevDiff&&size
+    })
     await click('.studioRail button:nth-of-type(2)')
     prevGlyph=await until('larger Monaco glyphs',async()=>{
      const size=await glyph('.remoteEditor .view-line span span')
@@ -114,6 +124,7 @@ export async function delayedStage({js,until,dir}){
  await until('actual stage result',()=>js("document.querySelector('.gitPane:not([hidden])').textContent.includes('git · stage')&&!document.querySelector('.toolStrip [aria-selected=true]+button').disabled"))
  assert.equal(await js('window.stageCalls'),1)
  await until('follow B after A settles',()=>js(`document.querySelector('.gitPane:not([hidden]) .gitToolbar select').title===${JSON.stringify(dir+'/repo-b')}`))
+ assert.ok(await js(`document.querySelector('.gitPane:not([hidden]) .gitNotice').textContent.includes(${JSON.stringify(dir)})`))
  await navigate(dir)
  await until('back to A',()=>js("!!document.querySelector('.fileRow[title$=\"/note.txt\"]')"))
 }
