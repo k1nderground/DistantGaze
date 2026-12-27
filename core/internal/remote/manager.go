@@ -79,9 +79,7 @@ func (m *Manager) List(owner string) []View {
 	out := []View{}
 	for _, s := range m.sessions {
 		if owner == s.owner {
-			s.mu.Lock()
 			out = append(out, s.view)
-			s.mu.Unlock()
 		}
 	}
 	return out
@@ -104,8 +102,6 @@ func (m *Manager) Answer(owner, id, action string, a Answer) error {
 		return sql.ErrNoRows
 	}
 	if action == "disconnect" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if a.Generation < 0 || a.Generation > 0 && s.view.Generation != a.Generation || a.Subject != "" && s.view.Subject != a.Subject {
 			return store.ErrConflict
 		}
@@ -160,8 +156,6 @@ func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p
 	id := s.view.ID
 	m.sessions[id] = s
 	context.AfterFunc(ctx, func() { m.mu.Lock(); defer m.mu.Unlock(); delete(m.sessions, id) })
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.startJob(secret, auto, false); err != nil {
 		cancel()
 		return View{}, err
@@ -338,8 +332,6 @@ func (m *Manager) Space(owner, id string, generation int) *workspace.Space {
 	if s == nil || s.owner != owner {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.view.Generation != generation || s.ctx.Err() != nil || s.view.Stale {
 		return nil
 	}
