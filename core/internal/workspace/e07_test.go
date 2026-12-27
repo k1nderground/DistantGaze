@@ -36,11 +36,11 @@ func TestT30Manifest(t *testing.T) {
 	}
 }
 func TestT29T46Resync(t *testing.T) {
-	a := New(t.Context(), nil, nil, "p", "one", "user", "fp", nil, "")
+	a := New(t.Context(), nil, nil, "p", "one", "user", "fp", map[string]string{"uid": "1000"}, "")
 	defer a.Close()
-	b := New(t.Context(), nil, nil, "p2", "one", "user", "fp", nil, "")
+	b := New(t.Context(), nil, nil, "p2", "one", "user", "fp", map[string]string{"uid": "1000"}, "")
 	defer b.Close()
-	other := New(t.Context(), nil, nil, "p", "one", "other", "fp", nil, "")
+	other := New(t.Context(), nil, nil, "p", "one", "other", "fp", map[string]string{"uid": "1001"}, "")
 	defer other.Close()
 	for range 5000 {
 		invalidate(a.editorSubject)
@@ -64,7 +64,7 @@ func TestT42RestartFenceAndT39Journal(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s := New(t.Context(), nil, db.DB, "p", "endpoint", "demo", "fp", nil, "")
+	s := New(t.Context(), nil, db.DB, "p", "endpoint", "demo", "fp", map[string]string{"uid": "1000"}, "")
 	defer s.Close()
 	d := engine{s: s, daemonID: t.Name(), identity: "owner"}
 	if e = d.beginPending(); e != nil {
@@ -79,7 +79,7 @@ func TestT42RestartFenceAndT39Journal(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
-	next := New(t.Context(), nil, db.DB, "p", "endpoint", "demo", "fp", nil, "")
+	next := New(t.Context(), nil, db.DB, "p", "endpoint", "demo", "fp", map[string]string{"uid": "1000"}, "")
 	defer next.Close()
 	d2 := engine{s: next, daemonID: t.Name(), identity: "owner"}
 	if e = d2.restorePending(); e != nil {
