@@ -1,9 +1,11 @@
+import {Operation} from './operation.ts'
+import {useContext} from 'react'
 import {WorkMenu} from './WorkMenu.tsx'
 import {useEffect,useRef,useState} from 'react'
 import {Emulator} from './Console.tsx'
 import {api} from './api.ts'
 import {run} from './files.ts'
-import type {Remote,DockerInventory as Inventory,DockerRequest as Q,DockerContainer as Container} from './generated.ts'
+import type {Remote,DockerInventory as Inventory,DockerRequest as Q} from './generated.ts'
 import {words,message} from './words.ts'
 import {dockerScope,watchDocker,invalidateDocker} from './dockerScope.ts'
 import {bytes,fields,filterLogs,shortIdentifier} from './dockerPresentation.ts'
@@ -22,6 +24,7 @@ const split=(s:string)=>s.split('\n').filter(Boolean)
 const call=<T,>(remote:Remote,docker:Q,signal:AbortSignal)=>run<T>(remote,{action:'docker',docker},{signal})
 
 export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Props){
+ const acquire=useContext(Operation)
  const t=words(lang),l=(ru:string,en:string)=>lang==='ru'?ru:en
  const [action,chooseAction]=useState<typeof operations[number]>('compose-up')
  const [progress,output]=useState('')
@@ -31,7 +34,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
  const [data,set]=useState<Inventory>(),[section,view]=useState(0),[project,select]=useState(restored?.project??'')
  const [issue,report]=useState(''),[stale,mark]=useState(true),[revision,reload]=useState(0)
  const [job,busy]=useState<AbortController>(),[file,path]=useState(''),[name,title]=useState(''),[plan,preview]=useState<Plan>()
- const [panel,open]=useState<{mode:string,c?:Container}>()
+ const [panel,open]=useState<{mode:string,id?:string}>()
  const [shell,pick]=useState('/bin/sh')
  const [term,attach]=useState<{id:number,path:string,mode:string,docker:Q}>()
  const task=useRef('')
@@ -107,6 +110,8 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
  const base={context,daemon:data?.daemon,version:data?.version}
  async function act(q:Q,summary:string){
   if(disabled||jobRef.current)return
+  const release=acquire()
+  try{
   if(data?.uncertain&&q.op!=='recover'&&q.op!=='services'){error(Error('DOCKER_BUSY'));return}
   requestCancel(false);task.current=''
   if(q.op==='update'||q.op==='recreate'){
@@ -133,6 +138,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
    else{open(undefined);preview(undefined);report(q.op==='recover'?l('Запись разрешена вручную. Исход операции не подтверждён.','Writes manually enabled. Prior outcome unconfirmed.'):t.OK)}
   }catch(e){preview(undefined);mark(true);error(ctrl.signal.aborted||e instanceof Error&&e.message==='DISCONNECTED'?Error('DOCKER_UNKNOWN'):e)}
   finally{task.current='';requestCancel(false);busy(undefined);jobRef.current=undefined;invalidateDocker(scope)}
+  }finally{release()}
  }
  const create=(op:Q['op'])=>{
   const name=prompt(t.name)
@@ -150,7 +156,10 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
   ...(plan?.services??[]),op==='compose-volumes'?l('Удалить тома и данные!','Delete volumes and data!'):'',
   op==='compose-orphans'?l('Удалить осиротевшие контейнеры!','Remove orphan containers!'):''
  ].join('\n'))
- const c=panel?.c
+ const c=rows.find(row=>row.id===panel?.id)
+ useEffect(()=>{
+  if(!stale&&panel?.id&&!c){attach(undefined);open(undefined);report(l('Контейнер удалён','Container removed'))}
+ },[stale,panel?.id,c])
  return <div className="dockerPane" hidden={!show}>
   <div className="bar">
    <select aria-label="Docker context" disabled={!!job} value={context} onChange={e=>{set(undefined);choose(e.target.value);select('');title('');path('');report('')}}>
@@ -172,13 +181,14 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
   {(remote.stale||stale)&&<div role="status">{data||remote.stale?l('Данные устарели','Stale data'):issue?'':t.loading}</div>}
   <div className="bar">{sections.map(([ru,en],i)=><button key={en} aria-pressed={section===i} onClick={()=>{view(i);open(undefined);attach(undefined)}}>{l(ru,en)}</button>)}</div>
   {data&&<fieldset disabled={disabled}>
-  {panel?<><div className="bar"><button onClick={()=>{open(undefined);attach(undefined)}}>← {t.back}</button><strong>{c?.name} · {label(panel.mode)}</strong>
+  {panel?.id&&!c?<p>{t.stale}</p>:panel?<><div className="bar"><button onClick={()=>{open(undefined);attach(undefined)}}>← {t.back}</button><strong>{c?.name} · {label(panel.mode)}</strong>
     {c&&['inspect','stats','logs','Exec'].includes(panel.mode)&&<>
-     {['inspect','logs','stats'].map(mode=><button key={mode} aria-pressed={mode===panel.mode} disabled={mode==='stats'&&c.state!=='running'} onClick={()=>{attach(undefined);open({mode,c})}}>{label(mode)}</button>)}
-     <button aria-pressed={!!term} disabled={!!term||c.state!=='running'} onClick={()=>{open({mode:'Exec',c});attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button>
+     {['inspect','logs','stats'].map(mode=><button key={mode} aria-pressed={mode===panel.mode} disabled={mode==='stats'&&c.state!=='running'} onClick={()=>{open({mode,id:c.id})}}>{label(mode)}</button>)}
+     <button aria-pressed={panel.mode==='Exec'} disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',id:c.id});if(!term)attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button>
     </>}
    </div>
-   {term?<Emulator tab={term} t={t} remote={remote} register={()=>{}} fallback={()=>{}} report={report}/>:
+   {term&&<div className="execHost" hidden={panel.mode!=='Exec'}><Emulator tab={term} t={t} remote={remote} register={()=>{}} fallback={()=>{}} report={report}/></div>}
+   {panel.mode==='Exec'?null:
     ['create','update','recreate'].includes(panel.mode)?<form onSubmit={event=>{
      event.preventDefault()
      const form=new FormData(event.currentTarget),v=(k:string)=>String(form.get(k)??'')
@@ -200,14 +210,14 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
     <div className="bar"><button onClick={()=>open({mode:'create'})}>＋ {l('Создать','Create')}</button><select value={shell} aria-label="Exec" onChange={e=>pick(e.target.value)}><option>/bin/sh</option><option>/bin/bash</option></select></div>
     {!filtered.length&&t.empty}
     {filtered.map(c=><article className="containerLine" key={c.id}>
-     <div><button className="containerName" onClick={()=>open({mode:"inspect",c})}>{c.name}</button> · {c.image.includes('@sha256:')?<Identifier id={c.image} lang={lang}/>:c.image} · <span className="dgStatus">{label(c.state)} {label(c.health)}</span> <Identifier id={c.id} lang={lang}/> · {c.project||'—'} {c.service}</div>
+     <div><button className="containerName" onClick={()=>open({mode:"inspect",id:c.id})}>{c.name}</button> · {c.image.includes('@sha256:')?<Identifier id={c.image} lang={lang}/>:c.image} · <span className="dgStatus">{label(c.state)} {label(c.health)}</span> <Identifier id={c.id} lang={lang}/> · {c.project||'—'} {c.service}</div>
      <small>{c.ports?.map(p=>(p.PublicPort?p.IP+':'+p.PublicPort+' → ':'')+p.PrivatePort+'/'+p.Type).join(', ')}</small>
      <div>
      <button onClick={()=>void act({op:c.state==='running'?'stop':'start',resource:c.id},c.name+' · '+c.id)}>{c.state==='running'?l('Стоп','Stop'):l('Запуск','Start')}</button>
      <WorkMenu icon="⋯" label={t.actions+' · '+c.name}>
      {(['restart','remove'] as const).map(op=><button key={op} disabled={op==='remove'?c.state==='running':c.state!=='running'} onClick={()=>void act({op,resource:c.id},c.name+' · '+c.id)}>{lang==='en'?op:{start:'Запуск',stop:'Стоп',restart:'Перезапуск',remove:'Удалить'}[op]}</button>)}
-     {['inspect','stats','logs','update','recreate'].map(mode=><button key={mode} disabled={mode==='recreate'&&(!!c.project||c.state==='running')||mode==='stats'&&c.state!=='running'} onClick={()=>open({mode,c})}>{lang==='en'?mode:({inspect:'Свойства',stats:'Нагрузка',logs:'Логи',update:'Изменить',recreate:'Пересоздать'} as Record<string,string>)[mode]}</button>)}
-     <button disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',c});attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button></WorkMenu></div>
+     {['inspect','stats','logs','update','recreate'].map(mode=><button key={mode} disabled={mode==='recreate'&&(!!c.project||c.state==='running')||mode==='stats'&&c.state!=='running'} onClick={()=>open({mode,id:c.id})}>{lang==='en'?mode:({inspect:'Свойства',stats:'Нагрузка',logs:'Логи',update:'Изменить',recreate:'Пересоздать'} as Record<string,string>)[mode]}</button>)}
+     <button disabled={c.state!=='running'} onClick={()=>{open({mode:'Exec',id:c.id});if(!term)attach({id:1,path:'',mode:'exec',docker:{...base,op:'exec',resource:c.id,target:shell}})}}>{l('Консоль','Exec')}</button></WorkMenu></div>
     </article>)}
    </>}
    {section===1&&<><button onClick={()=>image('pull')}>{label('pull')}</button><button onClick={()=>image('build')}>{label('build')}</button>

@@ -1,3 +1,4 @@
+import {observeFont} from './operation.ts'
 import {createPortal} from 'react-dom'
 import {adaptive} from './sync.ts'
 import {useEffect,useRef,useState,type RefObject} from 'react'
@@ -92,7 +93,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
  }
  function requestReveal(d:Doc,selection:IRange|IPosition){
   reveal.current.request(d.model,selection);setActive(d.path)
-  if(editor.current)applyReveal(editor.current)
+  if(show&&editor.current)applyReveal(editor.current)
  }
  async function editorAction(id:string){
   const instance=editor.current,model=instance?.getModel(),selection=instance?.getSelection()
@@ -187,11 +188,12 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
   }})
   const cursor=instance.onDidChangeCursorPosition(e=>setPosition(e.position))
   const blur=instance.onDidBlurEditorText(()=>autosaveRef.current())
+  const stopFont=observeFont(fontSize=>instance.updateOptions({fontSize}))
   const theme=new MutationObserver(()=>monaco.editor.setTheme(document.documentElement.dataset.theme==='dark'?'vs-dark':'vs'))
   theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']})
   monaco.editor.setTheme(document.documentElement.dataset.theme==='dark'?'vs-dark':'vs')
   const problems=monaco.editor.onDidChangeMarkers(()=>setMarkers([...docs.current.values()].flatMap(d=>monaco.editor.getModelMarkers({resource:d.model.uri})).slice(0,200)))
-  return ()=>{definitionCancel.current?.cancel();definitionCancel.current?.dispose();completionCancel.current?.cancel();completionCancel.current?.dispose();opener.dispose();for(const session of sessions.current.values())void session.stop();sessions.current.clear();spelling.current?.terminate();for(const d of docs.current.values())clearTimeout(d.draftTimer);problems.dispose();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
+  return ()=>{definitionCancel.current?.cancel();definitionCancel.current?.dispose();completionCancel.current?.cancel();completionCancel.current?.dispose();opener.dispose();for(const session of sessions.current.values())void session.stop();sessions.current.clear();spelling.current?.terminate();for(const d of docs.current.values())clearTimeout(d.draftTimer);problems.dispose();stopFont();theme.disconnect();cursor.dispose();blur.dispose();instance.dispose();for(const d of docs.current.values())d.model.dispose();docs.current.clear();dirty.current=false}
  },[])
  useEffect(()=>{
   const e=editor.current;if(!e)return
@@ -202,12 +204,12 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
    if(selected?.viewState)e.restoreViewState(selected.viewState)
   }
   if(selected)attach(selected)
-  applyReveal(e)
+  if(show)applyReveal(e)
   e.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent,ariaLabel:selected?.path??'Remote text editor'})
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
  useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
- useEffect(()=>{if(show)editor.current?.layout()},[show])
+ useEffect(()=>{if(show&&editor.current){editor.current.layout();applyReveal(editor.current)}},[show])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  // Persist descriptors only. No model content, undo/redo, arbitrary Monaco view
  // contributions or live LSP information crosses this snapshot boundary.
@@ -597,8 +599,9 @@ function ConflictView({doc,lang}:{doc:Doc,lang:'ru'|'en'}){
   const base=monaco.editor.createModel(doc.base,doc.model.getLanguageId())
   const changed=monaco.editor.createModel(remote?doc.conflict.text:doc.model.getValue(),doc.model.getLanguageId())
   const diff=monaco.editor.createDiffEditor(host.current,{automaticLayout:true,readOnly:true,originalEditable:false,minimap:{enabled:false}})
+  const stopFont=observeFont(fontSize=>diff.updateOptions({fontSize}))
   diff.setModel({original:base,modified:changed})
-  return ()=>{diff.dispose();base.dispose();changed.dispose()}
+  return ()=>{stopFont();diff.dispose();base.dispose();changed.dispose()}
  },[doc.conflict,remote,doc])
  return <div className="comparePanel"><div className="bar"><button aria-pressed={remote} onClick={()=>setRemote(true)}>{text(lang,'Исходный / Сервер','Base / Remote')}</button><button aria-pressed={!remote} onClick={()=>setRemote(false)}>{text(lang,'Исходный / Локальный','Base / Local')}</button></div><div className="editorSurface" ref={host}/></div>
 }

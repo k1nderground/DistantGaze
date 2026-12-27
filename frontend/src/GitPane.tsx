@@ -1,3 +1,5 @@
+import {Operation} from './operation.ts'
+import {useContext} from 'react'
 import {WorkMenu} from './WorkMenu.tsx'
 import {adaptive} from './sync.ts'
 import {useEffect,useMemo,useRef,useState} from 'react'
@@ -34,6 +36,7 @@ const errorLabels:Record<string,[string,string]>={
 }
 function err(lang:'ru'|'en',e:unknown){const code=e instanceof Error?e.message:String(e);return errorLabels[code]?.[lang==='ru'?0:1]??code}
 export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit}:Props){
+ const acquire=useContext(Operation)
  const t=(ru:string,en:string)=>label(lang,ru,en)
  const [repos,setRepos]=useState<GitRepo[]>([])
  const [repo,setRepo]=useState<GitRepo>()
@@ -132,13 +135,13 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  },[repo?.id,ready,remote.generation,active])
  useEffect(()=>()=>{action.current?.abort();read.current?.abort();diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort()},[])
  async function mutate(operation:Op,params:GitRequest={},explicit?:string){
-  if(busy||!ready)return
+  if(action.current||busy||!ready)return
   const newRepo=operation==='init'||operation==='clone',target=repo
   if(!newRepo&&(!target||!writable||status?.repo.id!==target.id)){setWarning(t('Нет проверенной версии репозитория. Обновите состояние.','No verified repository revision. Refresh.'));return}
   const dest=newRepo?path:target!.root,r=remote
   const describe=(explicit??operation)+'\n'+dest+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
   if(!confirm(describe))return
-  const ctrl=new AbortController();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
+  const ctrl=new AbortController();const release=acquire();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
    if(result.status)publishGit(result.status)
@@ -151,7 +154,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
    if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setMessage('');setDescription('')}setDiff(undefined);setConflict(undefined)}
    if(!result.repo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
   }catch(e){if(!target||matches(target,r))setWarning(err(lang,e))}
-  finally{if(action.current===ctrl){action.current=null;setBusy(false)}}
+  finally{release();if(action.current===ctrl){action.current=null;setBusy(false)}}
  }
  async function loadDiff(row?:GitEntry,mode=diffMode,c?:GitCommit,par=commitParent){
   if(!repo||!ready)return
@@ -219,6 +222,8 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  }
  function openEditor(){if(picked)edit(picked.path)}
  const conflictCurrent=conflict&&picked?.path===conflict.path&&repo?.id===conflict.repoID&&status?.revision===conflict.data.revision?conflict.data:undefined
+ const [visited,visit]=useState(false)
+ useEffect(()=>{if(tab==='remotes')visit(true)},[tab])
  const activeEntries=status?.entries.filter(x=>x.kind!=='ignored')??[]
  const ignores=status?.entries.filter(x=>x.kind==='ignored').length??0
  const toolButton=(title:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={fn}>{title}</button>
@@ -226,7 +231,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
   <div className="bar gitToolbar">
    <strong>Git</strong>{toolButton('↻',()=>void discover(),discovering||busy||!ready)}
    <select title={repo?.root??''} disabled={busy} aria-label={t('Репозиторий','Repository')} value={repo?.id??''} onChange={e=>{const next=repos.find(r=>r.id===e.target.value);chooseRepo(next);if(pinned)onPin(next?.root??'')}}><option value="">{t('Нет репозитория','No repository')}</option>{repos.map(r=><option key={r.id} value={r.id}>{r.root}{r.bare?' · bare':''}</option>)}</select>
-   <button aria-pressed={!!pinned} disabled={!repo} onClick={()=>onPin(pinned?'':repo!.root)}>{pinned?t('Закреплён','Pinned'):t('Следовать','Follow')}</button>
+   <button aria-pressed={!!pinned} disabled={!repo&&!pinned} onClick={()=>onPin(pinned?'':repo!.root)}>{pinned?t('Закреплён','Pinned'):t('Следовать','Follow')}</button>
    {repo&&<select aria-label={t('Ветка','Branch')} disabled={!refsReady} value={refs.refs.find(r=>r.current)?.name??''}
     onChange={event=>{const ref=refs.refs.find(r=>local(r)&&r.name===event.target.value);if(ref&&!ref.current)branchAction('checkout',ref)}}>
     <option value="" disabled>{status?.branch||'HEAD'}</option>
@@ -275,9 +280,10 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
    {tab==='remotes'&&<div className="gitList"><div className="bar">{toolButton(t('Добавить remote','Add remote'),()=>{const n=prompt('Remote','origin'),u=n&&prompt('URL');if(n&&u)void mutate('remoteAdd',{name:n,url:u})},!writable)}{toolButton('Force-with-lease',()=>remoteAction('push',undefined,true),!refsReady)}{toolButton(t('Новый тег','New tag'),()=>{const n=prompt('Tag');if(n)void mutate('tagCreate',{name:n})},!writable)}</div>
     {refs.remotes.map(r=><div className="gitListRow" key={r.name}><div><b>{r.name}{!r.safe?' ⚠':''}</b><small>{r.url}</small></div>{toolButton(t('Изменить','Edit'),()=>{const url=prompt('URL',r.url);if(url)void mutate('remoteEdit',{name:r.name,url})},!refsReady)}{toolButton(t('Удалить','Remove'),()=>void mutate('remoteRemove',{name:r.name}),!refsReady)}</div>)}
     {refs.refs.filter(r=>r.name.startsWith('refs/tags/')).map(r=><div className="gitListRow" key={r.name}><div><b>{branchName(r)}</b><small>{short(r.sha)}</small></div>{toolButton('Push tag',()=>remoteAction('tagPush',branchName(r),false,r.sha),!refsReady)}{toolButton(t('Удалить тег','Delete tag'),()=>void mutate('tagDelete',{ref:branchName(r),expectedRef:r.sha}),!refsReady)}</div>)}
-    <GitHubPane lang={lang} branch={status?.branch??''} canAdd={writable} onClone={url=>newRepo('clone',url)} onAdd={url=>{const n=prompt('Remote','origin');if(n)void mutate('remoteAdd',{name:n,url})}}/>
+
    </div>}
    </div></>:<p>{discovering?t('Поиск репозитория…','Discovering repositories…'):t('Выберите папку с Git-репозиторием, Init или Clone.','Choose a folder with a Git repository, Init or Clone.')}</p>}
+  {(visited||tab==='remotes')&&<div hidden={tab!=='remotes'} style={{overflow:'auto',maxHeight:'50%'}}>    <GitHubPane lang={lang} branch={status?.branch??''} canAdd={writable} onClone={url=>newRepo('clone',url)} onAdd={url=>{const n=prompt('Remote','origin');if(n)void mutate('remoteAdd',{name:n,url})}}/></div>}
  </div>
 }
 const colors=['#58b1a2','#ba7cdb','#f2ae6c','#749de8','#d96a85','#92ad57']

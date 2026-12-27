@@ -1,3 +1,4 @@
+import {observeFont} from './operation.ts'
 import {WorkMenu} from './WorkMenu.tsx'
 import {useEffect,useRef,useState} from 'react'
 import {Terminal} from '@xterm/xterm'
@@ -63,6 +64,10 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd}:{tab:Tab,
    return false
   })
   term.onResize(({cols,rows})=>{if(ready&&ws.readyState===1)ws.send(JSON.stringify({action:'resize',cols,rows}))})
+  const stopFont=observeFont(size=>{
+   term.options.fontSize=size
+   if(el.clientWidth>40&&el.clientHeight>32)fit.fit()
+  })
   const observer=new ResizeObserver(()=>{if(el.clientWidth>40&&el.clientHeight>32)fit.fit()})
   observer.observe(el)
   ws.onmessage=e=>{
@@ -81,7 +86,7 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd}:{tab:Tab,
    if(performance.now()<unsafeUntil||!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
    pending=path;ws.send(JSON.stringify({action:'cwd',path}))
   },find:value=>search.findNext(value)})
-  return ()=>{disposed=true;el.removeEventListener('paste',nativePaste,true);register();observer.disconnect();ws.close();term.dispose()}
+  return ()=>{disposed=true;el.removeEventListener('paste',nativePaste,true);register();stopFont();observer.disconnect();ws.close();term.dispose()}
  },[tab,remote.sid,remote.generation])
  return <div className="emulator"><div ref={root}/>{ended&&<span role="status">{t.terminalEnded}</span>}</div>
 }

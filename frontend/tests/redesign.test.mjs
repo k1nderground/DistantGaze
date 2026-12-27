@@ -19,3 +19,26 @@ test('restoration respects per-kind quotas without evicting live tabs',()=>{
   assert.equal(result[0],'live')
  }
 })
+
+import {reserve} from '../src/operation.ts'
+test('delayed Git, GitHub and Docker results survive close attempts without replay',async()=>{
+ for(const key of ['git','docker']){
+  const locks=new Map(),pending=Promise.withResolvers()
+  let calls=0
+  const run=async()=>{
+   if(locks.has(key))return
+   const release=reserve(locks,key)
+   try{calls++;return await pending.promise}finally{release()}
+  }
+  const first=run()
+  await run()
+  assert.equal(locks.has(key),true)
+  const github=reserve(locks,key)
+  pending.resolve('unknown')
+  assert.equal(await first,'unknown')
+  assert.ok(locks.has(key))
+  github()
+  assert.equal(locks.size,0)
+  assert.equal(calls,1)
+ }
+})

@@ -1,9 +1,12 @@
+import {Operation} from './operation.ts'
+import {useContext} from 'react'
 import {useEffect,useRef,useState} from 'react'
 import {api} from './api.ts'
 import {githubBinding,sameGitHubBinding} from './githubScope.ts'
 import type {GitHubState,GitHubRepo,GitHubPull} from './generated.ts'
 type Props={lang:'ru'|'en',branch:string,canAdd:boolean,onClone:(url:string)=>void,onAdd:(url:string)=>void}
 export function GitHubPane({lang,branch,canAdd,onClone,onAdd}:Props){
+ const acquire=useContext(Operation)
  const t=(ru:string,en:string)=>lang==='ru'?ru:en
  const [account,setAccount]=useState<GitHubState>()
  const accountRef=useRef<GitHubState|undefined>(undefined),selectedRef=useRef<GitHubRepo|undefined>(undefined),busyRef=useRef(false),statusEpoch=useRef(0)
@@ -35,7 +38,7 @@ export function GitHubPane({lang,branch,canAdd,onClone,onAdd}:Props){
   const v=e instanceof Error?e.message:String(e)
   return ({VAULT_LOCKED:t('Разблокируйте локальный vault на странице подключений.','Unlock the local vault on Connections.'),GITHUB_UNAUTHORIZED:t('Токен отклонён или отозван GitHub.','Token rejected or revoked by GitHub.'),GITHUB_FORBIDDEN:t('Нет разрешения токена для этого действия.','Token permissions do not authorize this action.'),GITHUB_RATE_LIMITED:t('GitHub ограничил частоту запросов.','GitHub rate limit reached.'),GITHUB_REJECTED:t('GitHub отклонил параметры или состояние объекта.','GitHub rejected parameters or resource state.'),GITHUB_UNAVAILABLE:t('GitHub API недоступен.','GitHub API unavailable.'),GITHUB_UNCERTAIN:t('Неизвестный результат. Проверьте GitHub перед повтором.','Outcome unknown. Check GitHub before retrying.'),STALE_STATE:t('Аккаунт GitHub изменился в другой панели. Обновите локальный статус.','GitHub account changed in another pane. Refresh local status.'),INPUT_INVALID:t('Проверьте параметры.','Check parameters.') } as Record<string,string>)[v]??v
  }
- async function perform(fn:()=>Promise<void>){if(busyRef.current)return;busyRef.current=true;statusEpoch.current++;setBusy(true);setError('');try{await fn()}catch(e){setError(code(e))}finally{busyRef.current=false;setBusy(false)}}
+ async function perform(fn:()=>Promise<void>){if(busyRef.current)return;const release=acquire();busyRef.current=true;statusEpoch.current++;setBusy(true);setError('');try{await fn()}catch(e){setError(code(e))}finally{release();busyRef.current=false;setBusy(false)}}
  function pick(r:GitHubRepo){selectedRef.current=r;setSelected(r);setPulls([]);setPullPage(1);setPullNext(0);setBase(r.defaultBranch||'main');setHead(branch)}
  async function loadRepos(n:number){const expected=binding();await perform(async()=>{const result=await api.githubRepos({page:n,...expected});if(sameGitHubBinding(expected,accountRef.current)){setRepos(result.items);setPage(n);setNext(result.nextPage)}})}
  async function loadPulls(n:number){

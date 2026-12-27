@@ -87,3 +87,4 @@
  .gitPane :is(.gitChanges,.gitHistory){grid-template-columns:100%;grid-template-rows:45% 55%}
  .gitPane :is(.gitFiles,.gitHistoryList){border-right:none;border-bottom:1px solid var(--border)}
 }
+.execHost{display:flex;flex:1;min-height:0;flex-direction:column}

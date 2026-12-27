@@ -1,3 +1,4 @@
+import {Operation,reserve} from './operation.ts'
 import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
 import {restoredIds,homeTool,limits} from './toolTabs.ts'
 import {useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
@@ -54,6 +55,13 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const [gitStatus,setGitStatus]=useState<GitStatus>()
  const [browsers,tabs]=useState<string[]>([])
  const links=useContext(AppLinks)
+ const leases=useRef(new Map<string,number>())
+ const [locked,setLocked]=useState<string[]>([])
+ function acquire(id:string){
+  const release=reserve(leases.current,id)
+  setLocked([...leases.current.keys()])
+  return ()=>{release();setLocked([...leases.current.keys()])}
+ }
  const [gits,repos]=useState<string[]>([])
  const [problemHost,problems]=useState<HTMLDivElement|null>(null)
  const head=useRef<HTMLDivElement>(null)
@@ -310,7 +318,8 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  function drop(files:FileList,dir:string,source?:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(source===remote.sid&&picked.length)batch('move',picked,dir)}
  const target=one?.type==='directory'?one.path:path
  const L=(ru:string,en:string)=>lang==='ru'?ru:en
- const unavailable=!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
+ const obscured=tool==='logs'||tool==='monitor'||focus==='terminal'||collapsed==='left'
+ const unavailable=obscured?L('Сначала покажите проводник','Show Explorer first'):!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
  const needsSelection=unavailable||(!picked.length?t.select:undefined),needsFile=unavailable||(!one||one.type!=='file'||picked.length!==1?t.select:undefined)
  const section=['editor','logs','monitor'].includes(tool)
  useEffect(()=>{if(!section)lastHome.current=tool},[tool,section])
@@ -318,6 +327,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   if(!active)workspaceRoot.current?.querySelectorAll<HTMLElement>('.workMenu:popover-open').forEach(el=>el.hidePopover())
  },[active])
  function closeTool(kind:LayoutTool['kind'],id:string){
+  if(leases.current.has(id))return
   const remaining=(snapshotValue.tools??[]).filter(item=>item.id!==id)
   const remove={git:repos,docker:setDockers,browser:tabs}[kind]
   remove(old=>old.filter(key=>key!==id))
@@ -367,7 +377,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   {id:'unzip',group:t.files,label:t.extract,run:()=>create('extract'),disabled:needsFile||(one&&ext(one.name)!=='zip'?t.zipOnly:undefined)},
   {id:'undo',group:t.files,label:t.undo,run:()=>simple('undo'),disabled:unavailable||(!history.undo?t.none:undefined)},
   {id:'redo',group:t.files,label:t.redo,run:()=>simple('redo'),disabled:unavailable||(!history.redo?t.none:undefined)},
-  {id:'terminal',group:t.terminal,label:t.here,run:()=>terminal(target),disabled:unavailable},
+  {id:'terminal',group:t.terminal,label:t.here,run:()=>terminal(target),disabled:unavailable||(focus==='explorer'||collapsed==='bottom'?t.terminal:undefined)},
   {id:'save-workspace',group:L('Пространство','Workspace'),label:L('Сохранить пространство','Save workspace'),run:()=>void persistSnapshot(true),disabled:unavailable||(snapshotConflict?t.CONFLICT:undefined)},
   {id:'normal',group:L('Пространство','Workspace'),label:t.normal,run:()=>{setFocus('');collapse('')}},
   {id:'maximize-explorer',group:L('Пространство','Workspace'),label:t.maximize+' · '+t.explorer,run:()=>{setFocus('explorer');collapse('')}},
@@ -504,16 +514,16 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
        <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
       </WorkMenu>
       {gits.map((id,i)=><span key={id}><button title={toolMeta[id]?.project||path} aria-pressed={tool==='git-'+id} onClick={()=>setTool(`git-${id}`)}>Git · {toolMeta[id]?.project?.split('/').pop()||i+1}</button>
-       <button aria-label={t.close+' Git '+(i+1)} onClick={()=>closeTool('git',id)}>×</button></span>)}
-      {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker · {toolMeta[id]?.project||toolMeta[id]?.context||i+1}</button><button aria-label={t.close+' Docker '+(i+1)} onClick={()=>closeTool('docker',id)}>×</button></span>)}
+       <button disabled={locked.includes(id)} aria-label={t.close+' Git '+(i+1)} onClick={()=>closeTool('git',id)}>×</button></span>)}
+      {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker · {toolMeta[id]?.project||toolMeta[id]?.context||i+1}</button><button disabled={locked.includes(id)} aria-label={t.close+' Docker '+(i+1)} onClick={()=>closeTool('docker',id)}>×</button></span>)}
       {browsers.map((id,i)=><button key={id} aria-pressed={tool==='browser-'+id} onClick={()=>setTool(`browser-${id}`)}>Chrome · {toolMeta[id]?.profile||i+1}</button>)}
       {!gits.length&&!dockers.length&&!browsers.length&&<small>{L('Инструменты','Tools')} · Git / Docker / Chrome</small>}
      </div>
      <MonitorPane remote={remote} lang={lang} show={tool==='monitor'} active={active}/>
      <TunnelsPane remote={remote} profile={profile} lang={lang} show={tool==='tunnels'} active={active}/>
      {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>closeTool('browser',id)}/>)}
-     {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} restored={toolMeta[id]} onSnapshot={(context,project)=>toolSnapshot({id,kind:'docker',context,project})} show={tool==='docker-'+id} active={active}/>)}
-     {gits.map(id=><GitPane key={id} remote={remote} path={path} lang={lang} show={tool==='git-'+id} active={active&&tool==='git-'+id} pinned={toolMeta[id]?.project??''} onPin={project=>toolSnapshot({id,kind:'git',project})} onStatus={v=>{if(tool==='git-'+id)setGitStatus(v)}} edit={edit}/>)}
+     {dockers.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><DockerPane {...{remote,lang,edit}} restored={toolMeta[id]} onSnapshot={(context,project)=>toolSnapshot({id,kind:'docker',context,project})} show={tool==='docker-'+id} active={active}/></Operation.Provider>)}
+     {gits.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><GitPane remote={remote} path={path} lang={lang} show={tool==='git-'+id} active={active&&tool==='git-'+id} pinned={toolMeta[id]?.project??''} onPin={project=>toolSnapshot({id,kind:'git',project})} onStatus={v=>{if(tool==='git-'+id)setGitStatus(v)}} edit={edit}/></Operation.Provider>)}
      <Editor problemHost={problemHost} revealEditor={()=>showTool('editor')} track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
      {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool.startsWith('git-')||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
