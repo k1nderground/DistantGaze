@@ -151,7 +151,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
  await until('Explorer',ready)
  assert.deepEqual(runtimeErrors,[],'cold start through live workspace')
  const press=async(key,modifiers=0)=>{
-  for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,modifiers,code:key==='P'?'KeyP':key,windowsVirtualKeyCode:({P:80,Escape:27,ArrowUp:38,ArrowDown:40})[key]})
+  for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,modifiers,code:key==='P'?'KeyP':key===' '?'Space':key,windowsVirtualKeyCode:({' ':32,P:80,Escape:27,ArrowUp:38,ArrowDown:40})[key]})
  }
  for(const toggle of [false,true]){
   await js("document.querySelector('.inventory').focus()")
@@ -182,6 +182,15 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   assert.ok(await js("document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.matches('.fileRow[data-cursor=true]')"))
   await press('ArrowUp',8)
   await until('selection contracts',()=>js("document.querySelectorAll('.fileRow[aria-selected=true]').length===1"))
+  for(const modifier of [2,4]){
+   await press('ArrowDown',modifier)
+   await press('ArrowDown',modifier)
+   await until('cursor moves without selection',()=>js("document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))===document.querySelectorAll('.fileRow')[2]&&document.querySelectorAll('.fileRow[aria-selected=true]').length===1"))
+   await press(' ')
+   await until('Space selects nonadjacent paths',()=>js("[...document.querySelectorAll('.fileRow')].filter(row=>row.ariaSelected==='true').map(row=>[...document.querySelectorAll('.fileRow')].indexOf(row)).join(',')==='0,2'"))
+   await press('ArrowUp')
+   await press('ArrowUp')
+  }
   await click('[data-actions=explorer]')
   await until('Explorer action focused',()=>js("document.activeElement.matches('.popup button')"))
   assert.ok(await js("(()=>{const b=document.querySelector('.popup').getBoundingClientRect();const a=document.querySelector('[data-actions=explorer]').getBoundingClientRect();return b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight&&Math.abs(b.left-Math.max(4,Math.min(a.left,innerWidth-b.width-5)))<=2&&Math.abs(b.top-Math.max(4,Math.min(a.bottom,innerHeight-b.height-5)))<=2})()"))

@@ -342,7 +342,10 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   if((e.target as HTMLElement).closest('input,select,textarea,button,.workMenu')||busy||loading||!ready||!path)return
   const k=e.key.toLowerCase()
   if(k==='escape'){setMenu(undefined);return}
-  if(e.ctrlKey||e.metaKey){
+  const arrow=k==='arrowdown'||k==='arrowup'
+  const primary=e.ctrlKey||e.metaKey
+  if(arrow&&(e.altKey||e.target!==viewport.current))return
+  if(primary&&!arrow){
    if(k==='a')setSelected(rows.map(v=>v.path))
    else if(k==='v')paste()
    else if(k==='z'||k==='y')simple(k==='y'||e.shiftKey?'redo':'undo')
@@ -354,13 +357,15 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   }else if(one&&k==='f2')create('move')
   else if(one&&k==='delete')batch('trash',picked)
   else if(k==='enter'&&(currentIndex>=0||one))open(rows[currentIndex]??one)
-  else if(k==='arrowdown'||k==='arrowup'){
+  else if(arrow){
    if(!rows.length)return
    const i=Math.max(0,Math.min(rows.length-1,currentIndex+(k==='arrowdown'?1:-1)))
    const next=rows[i].path
-   if(!e.shiftKey||currentIndex<0)anchor.current=next
+   if(!primary||e.shiftKey){
+    if(!e.shiftKey||currentIndex<0)anchor.current=next
+    setSelected(selectionRange(rows,anchor.current,i))
+   }
    point(next)
-   setSelected(selectionRange(rows,anchor.current,i))
    const y=Math.floor(i/cols)*height
    if(viewport.current&&(y<scroll||y+height>scroll+bounds[1]))viewport.current.scrollTop=y
   }else return
