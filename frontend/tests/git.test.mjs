@@ -87,3 +87,18 @@ test('delayed write and unscoped init/clone snapshot cannot replace newer siblin
  wrongRepo.finish()
  assert.equal(currentGit(r,repo),current)
 })
+
+import {saveDraft,clearDraft} from '../src/gitDrafts.ts'
+test('Follow Explorer keeps independent bounded drafts and clears only the submitted edit',()=>{
+ const a={message:' A ',description:'line 1\nline 2\n'}
+ const b={message:'B',description:''}
+ let drafts=saveDraft(new Map(),'A',a)
+ drafts=saveDraft(drafts,'B',b)
+ assert.equal(drafts.get('A'),a)
+ assert.deepEqual([...clearDraft(drafts,'A',a)],[['B',b]])
+ drafts=saveDraft(drafts,'A',{...a,message:'edited'})
+ assert.equal(clearDraft(drafts,'A',a).get('A').message,'edited')
+ for(let i=0;i<15;i++)drafts=saveDraft(drafts,String(i),b)
+ assert.equal(drafts.size,16)
+ assert.ok(!drafts.has('B')&&drafts.has('A'))
+})

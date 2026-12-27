@@ -1,3 +1,4 @@
+import {clearDraft,saveDraft,type CommitDraft} from './gitDrafts.ts'
 import {Icon} from './Icon.tsx'
 import {useTabList} from './tabList.ts'
 import {Operation} from './operation.ts'
@@ -59,7 +60,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const [diff,setDiff]=useState<GitDiff>()
  const [diffMode,setDiffMode]=useState<'worktree'|'index'>('worktree')
  const [split,setSplit]=useState(false)
- const [draft,setDraft]=useState({key:'',message:'',description:''})
+ const [drafts,setDrafts]=useState(()=>new Map<string,CommitDraft>())
  const [commits,setCommits]=useState<GitCommit[]>([])
  const [more,setMore]=useState(false)
  const [historyRevision,setHistoryRevision]=useState('')
@@ -75,7 +76,9 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const labels={changes:t('Изменения','Changes'),history:t('История','History'),graph:t('Граф','Graph'),branches:t('Ветки','Branches'),stashes:t('Стэши','Stashes'),remotes:t('Remotes / Теги','Remotes / tags')}
  const staged=status?.entries.filter(x=>x.kind!=='ignored'&&x.kind!=='untracked'&&x.index!=='.').length??0
  const scopeKey=repo?remote.sid+'\x00'+remote.generation+'\x00'+repo.id:''
- const {message,description}=draft.key===scopeKey?draft:{message:'',description:''}
+ const submitted=drafts.get(scopeKey)
+ const {message,description}=submitted??{message:'',description:''}
+ function changeDraft(value:CommitDraft){setDrafts(old=>saveDraft(old,scopeKey,value))}
  const known=ready&&!discovering&&!!repo&&verified===scopeKey&&status?.repo.id===repo.id&&currentGit(remote,repo.id)===status
  const writable=known&&!busy&&!!status?.mutationReady&&!repo.bare
  const refsReady=writable&&refs.revision===status?.revision
@@ -161,7 +164,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
    if(result.repo){setRepos([result.repo]);chooseRepo(result.repo);if(pinned)onPin(result.repo.root)}
 
    if(result.code!=='OK')setWarning(err(lang,result.code)+(result.exit>0?' · '+t('Проверьте состояние перед повтором','Reconcile status before retrying'):''))
-   if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setDraft({key:scopeKey,message:'',description:''})}setDiff(undefined);setConflict(undefined)}
+   if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setDrafts(old=>clearDraft(old,scopeKey,submitted))}setDiff(undefined);setConflict(undefined)}
    if(!newRepo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
    }catch(e){
    setOutcome('git · '+operation+' · '+dest+' · '+err(lang,e)+' · '+t('Проверьте результат перед повтором','Verify outcome before retrying'))
@@ -280,7 +283,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
       {row.index!=='.'&&row.kind!=='untracked'&&row.kind!=='conflict'&&<button disabled={!writable} aria-label={t('Убрать из индекса','unstage')+' '+row.path} onClick={()=>void mutate('unstage',{path:row.path})}>−</button>}
       {row.worktree!=='.'&&<button disabled={!writable} aria-label={t('Индексировать','stage')+' '+row.path} onClick={()=>void mutate('stage',{path:row.path})}>+</button>}
      </div>)}
-     {!repo.bare&&<div className="gitCommit"><small>{status?.author||t('Git identity не задана','Git identity not configured')}</small><input aria-label={t('Сообщение коммита','Commit summary')} placeholder={t('Сообщение','Summary')} value={message} onChange={e=>setDraft({key:scopeKey,message:e.target.value,description})}/><textarea aria-label={t('Описание','Description')} placeholder={t('Описание','Description')} value={description} onChange={e=>setDraft({key:scopeKey,message,description:e.target.value})}/><div className="bar">{toolButton('Commit',()=>void mutate('commit',{message,description}),!writable||!message.trim()||staged===0)}{toolButton('Amend',()=>void mutate('amend',{message,description}),!writable||!message.trim())}{toolButton('Empty',()=>void mutate('commit',{message,description,mode:'allow-empty'}),!writable||!message.trim())}</div></div>}
+     {!repo.bare&&<div className="gitCommit"><small>{status?.author||t('Git identity не задана','Git identity not configured')}</small><input aria-label={t('Сообщение коммита','Commit summary')} placeholder={t('Сообщение','Summary')} value={message} onChange={e=>changeDraft({message:e.target.value,description})}/><textarea aria-label={t('Описание','Description')} placeholder={t('Описание','Description')} value={description} onChange={e=>changeDraft({message,description:e.target.value})}/><div className="bar">{toolButton('Commit',()=>void mutate('commit',{message,description}),!writable||!message.trim()||staged===0)}{toolButton('Amend',()=>void mutate('amend',{message,description}),!writable||!message.trim())}{toolButton('Empty',()=>void mutate('commit',{message,description,mode:'allow-empty'}),!writable||!message.trim())}</div></div>}
     </div>
     <div className="gitDetail">{picked?<><div className="bar"><b title={picked.path}>{name(picked.path)}</b>{toolButton(t('Редактор','Editor'),openEditor,!ready)}{toolButton('Worktree',()=>{setDiffMode('worktree');void loadDiff(picked,'worktree')},picked.kind==='untracked'||picked.kind==='conflict')}{toolButton('Index',()=>{setDiffMode('index');void loadDiff(picked,'index')},picked.kind==='untracked'||picked.kind==='conflict')}{toolButton(t('Восстановить','Restore'),()=>void mutate('restorePath',{path:picked.path},t('Отбросить незакоммиченные правки рабочего файла (индекс сохранится)','Discard working file edits (index retained)')+' · '+picked.path),!writable||picked.kind==='untracked'||diffMode!=='worktree'||diff?.revision!==status?.revision)}</div>
      {conflictCurrent?<div className="gitConflictView">{(['base','ours','theirs'] as const).map(key=><div key={key}><b>{key}{conflictCurrent.operation==='rebase'&&key!=='base'?(key==='ours'?' · upstream':' · replayed commit'):''}</b>{key!=='base'&&toolButton(t('Выбрать','Choose'),()=>void mutate('resolveConflict',{path:picked.path,mode:key}),!writable)}<pre>{conflictCurrent[key]??t('Недоступно','Unavailable')}</pre></div>)}{toolButton(t('Пометить решённым (stage)','Mark resolved (stage)'),()=>void mutate('stage',{path:picked.path}),!writable)}</div>:diff?<DiffView {...{diff,split,setSplit,lang}} partialAction={writable?(id,line)=>hunkAction(id,line):undefined}/>:<p>{t('Откройте файл в редакторе или добавьте в индекс.','Open file in editor or stage it.')}</p>}</>:<p>{t('Выберите изменённый файл','Select a changed file')}</p>}</div>
