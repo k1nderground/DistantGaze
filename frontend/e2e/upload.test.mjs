@@ -56,7 +56,7 @@ function protocol(child){
 }
 
 // Executed only in the disposable local Core's authenticated origin.
-async function connect({config,key,pins}){
+async function connect({config,key,pins,count=0}){
  const {csrf}=(await (await fetch('/api/v1/auth/session')).json()).data
  async function api(path,body){
   const r=await fetch('/api/v1/'+path,{method:body?'POST':'GET',redirect:'error',
@@ -64,7 +64,7 @@ async function connect({config,key,pins}){
   if(!r.ok)throw Error(path)
   return (await r.json()).data
  }
- if((await api('profiles')).items.length)throw Error('requires empty Core')
+ if((await api('profiles')).items.length!==count)throw Error('requires empty Core')
  const credential={key,password:'',passphrase:''}
  const p=await api('profiles',{config,remember:false,expectedRevision:0,credential})
  const {sid}=await api('profiles/'+p.id+'/connect',{expectedRevision:p.revision,credential})
@@ -81,7 +81,8 @@ async function connect({config,key,pins}){
  return false
 }
 
-test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process.env.DG_E092!=='1',timeout:120000},async t=>{
+const redesign=process.env.DG_E11==='1'
+test('E11 workspace and E09.2 palette focus and native input + file drag to OpenSSH',{skip:!redesign&&process.env.DG_E092!=='1',timeout:redesign?360000:120000},async t=>{
  const {DG_CHROMIUM,DG_CORE_URL,DG_SSH_PORT_ONE}=process.env
  if(!DG_CHROMIUM||!/^http:\/\/127\.0\.0\.1:\d+\/#[-_A-Za-z0-9]{43}$/.test(DG_CORE_URL))throw Error('Missing local Core or Chromium')
  const port=Number(DG_SSH_PORT_ONE)
@@ -101,7 +102,7 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
  const known=join(tmp,'known_hosts')
  writeFileSync(known,'[127.0.0.1]:'+port+' '+type+' '+data+'\n')
  const ssh=cmd=>execFileSync('ssh',['-F','/dev/null','-p',String(port),'-i',keyPath,'-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','GlobalKnownHostsFile=/dev/null','-o','UserKnownHostsFile='+known,username+'@127.0.0.1',cmd],{encoding:'utf8',timeout:5000})
- const files=['drop.bin','input.bin']
+ const files=process.env.DG_E092==='1'?['drop.bin','input.bin']:[]
  let created=false,child
  t.after(async()=>{
   try{
@@ -112,12 +113,13 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
     try{await done}finally{clearTimeout(timer)}
    }
   }finally{
-   try{if(created)ssh('rm -f -- '+files.map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
+   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git && ':'')+'rm -f -- '+[...files,'note.txt'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
    finally{rmSync(tmp,{recursive:true,force:true})}
   }
  })
  ssh('mkdir -m 700 -- '+dir)
  created=true
+ if(redesign)ssh("cd "+dir+" && git init -q --template= && echo demo >note.txt")
  child=spawn(DG_CHROMIUM,['--user-data-dir='+join(tmp,'profile'),'--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-pipe','--window-size=1440,960'],{stdio:['ignore','ignore','ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:tmp}})
  await once(child,'spawn')
  const {attach,send,js}=protocol(child)
@@ -143,7 +145,7 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
   if(toggle)await press('P',10);else await press('Escape')
   await until('focus restored',()=>js("!document.querySelector('.commandPalette[open]')&&document.activeElement.matches('.inventory')"))
  }
- if(process.env.DG_E11==='1'){
+ if(redesign){
   const click=selector=>js('document.querySelector('+JSON.stringify(selector)+').click();true')
   const add='.toolStrip > button[popovertarget]'
   const menu='.toolStrip .workMenu:popover-open'
@@ -152,7 +154,21 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
    await until('tool menu focus',()=>js("document.activeElement.matches('.toolStrip .workMenu button')"))
    assert.deepEqual(await js(`[...document.querySelectorAll('${menu} button')].map(b=>b.textContent)`),['Git','Docker','Chrome'])
   }
-  assert.equal(await js("document.querySelectorAll('.gitPane,.dockerPane,.browserPane').length"),0)
+  assert.equal(await js("document.querySelectorAll('.gitPane,.dockerPane,.remoteChrome').length"),0)
+  await until('Git decorations before Git tab',()=>js("!!document.querySelector('.fileRow .gitDecoration')"))
+  await click('[data-actions=explorer]')
+  await until('Explorer action focused',()=>js("document.activeElement.matches('.popup button')"))
+  assert.ok(await js("(()=>{const b=document.querySelector('.popup').getBoundingClientRect();return b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight})()"))
+  await press('Escape')
+  await until('Explorer focus restored',()=>js("!document.querySelector('.popup')&&document.activeElement.matches('[data-actions=explorer]')"))
+  await click('.fileRow[title$="/note.txt"]')
+  for(const n of [3,4]){
+   await click('.studioRail button:nth-of-type('+n+')')
+   await press('P',10)
+   await until('hidden targets blocked',()=>js("['trash','delete','terminal','upload'].every(id=>document.querySelector('.commandPalette[open] [data-action='+id+']')?.getAttribute('aria-disabled')==='true')"))
+   await press('Escape')
+   await click('.studioRail button')
+  }
   await openMenu()
   await press('Escape')
   await until('return focus to plus',()=>js(`document.activeElement.matches('${add}')`))
@@ -161,28 +177,62 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
    await click(menu+' button')
    await until('independent Git view',()=>js(`document.querySelectorAll('.gitPane').length===${n}&&document.querySelectorAll('.gitPane:not([hidden])').length===1`))
   }
-  await click('.toolStrip span button')
+  const {delayedStage}=await import('./studio.mjs')
+  await delayedStage({js,until})
+  assert.equal(ssh('cd '+dir+' && git diff --cached --name-only').trim(),'note.txt')
+  await js("document.querySelector('.toolStrip [aria-selected=true]').focus();true")
+  for(const [key,index] of [['Home',0],['ArrowRight',1],['End',1],['ArrowLeft',0]]){
+   await send('Input.dispatchKeyEvent',{type:'rawKeyDown',key,code:key})
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key})
+   await until(key,()=>js(`document.activeElement===document.querySelectorAll('.toolStrip [role=tab]')[${index}]&&document.activeElement.getAttribute('aria-selected')==='true'`))
+  }
+  await js("document.querySelector('.fileRow[title$=\"/note.txt\"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));true")
   await click('.studioRail button:nth-of-type(2)')
   await until('editor',()=>js("!!document.querySelector('.work[data-page=editor] .remoteEditor:not([hidden])')"))
   await click('.studioRail button')
-  await until('restore active Git tab',()=>js("document.querySelector('.toolStrip span button').getAttribute('aria-pressed')==='true'"))
-  for(const width of [1024,1440]){
-   await send('Emulation.setDeviceMetricsOverride',{width,height:768,deviceScaleFactor:1,mobile:false})
-   for(const scale of [100,125,150]){
-    await js(`document.documentElement.style.fontSize='${scale}%';true`)
-    assert.ok(await js(`(()=>{
-     const box=s=>document.querySelector(s).getBoundingClientRect()
-     const left=box('.explorerPane'),right=box('.inspector'),bottom=box('.console'),rail=box('.studioRail')
-     return left.width>0&&right.width>0&&bottom.height>0&&left.right<=right.left+1&&right.bottom<=bottom.top+1&&right.right<=rail.left+1&&rail.right<=innerWidth+1
-    })()`))
-   }
-  }
-  await js("document.documentElement.style.removeProperty('font-size');true")
-  await send('Emulation.clearDeviceMetricsOverride')
+  await until('restore active Git tab',()=>js("document.querySelector('.toolStrip span button').getAttribute('aria-selected')==='true'"))
+  await until('open file',()=>js("!!document.querySelector('.editorTabs [role=tab]')"))
+  assert.equal(await js("document.querySelectorAll('.xterm,.remoteChrome canvas').length"),0)
+  await click('.console button[popovertarget]')
+  await until('terminal menu',()=>js("!!document.querySelector('.console .workMenu:popover-open')"))
+  await js("(()=>{const m=document.querySelector('.console select');m.value='';m.dispatchEvent(new Event('change',{bubbles:true}));m.closest('.workMenu').hidePopover()})()")
+  await click('.console .startTerm')
+  await until('PTY ready',()=>js("!!document.querySelector('.console .xterm-rows')?.textContent.trim()"))
+  await js("window.shellNode=document.querySelector('.console .xterm');true")
+  const {matrix,execContinuity}=await import('./studio.mjs')
+  await matrix({send,js,click,until})
   for(let n=1;n>=0;n--){
    await click('.toolStrip span button+button')
    await until('Git tab close',()=>js(`document.querySelectorAll('.gitPane').length===${n}`))
   }
+  await openMenu()
+  await click(menu+' button:nth-child(3)')
+  await until('real Chrome pane',()=>js("!!document.querySelector('.remoteChrome:not([hidden])')"))
+  assert.equal(await js("document.querySelectorAll('.remoteChrome canvas').length"),0)
+  await until('Chrome idle',()=>js("!!document.querySelector('.remoteChrome .bar button:last-of-type:enabled')"))
+  await click('.remoteChrome .bar button:last-of-type')
+  await until('Chrome closed',()=>js("!document.querySelector('.remoteChrome')"))
+  if(process.env.DG_E11_EXEC==='1'){
+   await openMenu()
+   await click(menu+' button:nth-child(2)')
+   await execContinuity({send,js,click,until})
+  }
+  const other={...config,name:name+'-second',startingPath:'/home/'+username}
+  assert.ok(await js('('+connect.toString()+')('+JSON.stringify({config:other,key,pins,count:1})+')'))
+  await until('two server tabs',()=>js("document.querySelectorAll('.ssh .tabs [role=tab]').length===2"))
+  await js(`[...document.querySelectorAll('.ssh .tabs [role=tab]')].find(b=>b.textContent.startsWith('${other.name}')).click();true`)
+  await until('isolated second workspace',()=>js(`[...document.querySelectorAll('.work')].some(w=>w.offsetWidth&&w.querySelector('.explorerPane input').value==='${other.startingPath}'&&!w.querySelector('.xterm,.editorTabs [role=tab],.remoteChrome'))`))
+  await js(`[...document.querySelectorAll('.ssh .tabs [role=tab]')].find(b=>b.textContent.startsWith('${name} ·')).click();true`)
+  await until('first PTY retained',()=>js("window.shellNode.isConnected&&window.shellNode.offsetWidth>0"))
+  await js(`(()=>{
+   const original=window.confirm
+   try{
+    window.confirm=()=>false
+    document.querySelector('.ssh .tabs [aria-selected=true]+button').click()
+   }finally{window.confirm=original}
+  })()`)
+  assert.ok(await js("window.shellNode.isConnected&&document.querySelectorAll('.ssh .tabs [role=tab]').length===2"))
+
  }
  for(const file of files){
   await until('destination',ready)
