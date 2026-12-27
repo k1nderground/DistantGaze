@@ -66,8 +66,8 @@ export async function execContinuity({send,js,click,until}){
 
 // Hold delivery of the actual stage response in the disposable renderer.
 // Forward all sends immediately. Never print or return protocol frames.
-export async function delayedStage({js,until}){
- const row='.gitPane:not([hidden]) .gitRow'
+export async function delayedStage({js,until,dir}){
+ const row='.gitPane:not([hidden]) .gitRow:has(button[title$="note.txt"])'
  await until('stage ready',()=>js(`!!document.querySelector('${row} button:nth-child(2):enabled')`))
  await js(`(()=>{
   const send=WebSocket.prototype.send,ask=window.confirm
@@ -96,10 +96,24 @@ export async function delayedStage({js,until}){
  await until('stage response pending',()=>js('!!window.receivedStage?.()'))
  assert.ok(await js(`(()=>{
   const close=document.querySelector('.toolStrip [aria-selected=true]+button')
-  close.click()
+  const server=document.querySelector('.ssh .tabs [aria-selected=true]+button')
+  const rail=document.querySelector('.studioRail button:last-child')
+  if(!server.disabled||!rail.disabled)return false
+  server.click();rail.click();close.click()
   return close.disabled&&close.isConnected&&window.stageCalls===1
  })()`))
+ const navigate=path=>js(`(()=>{
+  const el=document.querySelector('.explorerPane .bar input')
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(path)})
+  el.dispatchEvent(new Event('input',{bubbles:true}))
+  el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+ })()`)
+ await navigate(dir+'/repo-b')
+ await until('Explorer B',()=>js("document.querySelector('.crumbs').textContent.includes('repo-b')"))
  await js('window.releaseStage();true')
  await until('actual stage result',()=>js("document.querySelector('.gitPane:not([hidden])').textContent.includes('git · stage')&&!document.querySelector('.toolStrip [aria-selected=true]+button').disabled"))
  assert.equal(await js('window.stageCalls'),1)
+ await until('follow B after A settles',()=>js(`document.querySelector('.gitPane:not([hidden]) .gitToolbar select').title===${JSON.stringify(dir+'/repo-b')}`))
+ await navigate(dir)
+ await until('back to A',()=>js("!!document.querySelector('.fileRow[title$=\"/note.txt\"]')"))
 }

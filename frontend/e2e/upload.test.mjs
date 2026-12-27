@@ -114,13 +114,13 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
     try{await done}finally{clearTimeout(timer)}
    }
   }finally{
-   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git && ':'')+'rm -f -- '+[...files,'note.txt'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
+   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git '+dir+'/repo-b && ':'')+'rm -f -- '+[...files,'note.txt'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
    finally{rmSync(tmp,{recursive:true,force:true})}
   }
  })
  ssh('mkdir -m 700 -- '+dir)
  created=true
- if(redesign)ssh("cd "+dir+" && git init -q --template= && echo demo >note.txt")
+ if(redesign)ssh("cd "+dir+" && git init -q --template= && git init -q --template= repo-b && echo demo >note.txt")
  child=spawn(DG_CHROMIUM,['--user-data-dir='+join(tmp,'profile'),'--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-pipe','--window-size=1440,960'],{stdio:['ignore','ignore','ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:tmp}})
  await once(child,'spawn')
  const {attach,send,js,runtimeErrors}=protocol(child)
@@ -184,7 +184,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
    await until('independent Git view',()=>js(`document.querySelectorAll('.gitPane').length===${n}&&document.querySelectorAll('.gitPane:not([hidden])').length===1`))
   }
   const {delayedStage}=await import('./studio.mjs')
-  await delayedStage({js,until})
+  await delayedStage({js,until,dir})
   assert.equal(ssh('cd '+dir+' && git diff --cached --name-only').trim(),'note.txt')
   await js("document.querySelector('.toolStrip [aria-selected=true]').focus();true")
   for(const [key,index] of [['Home',0],['ArrowRight',1],['End',1],['ArrowLeft',0]]){

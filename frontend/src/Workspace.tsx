@@ -26,11 +26,11 @@ import {Logs,Agent} from './Audit.tsx'
 
 const initial:Layout={schemaVersion:3,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
 type Tool='properties'|'preview'|'transfers'|'bin'|'editor'|'git'|`git-${string}`|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`
-type Props={density:'comfortable'|'compact',profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
+type Props={reserveServer:()=>()=>void,density:'comfortable'|'compact',profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'
 const stamp=(n:number,lang:string)=>new Date(n*1000).toLocaleString(lang)
-export function Workspace({density,profile,remote,active,lang,disconnect,disconnected,onDocs}:Props){
+export function Workspace({reserveServer,density,profile,remote,active,lang,disconnect,disconnected,onDocs}:Props){
  const t=words(lang)
  const [layout,setLayout]=useState(initial)
  const [loaded,setLoaded]=useState(false),[pendingSnapshot,setPendingSnapshot]=useState<Layout>(),[restoring,setRestoring]=useState(false),[snapshotConflict,setSnapshotConflict]=useState(false),[snapshotPaused,setSnapshotPaused]=useState(false)
@@ -61,9 +61,9 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const leases=useRef(new Map<string,number>())
  const [locked,setLocked]=useState<string[]>([])
  function acquire(id:string){
-  const release=reserve(leases.current,id)
+  const unlock=reserveServer(),release=reserve(leases.current,id)
   setLocked([...leases.current.keys()])
-  return ()=>{release();setLocked([...leases.current.keys()])}
+  return ()=>{unlock();release();setLocked([...leases.current.keys()])}
  }
  const [gits,repos]=useState<string[]>([])
  const [problemHost,problems]=useState<HTMLDivElement|null>(null)

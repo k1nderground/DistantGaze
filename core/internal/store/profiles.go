@@ -146,11 +146,7 @@ func (s *Store) Purge() error {
 	return tx.Commit()
 }
 func (s *Store) Workspace(id string, width int, closeTab bool) error {
-	if closeTab {
-		_, e := s.Exec("DELETE FROM workspaces WHERE profile_id=?", id)
-		return e
-	}
-	if width < 20 || width > 80 {
+	if !closeTab && (width < 20 || width > 80) {
 		return ErrInput
 	}
 	tx, e := s.Begin()
@@ -158,6 +154,26 @@ func (s *Store) Workspace(id string, width int, closeTab bool) error {
 		return e
 	}
 	defer tx.Rollback()
+	if closeTab {
+		var active, position int
+		err := tx.QueryRow("DELETE FROM workspaces WHERE profile_id=? RETURNING active,position", id).Scan(&active, &position)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if active != 0 {
+			// Prefer the next tab, falling back to the previous one at the end.
+			_, err = tx.Exec(`UPDATE workspaces SET active=1 WHERE profile_id=(
+				SELECT profile_id FROM workspaces ORDER BY position < ?, abs(position - ?) LIMIT 1
+			)`, position, position)
+			if err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
 	if _, e = tx.Exec("UPDATE workspaces SET active=0"); e != nil {
 		return e
 	}

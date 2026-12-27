@@ -1,3 +1,4 @@
+import {reserve} from './operation.ts'
 import {useTabList} from './tabList.ts'
 import {Workspace} from './Workspace.tsx'
 import {useEffect,useRef,useState} from 'react'
@@ -21,6 +22,13 @@ export function Connections({density,lang,portable,notify}:Props){
  const [profiles,setProfiles]=useState<Profiles>()
  const [sessions,setSessions]=useState<Remote[]>([])
  const [workspaces,setWorkspaces]=useState<WorkspaceView[]>([])
+ const leases=useRef(new Map<string,number>())
+ const [locked,setLocked]=useState<string[]>([])
+ function reserveServer(id:string){
+  const release=reserve(leases.current,id)
+  setLocked([...leases.current.keys()])
+  return ()=>{release();setLocked([...leases.current.keys()])}
+ }
  const retained=useRef(new Set<string>())
  const [offlineTab,setOfflineTab]=useState('')
  const latest=useRef({t,notify});latest.current={t,notify}
@@ -59,7 +67,7 @@ export function Connections({density,lang,portable,notify}:Props){
      const key=remoteKey(remote),old=previous.find(w=>w.key===key),profile=old?.profile??list.items.find(p=>p.id===remote.profileId)
      if(profile)next.set(key,{key,remote,profile})
     }
-    for(const old of previous)if(!next.has(old.key)&&retained.current.has(old.key)){
+    for(const old of previous)if(!next.has(old.key)&&(retained.current.has(old.key)||leases.current.has(old.profile.id))){
      // Retain the verified buffer/identity even if the SSH session disappears.
      // A changed host key creates a separate workspace, never rebinds old code.
      next.set(old.key,{...old,remote:{...old.remote,state:'disconnected',stale:true}})
@@ -153,7 +161,7 @@ export function Connections({density,lang,portable,notify}:Props){
     <dt>{t[k as Label]??k}</dt><dd>{['unknown','available','unavailable','degraded'].includes(value)?t[value as Label]:value}</dd>
    </div>)}</dl>
    {v.state==='error'&&v.profileId&&v.code!=='HOST_KEY_CHANGED'&&<button onClick={()=>void perform(()=>api.reconnect(v.sid,{}))}>{t.retry}</button>}
-   <button onClick={()=>void perform(()=>api.disconnect(v.sid,{}))}>{v.state.startsWith('ready')?t.disconnect:v.state==='tested'||v.state==='error'?t.close:t.cancel}</button>
+   <button disabled={locked.includes(v.profileId)} onClick={()=>{if(!leases.current.has(v.profileId))void perform(()=>api.disconnect(v.sid,{}))}}>{v.state.startsWith('ready')?t.disconnect:v.state==='tested'||v.state==='error'?t.close:t.cancel}</button>
   </section>
  }
  if(!profiles)return <div role="status">{offline?t.network:t.wait}</div>
@@ -168,7 +176,7 @@ export function Connections({density,lang,portable,notify}:Props){
  const confirmEnd=(p:Profile)=>confirm(p.name+' · '+p.username+'@'+p.host+'\n'+(lang==='ru'?'Отключить SSH? Терминалы завершатся. Проверьте незавершённые операции и несохранённые файлы.':'Disconnect SSH? Terminals will end. Check running operations and unsaved files.'))
  function closeServer(p:Profile){
   const session=sessions.find(v=>v.profileId===p.id)
-  if(!confirmEnd(p))return
+  if(leases.current.has(p.id)||!confirmEnd(p))return
   const list=items.filter(v=>v.tab),i=list.indexOf(p)
   void perform(async()=>{
    if(session)await api.disconnect(session.sid,{})
@@ -183,7 +191,7 @@ export function Connections({density,lang,portable,notify}:Props){
   <fieldset disabled={busy||offline}>
    <div className="row tabs" {...serverTabs.list}>
     <button className="addServer" title={messages[lang].connections} aria-label={messages[lang].connections} aria-pressed={!current&&!offlineTab} onClick={()=>{exit();setOfflineTab('');setSelected('')}}>＋</button>
-    {items.filter(p=>p.tab).map(p=><span key={p.id}><button {...serverTabs.tab(p.id===selected&&!offlineTab)} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button><button aria-label={t.close+" "+p.name} onClick={()=>closeServer(p)}>×</button></span>)}
+    {items.filter(p=>p.tab).map(p=><span key={p.id}><button {...serverTabs.tab(p.id===selected&&!offlineTab)} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button><button disabled={locked.includes(p.id)} aria-label={t.close+" "+p.name} onClick={()=>closeServer(p)}>×</button></span>)}
     {current?.tab&&<><button aria-label={lang==='ru'?'Переместить вкладку влево':'Move server tab left'} disabled={items.filter(p=>p.tab)[0]?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:-1}))}>‹</button><button aria-label={lang==='ru'?'Переместить вкладку вправо':'Move server tab right'} disabled={items.filter(p=>p.tab).at(-1)?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:1}))}>›</button></>}
    </div>
    <div {...serverTabs.panel} className="panelContents">
@@ -192,9 +200,9 @@ export function Connections({density,lang,portable,notify}:Props){
     const r=w.remote,p=w.profile,visible=w.key===activeWorkspace&&!!selected
     const exists=sessions.some(s=>s.sid===r.sid&&s.fingerprint===r.fingerprint)
     return <div key={w.key} hidden={!visible}>
-     <Workspace density={density} remote={r} profile={p} active={visible} lang={lang} disconnected={!exists}
+     <Workspace reserveServer={()=>reserveServer(p.id)} density={density} remote={r} profile={p} active={visible} lang={lang} disconnected={!exists||locked.includes(p.id)}
       onDocs={has=>{if(has)retained.current.add(w.key);else retained.current.delete(w.key)}}
-      disconnect={()=>{if(exists&&confirmEnd(p))void perform(()=>api.disconnect(r.sid,{}))}}/>
+      disconnect={()=>{if(exists&&!leases.current.has(p.id)&&confirmEnd(p))void perform(()=>api.disconnect(r.sid,{}))}}/>
     </div>
    })}
    {current?tab?.state.startsWith('ready')?null:<div className="panel selectedServer">
@@ -202,7 +210,7 @@ export function Connections({density,lang,portable,notify}:Props){
     <div className="form" style={{'--label-width':width+'%'} as React.CSSProperties}>
      <label>{t.width} · {width}%<input type="range" min="20" max="80" value={width} onChange={e=>setWidth(Number(e.target.value))} onBlur={()=>{if(width!==current.width)void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width,close:false}))}}/></label>
      {tab?status(tab,current.authMode):<><p>{t.disconnected}</p><button className="primary" onClick={()=>void perform(()=>start(current))}>{t.connect}</button></>}
-     {!tab&&<button onClick={()=>void perform(async()=>{await api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:true});setOfflineTab('');setSelected('')})}>{t.close}</button>}
+     {!tab&&<button disabled={locked.includes(current.id)} onClick={()=>closeServer(current)}>{t.close}</button>}
     </div>
    </div>:<>
     <details className="vault"><summary>{t.vault}</summary>

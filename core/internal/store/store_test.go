@@ -106,7 +106,22 @@ func TestT38ServerTabOrderAndPreferencesPersist(t *testing.T) {
 	if e != nil || len(v) != 3 || v[0].ID != ids[2] || v[1].ID != ids[1] || v[2].ID != ids[0] || !v[1].Active {
 		t.Fatal("tab order or selection lost", e)
 	}
-	settings, e := s.Settings()
+	if err := s.Workspace(ids[1], 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	v, e = reopened.Profiles("")
+	if e != nil || !v[1].Active || v[1].ID != ids[0] || v[2].Tab {
+		t.Fatal("next tab not persisted", e)
+	}
+	settings, e := reopened.Settings()
 	if e != nil || settings.Density != "compact" || !settings.ReducedMotion {
 		t.Fatal("preferences lost", e)
 	}

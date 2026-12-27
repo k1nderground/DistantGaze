@@ -89,7 +89,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   setVerified(r.sid+'\x00'+r.generation+'\x00'+state.repo.id);setStatus(state);
  }
  async function discover(forceRoot=false){
-  if(!ready||!selectedPath)return
+  if(action.current||!ready||!selectedPath)return
   if(selectedPath==='/'&&!forceRoot&&!rootConsent){setRepos([]);chooseRepo(undefined);setWarning(t('Поиск от / требует отдельного согласия и ограничен.','Scanning / requires consent and is bounded.'));return}
   read.current?.abort();const ctrl=new AbortController();read.current=ctrl
   setDiscovering(true);setWarning('')
@@ -116,11 +116,11 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   }catch(e){if(!signal?.aborted&&matches(target,r)){setWarning(err(lang,e));setStatus(old=>old?{...old,mutationReady:false}:old)}}
  }
  useEffect(()=>{
-  if(!ready||!active||!selectedPath)return
+  if(busy||!ready||!active||!selectedPath)return
 
   void discover()
   return ()=>{read.current?.abort()}
- },[remote.sid,remote.generation,ready,active,selectedPath])
+ },[remote.sid,remote.generation,ready,active,selectedPath,busy])
  useEffect(()=>{
   setVerified('');setStatus(undefined);setRefs(emptyRefs);diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort();selection.current=undefined
   if(!repo||!ready)return
@@ -142,20 +142,23 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   const dest=newRepo?path:target!.root,r=remote
   const describe=(explicit??operation)+'\n'+dest+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
   if(!confirm(describe))return
+  read.current?.abort()
   const ctrl=new AbortController();const release=acquire();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
 
+   setOutcome('git · '+operation+' · '+t('код','exit')+' '+result.exit+' · '+dest+(result.code==='OK'?'':' · '+err(lang,result.code)))
    const stillCurrent=target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
    if(!stillCurrent||current.current.remote.stale)return
    if(result.status)publishGit(r,result.status)
    if(result.repo){setRepos([result.repo]);chooseRepo(result.repo);if(pinned)onPin(result.repo.root)}
    if(result.status&&!result.repo)accept(result.status,r)
-   setOutcome('git · '+operation+' · '+t('код','exit')+' '+result.exit)
    if(result.code!=='OK')setWarning(err(lang,result.code))
    if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setMessage('');setDescription('')}setDiff(undefined);setConflict(undefined)}
    if(!result.repo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
-  }catch(e){if(!target||matches(target,r))setWarning(err(lang,e))}
+   }catch(e){
+   setOutcome('git · '+operation+' · '+dest+' · '+err(lang,e)+' · '+t('Проверьте результат перед повтором','Verify outcome before retrying'))
+  }
   finally{release();if(action.current===ctrl){action.current=null;setBusy(false)}}
  }
  async function loadDiff(row?:GitEntry,mode=diffMode,c?:GitCommit,par=commitParent){
@@ -234,7 +237,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   <div className="bar gitToolbar">
    <strong>Git</strong>{toolButton('↻',()=>void discover(),discovering||busy||!ready)}
    <select title={repo?.root??''} disabled={busy} aria-label={t('Репозиторий','Repository')} value={repo?.id??''} onChange={e=>{const next=repos.find(r=>r.id===e.target.value);chooseRepo(next);if(pinned)onPin(next?.root??'')}}><option value="">{t('Нет репозитория','No repository')}</option>{repos.map(r=><option key={r.id} value={r.id}>{r.root}{r.bare?' · bare':''}</option>)}</select>
-   <button aria-pressed={!!pinned} disabled={!repo&&!pinned} onClick={()=>onPin(pinned?'':repo!.root)}>{pinned?t('Закреплён','Pinned'):t('Следовать','Follow')}</button>
+   <button aria-pressed={!!pinned} disabled={busy||(!repo&&!pinned)} onClick={()=>onPin(pinned?'':repo!.root)}>{pinned?t('Закреплён','Pinned'):t('Следовать','Follow')}</button>
    {repo&&<select aria-label={t('Ветка','Branch')} disabled={!refsReady} value={refs.refs.find(r=>r.current)?.name??''}
     onChange={event=>{const ref=refs.refs.find(r=>local(r)&&r.name===event.target.value);if(ref&&!ref.current)branchAction('checkout',ref)}}>
     <option value="" disabled>{status?.branch||'HEAD'}</option>
@@ -249,7 +252,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   </div>
   {selectedPath==='/'&&!rootConsent&&<div className="gitNotice"><button onClick={()=>{if(confirm(t('Ограниченный поиск Git-репозиториев от /?','Bounded Git discovery from /?'))){setRootConsent(true);void discover(true)}}}>{t('Разрешить поиск от /','Allow search from /')}</button></div>}
   {repo&&<div className="gitSummary"><span title={repo.root}>{repo.root}</span><b>{status?.unborn?'unborn':status?.detached?'detached '+short(status.head):status?.branch||'—'}</b><span>↑{status?.ahead??0} ↓{status?.behind??0} {status?.upstream??''}</span><button disabled={!ready||busy} onClick={()=>void refresh()}>{t('Обновить статус','Refresh status')}</button></div>}
-  {(warning||outcome||partial)&&<div className="gitNotice" role={warning?'alert':'status'}>{warning||outcome||t('Поиск частичный (ограничен).','Partial discovery (bounded).')} <button onClick={()=>{setWarning('');setOutcome('')}}>×</button></div>}
+  {(warning||outcome||partial)&&<div className="gitNotice" role={warning?'alert':'status'}>{[warning,outcome].filter(Boolean).join(' · ')||t('Поиск частичный (ограничен).','Partial discovery (bounded).')} <button onClick={()=>{setWarning('');setOutcome('')}}>×</button></div>}
   {status&&!status.mutationReady&&!repo?.bare&&<div className="gitNotice">{t('Версию нельзя безопасно вычислить (лимит или недоступный путь). Изменения заблокированы.','Cannot establish a safe revision (limit or inaccessible path). Mutations blocked.')}</div>}
   {status?.nestedUnknown&&<div className="gitNotice">{t('Вложенные submodule: состояние не проверено. Открывайте отдельно.','Nested submodules: state unverified. Open them separately.')}</div>}
   {status?.operation&&<div className="gitNotice gitConflict"><b>{t('В процессе','In progress')}: {status.operation}</b>{toolButton(t('Продолжить','Continue'),()=>void mutate('continue',{mode:status.operation}),!writable)}{toolButton(t('Отменить операцию','Abort operation'),()=>void mutate('abort',{mode:status.operation}),!writable)}</div>}
