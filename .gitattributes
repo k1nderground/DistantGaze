@@ -1,0 +1,3 @@
+# The deterministic contract generator writes LF on every OS.
+/contracts/openapi.json text eol=lf
+/frontend/src/generated.ts text eol=lf
