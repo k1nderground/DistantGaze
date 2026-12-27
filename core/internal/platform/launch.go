@@ -59,12 +59,8 @@ func systemDir() (string, error) {
 	return filepath.Join(dir, "DistantGaze"), nil
 }
 func private(dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := preparePrivate(dir); err != nil {
 		return "", err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || !ownerOnly(dir, info) {
-		return "", errors.New("private directory required")
 	}
 	return filepath.EvalSymlinks(dir)
 }
