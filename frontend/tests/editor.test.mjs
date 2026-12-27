@@ -59,7 +59,15 @@ test('verified UID subject partitions workspace buffers while preserving same-id
  assert.equal(sameWorkspace(changed,changed),true)
  assert.equal(workspaceIdentity(before),workspaceIdentity(same))
  assert.notEqual(workspaceIdentity(before),workspaceIdentity(changed))
- const old={key:before.subject,remote:before,profile},retained=new Set([old.key]),leases=new Map()
+ const old={key:workspaceIdentity(before),remote:before,profile},retained=new Set([old.key]),leases=new Map()
+ const fresh={...before,sid:'A123'}
+ const queued={sid:before.sid,generation:before.generation,subject:before.subject}
+ const [live,offline]=reconcileWorkspaceViews([old],[fresh],[profile],retained,leases)
+ assert.notEqual(live.key,offline.key)
+ assert.notEqual(modelAuthority(live.remote),modelAuthority(offline.remote))
+ assert.equal(sameWorkspace(queued,live.remote),false)
+ assert.equal(sameWorkspace(queued,changed),false)
+ assert.ok(offline.remote.stale&&sameWorkspace(queued,offline.remote))
  const reconnect=reconcileWorkspaceViews([old],[same],[profile],retained,leases)
  assert.equal(reconnect.length,1);assert.equal(reconnect[0].remote,same)
  const split=reconcileWorkspaceViews([old],[changed],[profile],retained,leases)
