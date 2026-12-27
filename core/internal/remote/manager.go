@@ -27,19 +27,23 @@ type Answer struct {
 	Accept      bool   `json:"accept"`
 	Fingerprint string `json:"fingerprint"`
 	Secret      Secret `json:"credential"`
+	Generation  int    `json:"generation,omitempty"`
+	Subject     string `json:"subject,omitempty"`
 }
 type View struct {
-	ID          string            `json:"sid"`
-	Profile     string            `json:"profileId"`
-	State       string            `json:"state"`
-	Code        string            `json:"code"`
-	Job         string            `json:"jobId"`
-	Challenge   string            `json:"challengeId"`
-	Algorithm   string            `json:"algorithm"`
-	Fingerprint string            `json:"fingerprint"`
-	Caps        map[string]string `json:"capabilities"`
-	Stale       bool              `json:"stale"`
-	Generation  int               `json:"generation"`
+	ID               string            `json:"sid"`
+	Profile          string            `json:"profileId"`
+	State            string            `json:"state"`
+	Code             string            `json:"code"`
+	Job              string            `json:"jobId"`
+	Challenge        string            `json:"challengeId"`
+	Algorithm        string            `json:"algorithm"`
+	Fingerprint      string            `json:"fingerprint"`
+	Subject          string            `json:"subject"`
+	IdentityVerified bool              `json:"identityVerified"`
+	Caps             map[string]string `json:"capabilities"`
+	Stale            bool              `json:"stale"`
+	Generation       int               `json:"generation"`
 }
 type Manager struct {
 	challengeTTL time.Duration
@@ -75,7 +79,9 @@ func (m *Manager) List(owner string) []View {
 	out := []View{}
 	for _, s := range m.sessions {
 		if owner == s.owner {
+			s.mu.Lock()
 			out = append(out, s.view)
+			s.mu.Unlock()
 		}
 	}
 	return out
@@ -98,6 +104,11 @@ func (m *Manager) Answer(owner, id, action string, a Answer) error {
 		return sql.ErrNoRows
 	}
 	if action == "disconnect" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if a.Generation < 0 || a.Generation > 0 && s.view.Generation != a.Generation || a.Subject != "" && s.view.Subject != a.Subject {
+			return store.ErrConflict
+		}
 		s.cancel()
 		delete(m.sessions, id)
 		return nil
@@ -149,6 +160,8 @@ func (m *Manager) Start(parent context.Context, owner string, j *jobs.Manager, p
 	id := s.view.ID
 	m.sessions[id] = s
 	context.AfterFunc(ctx, func() { m.mu.Lock(); defer m.mu.Unlock(); delete(m.sessions, id) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.startJob(secret, auto, false); err != nil {
 		cancel()
 		return View{}, err
@@ -201,6 +214,8 @@ func (s *session) startJob(secret Secret, auto, retrying bool) error {
 					return nil
 				}
 				s.space = workspace.New(s.ctx, client, s.db.DB, s.profile.ID, s.profile.Endpoint(), s.profile.Username, s.view.Fingerprint, caps, s.profile.Path)
+				s.view.Subject = s.space.Subject()
+				s.view.IdentityVerified = s.space.VerifiedIdentity()
 				s.space.Connection("connected", retrying || auto)
 				s.client = client
 				s.view.State = "ready"
@@ -320,7 +335,12 @@ func (m *Manager) Space(owner, id string, generation int) *workspace.Space {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.sessions[id]
-	if s == nil || s.owner != owner || s.view.Generation != generation || s.ctx.Err() != nil || s.view.Stale {
+	if s == nil || s.owner != owner {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.view.Generation != generation || s.ctx.Err() != nil || s.view.Stale {
 		return nil
 	}
 	return s.space

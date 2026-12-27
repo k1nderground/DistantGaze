@@ -237,6 +237,9 @@ func (s *Space) browser(ctx context.Context, r Request) (result any, err error) 
 
 // Only the fixed helper can select a socket. No caller-supplied host or path.
 func (s *Space) BrowserStream(ctx context.Context, r Request, next func() ([]byte, error), send func([]byte) error) {
+	if s.limitedIdentity {
+		return
+	}
 	if r.Mode != "attach" || !s.reserve(r.ID) {
 		return
 	}

@@ -125,6 +125,9 @@ func (s *Space) Download(ctx context.Context, p, version string, size int64, sen
 	return s.DownloadTask(ctx, "", p, version, size, func(_ context.Context, sum string, src io.Reader) error { return send(sum, src) })
 }
 func (s *Space) DownloadTask(ctx context.Context, id, p, version string, size int64, send func(context.Context, string, io.Reader) error) (err error) {
+	if s.limitedIdentity {
+		return IdentityUnverified
+	}
 	a, e := s.claimTransfer(ctx, id, "download", p, version, size)
 	if e != nil {
 		return e

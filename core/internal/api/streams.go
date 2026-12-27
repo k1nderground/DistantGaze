@@ -112,6 +112,10 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	req := hello.Request
+	if !space.Allows(req.Action) {
+		ws.WriteJSON(obj{"error": "IDENTITY_UNVERIFIED"})
+		return
+	}
 	lane := streamLane
 	if req.Control() {
 		authCtx, done := context.WithDeadline(a.ctx, deadline)

@@ -108,3 +108,43 @@ func TestPublishDiagnosticsKeepsPrimaryDocumentWithoutOutsideRelatedPath(t *test
 		t.Fatal("outside primary URI accepted")
 	}
 }
+
+func TestVerifiedUIDGrantDoesNotCrossReconnectIdentity(t *testing.T) {
+	a := &session{}
+	create := func(uid string) *workspace.Space {
+		w := workspace.New(t.Context(), nil, nil, "fixture", "127.0.0.1:1234", "alice", "synthetic-host-key", map[string]string{"uid": uid}, "")
+		t.Cleanup(w.Close)
+		return w
+	}
+	first, same, changed := create("1000"), create("1000"), create("1001")
+	if first.Subject() != same.Subject() || first.Subject() == changed.Subject() {
+		t.Fatal("verified reconnect identity mismatch")
+	}
+	oldKey := draftGrantKey{"synthetic-session", 1}
+	newKey := draftGrantKey{"synthetic-session", 2}
+	old := a.draftGrants.scope(oldKey, first)
+	if old == "" || a.draftGrants.scope(newKey, changed) == old {
+		t.Fatal("cross-UID draft grant")
+	}
+	if a.draftGrants.scope(oldKey, changed) != "" || a.draftGrants.scope(oldKey, nil) != old {
+		t.Fatal("old offline grant overwritten")
+	}
+	unknown1, unknown2 := create("unknown"), create("unknown")
+	if unknown1.Subject() == unknown2.Subject() || unknown1.Subject() == changed.Subject() {
+		t.Fatal("unverified subject reused")
+	}
+	for i, uid := range []string{"", "unknown", "-1", "+1", "01", " 1", "4294967296", "abc"} {
+		w := create(uid)
+		if w.VerifiedIdentity() || w.DraftScope() != "" || a.draftGrants.scope(draftGrantKey{"synthetic-session", 10 + i}, w) != "" {
+			t.Fatal("unverified UID minted durable grant", uid)
+		}
+		if !w.Allows("list") || !w.Allows("editor-open") || w.Allows("editor-save") || w.Allows("save") || w.Allows("transfer") || w.Allows("terminal") || w.Allows("docker") {
+			t.Fatal("limited identity boundary", uid)
+		}
+	}
+	for _, uid := range []string{"0", "1000", "4294967295"} {
+		if !create(uid).VerifiedIdentity() {
+			t.Fatal("canonical UID rejected", uid)
+		}
+	}
+}

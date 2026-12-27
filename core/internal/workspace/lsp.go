@@ -53,6 +53,9 @@ type LSP struct {
 }
 
 func (s *Space) LSP(ctx context.Context, r Request) (*LSP, error) {
+	if s.limitedIdentity {
+		return nil, IdentityUnverified
+	}
 	if r.Mode != "trust" {
 		return nil, Denied
 	}

@@ -17,7 +17,7 @@ export function useTransfers({remote,t,refresh,report}:Props){
  const l=(ru:string,en:string)=>t.cancel==='Cancel'?en:ru
  const labels:Record<TransferInfo['state'],string>={queued:t.queued,running:t.running,succeeded:t.OK,failed:l('Ошибка','Failed'),cancel_requested:l('Отмена запрошена','Cancel requested'),canceled:t.CANCELED,unknown:l('Результат неизвестен','Unknown result'),paused:l('Приостановлено после отключения','Paused after disconnect'),skipped:t.skip}
  const scope=`${remote.sid}:${remote.generation}`
- const ready=remote.state==='ready'&&!remote.stale
+ const ready=remote.identityVerified&&remote.state==='ready'&&!remote.stale
  const current=useRef({scope,ready,remote});current.current={scope,ready,remote}
  const [snapshot,setSnapshot]=useState<{scope:string,data:TransferList}>({scope:'',data:empty})
  const data=snapshot.scope===scope?snapshot.data:empty

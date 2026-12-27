@@ -55,7 +55,7 @@ func (s *Server) downloadAction(a *session, method, p string, raw []byte) (any, 
 			return nil, store.ErrInput
 		}
 		space := s.remote.Space(a.owner, in.SID, in.Generation)
-		if space == nil {
+		if space == nil || !space.VerifiedIdentity() {
 			return nil, sql.ErrNoRows
 		}
 		if len(d.items) >= 64 {

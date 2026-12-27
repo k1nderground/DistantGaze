@@ -46,14 +46,32 @@ test('T17-19 generated stream contract lists editor, draft and LSP actions',()=>
  for(const op of ['editor-open','editor-save','draft-grant','draft-list','draft-open','draft-put','draft-delete','lsp'])assert.ok(actions.includes(op))
 })
 
-import {modelAuthority} from '../src/editorIdentity.ts'
-test('LSP virtual model authority is lowercase round-trip safe without losing fingerprint identity',()=>{
- const first=modelAuthority({sid:'a123',fingerprint:'SHA256:AbC+/X'})
- const other=modelAuthority({sid:'a123',fingerprint:'SHA256:aBc+/X'})
- assert.notEqual(first,other)
- assert.equal(first,first.toLowerCase())
- assert.match(first,/^[a-z0-9-]+$/)
- assert.notEqual(modelAuthority({sid:'b123',fingerprint:'SHA256:AbC+/X'}),first)
+import {modelAuthority,workspaceIdentity,sameWorkspace,reconcileWorkspaceViews} from '../src/editorIdentity.ts'
+test('verified UID subject partitions workspace buffers while preserving same-identity reconnect',()=>{
+ const profile={id:'fixture'}
+ const before={sid:'a123',generation:1,subject:'a'.repeat(64),identityVerified:true,profileId:profile.id,state:'ready',stale:false}
+ const same={...before,generation:2}
+ const changed={...before,generation:2,subject:'b'.repeat(64)}
+ assert.equal(modelAuthority(before),modelAuthority(same))
+ assert.notEqual(modelAuthority(before),modelAuthority(changed))
+ assert.match(modelAuthority(before),/^[a-z0-9-]+$/)
+ assert.equal(sameWorkspace(before,same),false)
+ assert.equal(sameWorkspace(changed,changed),true)
+ assert.equal(workspaceIdentity(before),workspaceIdentity(same))
+ assert.notEqual(workspaceIdentity(before),workspaceIdentity(changed))
+ const old={key:before.subject,remote:before,profile},retained=new Set([old.key]),leases=new Map()
+ const reconnect=reconcileWorkspaceViews([old],[same],[profile],retained,leases)
+ assert.equal(reconnect.length,1);assert.equal(reconnect[0].remote,same)
+ const split=reconcileWorkspaceViews([old],[changed],[profile],retained,leases)
+ assert.equal(split.length,2)
+ assert.equal(split[0].remote,changed)
+ assert.equal(split[1].remote.stale,true)
+ assert.equal(split[1].remote.subject,before.subject)
+ assert.equal(split[1].remote.generation,before.generation)
+ assert.equal(sameWorkspace(changed,split[1].remote),false)
+ const unknown1={...before,subject:'c'.repeat(64),identityVerified:false},unknown2={...unknown1,subject:'d'.repeat(64),generation:2}
+ assert.notEqual(modelAuthority(unknown1),modelAuthority(unknown2))
+ assert.notEqual(modelAuthority(unknown2),modelAuthority(changed))
 })
 
 import {lspInitialize} from '../src/lspInitialize.ts'

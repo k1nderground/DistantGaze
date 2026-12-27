@@ -13,6 +13,9 @@ func Attempts(db *sql.DB, profile, endpoint, user string) journal.Log {
 }
 func (s *Space) journal() journal.Log { return journal.Log{DB: s.db, Scope: s.scope, User: s.user} }
 func (s *Space) Connection(action string, passive bool) {
+	if s.limitedIdentity {
+		return
+	}
 	span, e := s.journal().Begin(time.Now(), "SSH", action, passive)
 	if e == nil {
 		span.End(time.Now(), "OK")
@@ -25,6 +28,9 @@ func member(list, v string) bool {
 // Only fixed operation codes cross the persistence boundary. No request,
 // path, terminal input, raw command or error detail is serialized.
 func (s *Space) beginEvent(r Request) func(error) {
+	if s.limitedIdentity {
+		return nil
+	}
 	module, action := "SFTP", r.Action
 	write := true
 	switch {

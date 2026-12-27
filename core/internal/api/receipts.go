@@ -18,10 +18,10 @@ type receiptConnection struct {
 
 func (s *Server) receiptScope(a *session, sid string, generation int) (store.ReceiptScope, int, error) {
 	for _, v := range s.remote.List(a.owner) {
-		if v.ID != sid || v.Profile == "" || v.State != "ready" || v.Stale || v.Caps["uid"] == "" || generation != 0 && generation != v.Generation {
+		if v.ID != sid || v.Profile == "" || v.State != "ready" || v.Stale || !v.IdentityVerified || generation != 0 && generation != v.Generation {
 			continue
 		}
-		if space := s.remote.Space(a.owner, sid, v.Generation); space != nil {
+		if space := s.remote.Space(a.owner, sid, v.Generation); space != nil && space.VerifiedIdentity() {
 			return store.ReceiptScope{Owner: a.owner, Profile: v.Profile, Subject: space.DraftScope()}, v.Generation, nil
 		}
 	}

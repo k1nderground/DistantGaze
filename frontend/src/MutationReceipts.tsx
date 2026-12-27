@@ -79,7 +79,7 @@ const moduleLabel=(m:MutationReceipt['module'])=>({git:'Git',docker:'Docker',git
 export function MutationReceipts({remote,active,lang}:{remote:Remote,active:boolean,lang:'ru'|'en'}){
  const [rows,setRows]=useState<MutationReceipt[]>([]),[error,setError]=useState(false),[warning,setWarning]=useState(false)
  const scope=remote.sid+':'+remote.generation+':'+remote.fingerprint
- const live=active&&remote.state==='ready'&&!remote.stale
+ const live=remote.identityVerified&&active&&remote.state==='ready'&&!remote.stale
  const observed=useRef(''),current=useRef(scope);current.current=scope
  const l=(ru:string,en:string)=>lang==='ru'?ru:en
  useEffect(()=>{

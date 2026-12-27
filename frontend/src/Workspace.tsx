@@ -96,11 +96,14 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  const current=useRef(remote);current.current=remote
  const currentLayout=useRef(layout);currentLayout.current=layout
  const ready=remote.state==='ready'&&!remote.stale
+ const verified=remote.identityVerified
+ const identityLimit=lang==='ru'?'UID не подтверждён: только временный просмотр файлов. Запись и сохранение состояния недоступны.':'UID not verified: temporary read-only file browsing. Writes and saved state are unavailable.'
+ const requireVerified=()=>{if(verified)return true;setError(identityLimit);return false}
  const {path,view}=layout
  const [retryWatch,retry]=useState(0),[enabled,enable]=useState(false),[watching,watch]=useState(false),[editing,track]=useState('')
  useEffect(()=>{
   setGitStatus(undefined)
-  if(!active||!ready||!path||path==='/')return
+  if(!active||!ready||!verified||!path||path==='/')return
   const initialRead=new AbortController()
   let unsubscribe:(()=>void)|undefined,running=false
   const live=()=>!initialRead.signal.aborted&&!current.current.stale&&current.current.sid===remote.sid&&current.current.generation===remote.generation&&currentLayout.current.path===path
@@ -129,17 +132,17 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  },[active,ready,path,remote.sid,remote.generation])
  const roots=JSON.stringify([...new Set([path,editing,gitStatus?.repo.root,gitStatus?.repo.gitDir,gitStatus?.repo.commonDir].filter(Boolean))])
  useEffect(()=>{
-  if(!ready)return
+  if(!ready||!verified)return
   return subscribe(remote,watch)
  },[ready,remote.sid,remote.generation])
  useEffect(()=>{
-  if(!ready||!enabled||!path){watch(false);watchState(remote,false);return}
+  if(!ready||!verified||!enabled||!path){watch(false);watchState(remote,false);return}
   const ctrl=new AbortController()
   const timer=setTimeout(()=>void run(remote,{action:'agent-start',query:roots,mode:'resubscribe'},{signal:ctrl.signal}).then(()=>{watch(true);watchState(remote,true)}).catch(()=>{if(!ctrl.signal.aborted){watch(false);watchState(remote,false)}}),300)
   return ()=>{clearTimeout(timer);ctrl.abort()}
  },[ready,enabled,roots,remote.sid,remote.generation,retryWatch])
  useEffect(()=>{
-  if(!ready||!enabled||watching||!path)return
+  if(!ready||!verified||!enabled||watching||!path)return
   const timer=setTimeout(()=>retry(n=>n+1),30000)
   return ()=>clearTimeout(timer)
  },[ready,enabled,watching,path,retryWatch])
@@ -175,6 +178,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  async function readSnapshot(signal?:AbortSignal){
   const scope=snapshotScope, r=current.current
   setLoaded(false);setPendingSnapshot(undefined);setSnapshotConflict(false);setSnapshotPaused(false);savedSnapshot.current=''
+  if(!r.identityVerified){setLoaded(true);void refresh('');return}
   try{const state=await run<Partial<Layout>>(r,{action:'load'},{signal});if(signal?.aborted||currentScope.current!==scope)return
    snapshotRevision.current=state.revision??0
    if(state.path){setPendingSnapshot({...initial,...state});return}
@@ -224,14 +228,14 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  const snapshotValue:Layout={...layout,schemaVersion:3,revision:0,browserTabs:browsers.length,focus:homeFocus,collapsed:homeCollapse,section,tool:homeTab,tools:[...gits.map(id=>toolMeta[id]??{id,kind:'git' as const}),...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
  const snapshotKey=JSON.stringify(snapshotValue),latestSnapshot=useRef(snapshotKey);latestSnapshot.current=snapshotKey
  async function persistSnapshot(manual=false){
-  if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused&&!manual||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
+  if(!verified||!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused&&!manual||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
   const scope=snapshotScope,r=current.current,key=snapshotKey; snapshotFlight.current=true
   try{const v=await run<{revision:number}>(r,{action:'save',layout:{...snapshotValue,revision:snapshotRevision.current}});if(currentScope.current!==scope)return;snapshotRevision.current=v.revision;savedSnapshot.current=key;if(manual)setSnapshotPaused(false)}
   catch(e){if(currentScope.current===scope){setSnapshotConflict(true);setError(message(t,e))}}
   finally{snapshotFlight.current=false;if(currentScope.current===scope&&latestSnapshot.current!==key)bumpSnapshot(n=>n+1)}
  }
  useEffect(()=>{
-  if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused)return
+  if(!verified||!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused)return
   const id=setTimeout(()=>void persistSnapshot(),650);return()=>clearTimeout(id)
  },[snapshotKey,loaded,ready,restoring,snapshotConflict,snapshotPaused,snapshotTick])
  useEffect(()=>{
@@ -278,8 +282,9 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   catch(e){if(reload)await refresh();setError(message(t,e))}
   finally{setBusy(false);operation.current=null}
  }
- function terminal(p:string){setMenu(undefined);setFocus('');collapse('');setRequest(()=>terminalIntent(remote,p))}
+ function terminal(p:string){if(!requireVerified())return;setMenu(undefined);setFocus('');collapse('');setRequest(()=>terminalIntent(remote,p))}
  function batch(action:Command['action'],items:Entry[],dir=path){
+  if(!requireVerified())return
   void perform(async signal=>{
    const errors:string[]=[]
    for(const e of items){
@@ -304,6 +309,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   })
  }
  function create(action:'create'|'mkdir'|'move'|'archive'|'extract'){
+  if(!requireVerified())return
   const e=one
   const name=prompt(action==='create'?t.newFile:t[action],action==='move'?e.name:action==='archive'?e.name+'.zip':action==='extract'?e.name.replace(/\.zip$/i,''):'')
   if(!name||name.includes('/')||name==='.'||name==='..')return
@@ -318,7 +324,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    await run(remote,action==='create'||action==='mkdir'?{action,path:dest}:{action,...ref(e),dest},{signal})
   })
  }
- function simple(action:'undo'|'redo'|'restore',token?:string,dest?:string){void perform(async signal=>{await run(remote,{action,token,dest},{signal})})}
+ function simple(action:'undo'|'redo'|'restore',token?:string,dest?:string){if(!requireVerified())return;void perform(async signal=>{await run(remote,{action,token,dest},{signal})})}
  function paste(dir=path){if(clipboard)batch(clipboard.cut?'move':'copy',clipboard.items,dir)}
  function key(e:KeyboardEvent){
   if((e.target as HTMLElement).closest('input,select,textarea,button,.workMenu')||busy||loading||!ready||!path)return
@@ -359,7 +365,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    onDoubleClick={()=>adjust(k,initial[k])} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
    onPointerMove={e=>resize(e,vertical)} onKeyDown={e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();adjust(k,dimensions[k]+(['ArrowUp','ArrowLeft'].includes(e.key)?-2:2))}}}/>
  }
- const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled} onClick={fn}>{icon}</button>
+ const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled||!verified&&[t.newFile,t.mkdir,t.undo,t.redo,t.bin,t.upload,t.paste].includes(label)} onClick={fn}>{icon}</button>
  useEffect(()=>{
   const node=popup.current
   if(!menu||!node||!active)return
@@ -382,8 +388,8 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    if(document.activeElement===document.body||node.contains(document.activeElement))source?.focus()
   }
  },[menu,active,ready,busy])
- const menuAction=(label:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={()=>{setMenu(undefined);fn()}}>{label}</button>
- function drop(files:FileList,dir:string,source?:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(source===remote.sid&&picked.length)batch('move',picked,dir)}
+ const menuAction=(label:string,fn:()=>void,disabled=false)=><button disabled={disabled||!verified&&![t.properties,t.preview,lang==='ru'?'Редактировать':'Edit'].includes(label)} onClick={()=>{setMenu(undefined);fn()}}>{label}</button>
+ function drop(files:FileList,dir:string,source?:string){if(!requireVerified())return;if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(source===remote.sid&&picked.length)batch('move',picked,dir)}
  const target=one?.type==='directory'?one.path:path
  const L=(ru:string,en:string)=>lang==='ru'?ru:en
  const stripTabs=useTabList(L('Инструменты','Tools'))
@@ -413,6 +419,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
 
  }
  const showTool=(value:Tool)=>{
+  if(!['editor','properties','preview'].includes(value)&&!requireVerified())return
   if(value==='git'){
    if(gits.length>=limits.git){setError(t.LIMIT);return}
    const id=crypto.randomUUID();repos(old=>[...old,id]);value=`git-${id}`
@@ -423,7 +430,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  const tableGrid=['24px','minmax(7rem,1fr)',columns.extension&&'4.4rem',columns.size&&'5rem',columns.modified&&'9.2rem'].filter(Boolean).join(' ')
  const tableWidth=(12+Number(columns.extension)*5+Number(columns.size)*6+Number(columns.modified)*10)+'rem'
  const fileColumns={gridTemplateColumns:tableGrid,minWidth:tableWidth}
- const paletteActions:PaletteAction[]=[
+ const paletteActions:PaletteAction[]=([
   {id:'refresh',group:t.explorer,label:t.reload,run:()=>void refresh(),disabled:unavailable},
   {id:'back',group:t.explorer,label:t.back,run:()=>travel(true),disabled:unavailable||(!nav.current.back.length?t.none:undefined)},
   {id:'forward',group:t.explorer,label:t.forward,run:()=>travel(false),disabled:unavailable||(!nav.current.forward.length?t.none:undefined)},
@@ -455,15 +462,15 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   ...([['editor',L('Редактор','Editor')],['git','Git'],['monitor',L('Мониторинг','Monitor')],['tunnels',L('Туннели','Tunnels')],['transfers',t.transfers],['bin',t.bin],['logs',L('Журналы','Logs')],['agent',L('Агент','Agent')]] as [Tool,string][]).map(([v,label])=>({id:'tool-'+v,group:L('Инструменты','Tools'),label,run:()=>showTool(v)})),
   {id:'docker',group:L('Инструменты','Tools'),label:L('Новая вкладка Docker','New Docker tab'),disabled:unavailable||(dockers.length>=6?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);showTool(`docker-${id}`)}},
   {id:'chrome',group:L('Инструменты','Tools'),label:L('Новая вкладка Chrome','New Chrome tab'),disabled:unavailable||(browsers.length>=4?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);showTool(`browser-${id}`)}}
- ]
- const icon=(e:Entry)=>visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
+ ] as PaletteAction[]).map(a=>!verified&&!['refresh','back','forward','up','home','open','edit','preview','normal','maximize-explorer','tool-editor'].includes(a.id)?{...a,disabled:identityLimit}:a)
+ const icon=(e:Entry)=>verified&&visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
  return <div ref={workspaceRoot} className="work" data-page={section?tool:"home"} onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
   <nav className="studioRail" aria-label={L('Разделы','Sections')}>
    <svg viewBox="0 0 36 28" width="34" height="28" aria-label="DistantGaze">{[0,5,10].map(i=><path key={i} d={`M2 ${11+i}Q10 ${-1+i} 18 ${8+i}T34 ${5+i}`} stroke="currentColor" fill="none" strokeWidth="2.2"/>)}</svg>
    <RailItem kind="home" label={L('Главная','Home')} current={!section} run={()=>navigate(undefined)}/>
    <RailItem kind="editor" label={L('Редактор','Editor')} current={tool==='editor'} run={()=>showTool('editor')}/>
-   <RailItem kind="logs" label={L('Журналы','Logs')} current={tool==='logs'} run={()=>showTool('logs')}/>
-   <RailItem kind="monitor" label={L('Мониторинг','Monitor')} current={tool==='monitor'} run={()=>showTool('monitor')}/>
+   <RailItem kind="logs" disabled={!verified} label={L('Журналы','Logs')} current={tool==='logs'} run={()=>showTool('logs')}/>
+   <RailItem kind="monitor" disabled={!verified} label={L('Мониторинг','Monitor')} current={tool==='monitor'} run={()=>showTool('monitor')}/>
    <div className="railGap"/>
    {links&&<><RailItem kind="notices" label={L('Уведомления','Notifications')+(links.unread?' · '+links.unread:'')} run={links.notices}/>
    <RailItem kind="settings" label={L('Настройки','Settings')} run={links.settings}/></>}
@@ -472,17 +479,18 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   <div className="bar workHead">
    <strong title={profile.host}>{profile.username}@{profile.host}</strong>
    <span role="status">{ready?'● SSH · '+(remote.capabilities.os||'Linux'):t.stale}</span>
-   <button onClick={()=>showTool('agent')}>{L('Агент','Agent')} · {watching?'●':L('опрос','polling')}</button>
-   <button onClick={()=>showTool('transfers')}>{t.transfers} · {transfers.count}</button>
+   <button disabled={!verified} onClick={()=>showTool('agent')}>{L('Агент','Agent')} · {watching?'●':L('опрос','polling')}</button>
+   <button disabled={!verified} onClick={()=>showTool('transfers')}>{t.transfers} · {transfers.count}</button>
    <Palette actions={paletteActions} lang={lang} active={active} owner={workspaceRoot}/>
    <WorkMenu label={L('Рабочее пространство','Workspace')} icon="◫">
    {(['explorer','terminal','normal'] as const).map(k=><button disabled={!!hiddenPanes} key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')},!!hiddenPanes)}
    {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')},!!hiddenPanes)}
-   <button disabled={!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot(true)}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
-   <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
+   <button disabled={!verified||!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot(true)}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
+   <button disabled={!verified} onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
    </WorkMenu>
   </div>
+  {ready&&!verified&&<div role="status" className="snapshotBanner">{identityLimit}</div>}
   <MutationReceipts remote={remote} active={active} lang={lang}/>
   {pendingSnapshot&&<div className="snapshotBanner" role="status"><div><strong>{lang==='ru'?'Восстановить рабочее пространство?':'Restore workspace?'}</strong><small>{pendingSnapshot.path} · {pendingSnapshot.editors?.length??0} {lang==='ru'?'файлов':'files'} · {pendingSnapshot.terminals?.length??0} {lang==='ru'?'терминалов (без запуска)':'terminal descriptors (not started)'}</small></div><button onClick={()=>void applySnapshot(true)}>{t.restore}</button><button onClick={()=>void applySnapshot(false)}>{lang==='ru'?'Продолжить без восстановления':'Continue without restoring'}</button></div>}
   {snapshotPaused&&<div className="snapshotBanner"><span>{lang==='ru'?'Прежний снимок сохранён. Нажмите «Сохранить пространство», только если хотите его заменить. Защищённые черновики остаются в хранилище.':'Previous snapshot is retained. Use Save workspace only to replace it. Protected drafts stay in the vault.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.restore}</button></div>}
@@ -504,7 +512,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
      <div className="bar crumbs"><button onClick={()=>go('/')}>/</button>{path.split('/').filter(Boolean).map((part,i,a)=><button key={i} onClick={()=>go('/'+a.slice(0,i+1).join('/'))}>{part} ›</button>)}</div>
      <div className="bar">
       <WorkMenu label={t.newFile+" / "+t.mkdir} icon="＋">{btn(t.newFile,t.newFile,()=>create('create'))}{btn(t.mkdir,t.mkdir,()=>create('mkdir'))}</WorkMenu>
-      <input className="nativeUpload" aria-label={t.upload} title={t.upload} ref={picker} type="file" multiple onChange={e=>{if(e.target.files)drop(e.target.files,path);e.target.value=''}}/>
+      <input className="nativeUpload" disabled={!verified} aria-label={t.upload} title={t.upload} ref={picker} type="file" multiple onChange={e=>{if(e.target.files)drop(e.target.files,path);e.target.value=''}}/>
       <WorkMenu label={t.undo+" / "+t.bin} icon="↶">
       {btn(t.undo,'↶ '+t.undo,()=>simple('undo'),!history.undo)}{btn(t.redo,'↷ '+t.redo,()=>simple('redo'),!history.redo)}
       {btn(t.bin,'♲ '+t.bin,()=>setTool('bin'))}</WorkMenu>
@@ -530,7 +538,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
        const i=j+begin
        return <div role="option" key={e.path} aria-selected={selectedSet.has(e.path)} className={'fileRow '+view} title={e.path}
         style={{...(view==='table'?fileColumns:{}),top:Math.floor(i/cols)*height,height,left:(i%cols)*100/cols+'%',width:100/cols+'%'}}
-        draggable={ready} onDragStart={event=>{event.dataTransfer.setData('application/x-dg',remote.sid);if(!selected.includes(e.path))setSelected([e.path])}}
+        draggable={ready&&verified} onDragStart={event=>{event.dataTransfer.setData('application/x-dg',remote.sid);if(!selected.includes(e.path))setSelected([e.path])}}
         onDrop={event=>{if(e.type==='directory'&&ready){event.stopPropagation();event.preventDefault();drop(event.dataTransfer.files,e.path,event.dataTransfer.getData('application/x-dg'))}}}
         onContextMenu={()=>{if(!selected.includes(e.path))setSelected([e.path])}}
         onClick={event=>{
@@ -575,9 +583,9 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
     <section className="inspector">
      <div className="bar toolStrip" {...stripTabs.list}>
       <WorkMenu icon="＋" label={L('Добавить инструмент','Add tool')}>
-       <button disabled={gits.length>=limits.git} onClick={()=>showTool('git')}>Git</button>
-      <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>Docker</button>
-      <button disabled={!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>Chrome</button>
+       <button disabled={!verified||gits.length>=limits.git} onClick={()=>showTool('git')}>Git</button>
+      <button disabled={!verified||dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>Docker</button>
+      <button disabled={!verified||!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>Chrome</button>
       </WorkMenu>
       <WorkMenu icon="⋯" label={t.actions}>
        {(['properties','preview','transfers','bin'] as const).map(k=><button key={k} onClick={()=>showTool(k)}>{t[k]}</button>)}
@@ -608,7 +616,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
      </div>
     </section>
     {divider(true)}
-    {!remote.stale&&<Console problems={problems} lang={lang} consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}} restore={restoreConsole} onSnapshot={(terminals,terminalSplit,activeTerminal)=>update({terminals,terminalSplit,activeTerminal})}/>}
+    {verified&&!remote.stale&&<Console problems={problems} lang={lang} consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.sid+':'+remote.generation} {...{remote,t,active,request,report:setError}} restore={restoreConsole} onSnapshot={(terminals,terminalSplit,activeTerminal)=>update({terminals,terminalSplit,activeTerminal})}/>}
    </div>
   </div>
   {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}

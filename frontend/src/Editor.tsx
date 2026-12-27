@@ -206,10 +206,10 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
    if(selected?.viewState)e.restoreViewState(selected.viewState)
   }
   if(selected)attach(selected)
-  e.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent,ariaLabel:selected?.path??'Remote text editor'})
+  e.updateOptions({readOnly:!remote.identityVerified||!selected||selected.readonly||!!closeIntent,ariaLabel:selected?.path??'Remote text editor'})
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
- useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
+ useEffect(()=>{editor.current?.updateOptions({readOnly:!remote.identityVerified||!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
  useLayoutEffect(()=>{
   const node=host.current,instance=editor.current
   if(!visible||compare||!node||!instance)return
@@ -251,11 +251,11 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
  useEffect(()=>{
   if(!ready){for(const session of sessions.current.values())void session.stop();sessions.current.clear();setLspStatus('');redraw()}
   return ()=>{for(const session of sessions.current.values())void session.stop();sessions.current.clear()}
- },[ready,remote.generation])
+ },[ready,remote.sid,remote.generation])
  useEffect(()=>{
-  if(!ready)return
+  if(!ready||!remote.identityVerified)return
   const r=remote
-  void run(r,{action:'draft-grant'}).then(()=>{if(current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation)draftRemote.current=r}).catch(()=>{})
+  void run(r,{action:'draft-grant'}).then(()=>{if(current.current.remote.subject===r.subject&&current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation)draftRemote.current=r}).catch(()=>{})
  },[ready,remote.sid,remote.generation])
  useEffect(()=>{if(drafts)for(const d of docs.current.values())scheduleDraft(d)},[drafts,ready])
  useEffect(()=>{
@@ -274,7 +274,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
   if(!current.current.ready||loading)return
   if(docs.current.size>=16){setError(text(lang,'Не более 16 вкладок.','Maximum 16 tabs.'));return}
   setLoading(true);setError('')
-  try{const r=current.current.remote,v=await load(r,path);if(current.current.remote.generation!==r.generation)throw Error('DISCONNECTED');if(!docs.current.has(path))return add(path,v.text,v.text,v.format,v.version,v.readonly);return docs.current.get(path)}
+  try{const r=current.current.remote,v=await load(r,path);if((current.current.remote.sid!==r.sid||current.current.remote.generation!==r.generation))throw Error('DISCONNECTED');if(!docs.current.has(path))return add(path,v.text,v.text,v.format,v.version,v.readonly);return docs.current.get(path)}
   catch(e){setError(errorText(lang,e))}
   finally{setLoading(false)}
  }
@@ -283,7 +283,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
   const r=current.current.remote,version=d.version
   try{
    const next=await load(r,d.path,signal)
-   if(signal?.aborted||!docs.current.has(d.path)||r.generation!==current.current.remote.generation||d.saving||d.version!==version)return
+   if(signal?.aborted||!docs.current.has(d.path)||(r.sid!==current.current.remote.sid||r.generation!==current.current.remote.generation)||d.saving||d.version!==version)return
    if(next.version===d.version)return
    if(isDirty(d)){d.conflict={text:next.text,version:next.version,format:next.format};d.err=errorText(current.current.lang,Error('CONFLICT'))}
    else{
@@ -301,7 +301,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
   const ctrl=new AbortController(),stop=adaptive(remote,5000,signal=>check(selected,signal))
   void check(selected,ctrl.signal)
   return ()=>{ctrl.abort();stop();track('')}
- },[show,active,ready,remote.generation])
+ },[show,active,ready,remote.sid,remote.generation])
  function draftQueue(d:Doc,operation:()=>Promise<unknown>){
   const next=(d.draftPending??Promise.resolve()).catch(()=>{}).then(operation)
   d.draftPending=next
@@ -311,6 +311,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
   if(!force&&isDirty(d))return
   clearTimeout(d.draftTimer)
   const revision=d.revision,r=draftRemote.current??current.current.remote
+  if(!r.identityVerified||r.subject!==current.current.remote.subject)return
   try{
    await draftQueue(d,async()=>{
     if(!force&&(d.revision!==revision||!d.model.isDisposed()&&isDirty(d)))return
@@ -320,7 +321,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
   }catch(e){if(force)throw e}
  }
  async function save(d:Doc,dest?:string,automatic=false,overwrite?:string){
-  if(d.saving||!current.current.ready||!dest&&d.readonly)return
+  if(d.saving||!current.current.ready||!current.current.remote.identityVerified||!dest&&d.readonly)return
   if(!dest&&(d.conflict!==undefined&&!overwrite||!isDirty(d)&&!overwrite))return
   const value=d.model.getValue(),format={...d.format},r=current.current.remote,revision=d.revision
   if(format.eol==='mixed'){
@@ -334,7 +335,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
    const data=encodeText(value,format)
    if(data.length>LIMIT)throw Error('LIMIT')
    const res=await run<EditorSave>(r,{action:'editor-save',path:dest??d.path,mode:dest?'new':'',version:dest?'':overwrite??d.version,size:data.length},{file:new File([data],'buffer')})
-   if(r.generation!==current.current.remote.generation)throw Error('DISCONNECTED')
+   if(r.sid!==current.current.remote.sid||r.generation!==current.current.remote.generation)throw Error('DISCONNECTED')
    if(dest){
     const old=d.model;detach(d);const view=editor.current?.getModel()===old?editor.current.saveViewState():d.viewState
     const newer=old.getValue()
@@ -395,6 +396,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
  function flushDraft(d:Doc){
   clearTimeout(d.draftTimer)
   const r=draftRemote.current??current.current.remote
+  if(!r.identityVerified||r.subject!==current.current.remote.subject)return Promise.reject(Error('IDENTITY_UNVERIFIED'))
   if(d.model.isDisposed())return Promise.reject(Error('CANCELED'))
   const value:Draft={path:d.path,base:d.base,text:d.model.getValue(),version:d.version,...d.format,formatChanged:!!d.formatChanged}
   const file=new File([JSON.stringify(value)],'draft')
@@ -412,7 +414,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
   },450)
  }
  async function startLsp(){
-  const d=selected;if(!d||!ready||!lspSupported)return
+  const d=selected;if(!d||!ready||!remote.identityVerified||!lspSupported)return
   const proposed=root&&d.path.startsWith(root+'/')?root:parent(d.path)
   const workspace=prompt(text(lang,'Корень рабочего пространства LSP (абсолютная папка)','LSP workspace root (absolute directory)'),proposed)
   if(!workspace||!workspace.startsWith('/')||workspace==='/'||!d.path.startsWith(workspace+'/'))return
@@ -451,7 +453,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
     if(latest.version!==remoteVersion||doc.model.getVersionId()!==modelVersion)throw Error('CONFLICT')
     known.set(doc.path,{doc,modelVersion,remoteVersion})
    }
-   if(d.model.getVersionId()!==sourceVersion||current.current.remote.generation!==r.generation)throw Error('CONFLICT')
+   if(d.model.getVersionId()!==sourceVersion||(current.current.remote.sid!==r.sid||current.current.remote.generation!==r.generation))throw Error('CONFLICT')
    const proposed=await lsp.rename(d.model,p,name)
    const edits:{doc:Doc,modelVersion:number,remoteVersion:string,edits:RenameEdit['edits']}[]=[]
    for(const item of proposed){
@@ -536,16 +538,16 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
  return <div className="remoteEditor" hidden={!show}>
   <div className="editorTabs" {...strip.list}>{[...docs.current.values()].map(d=><div key={d.path} className={d.path===active?'active':''}><button role="tab" aria-selected={d.path===active} title={d.path} onClick={()=>setActive(d.path)}>{filename(d.path)}{isDirty(d)?' •':''}{d.conflict!==undefined?' !':''}</button><button disabled={d.saving} aria-label={t.close+' '+filename(d.path)} onClick={()=>close(d)}>×</button></div>)}</div>
   <div className="bar editorCommands">
-   <button disabled={!selected||!ready||selected.saving||selected.readonly||selected.conflict!==undefined||!isDirty(selected)} onClick={()=>selected&&void save(selected)}>{t.saved} <small>⌘/Ctrl S</small></button>
-   <button disabled={!selected||!ready||selected.saving} onClick={()=>selected&&saveAs(selected)}>{text(lang,'Сохранить как…','Save as…')}</button>
+   <button disabled={!selected||!ready||!remote.identityVerified||selected.saving||selected.readonly||selected.conflict!==undefined||!isDirty(selected)} onClick={()=>selected&&void save(selected)}>{t.saved} <small>⌘/Ctrl S</small></button>
+   <button disabled={!selected||!ready||!remote.identityVerified||selected.saving} onClick={()=>selected&&saveAs(selected)}>{text(lang,'Сохранить как…','Save as…')}</button>
    <button disabled={!selected||!ready||selected.saving} onClick={()=>selected&&reload(selected)}>{t.reload}</button>
-   <select aria-label={text(lang,'Автосохранение','Autosave')} value={autosave} onChange={e=>setAutosave(e.target.value as typeof autosave)}><option value="off">{text(lang,'Автосохранение выкл.','Autosave off')}</option><option value="delay">{text(lang,'После паузы','After delay')}</option><option value="blur">{text(lang,'При выходе из поля','On blur')}</option></select>
-   <label title={text(lang,'Хранить код только в зашифрованном vault','Store code only in encrypted vault')}><input type="checkbox" checked={drafts} onChange={e=>{if(e.target.checked)void recoverList();else setDrafts(false)}}/>{text(lang,'Черновики','Drafts')}</label>
-   <button onClick={()=>void recoverList()}>{text(lang,'Восстановить','Recover')}</button>
+   <select disabled={!remote.identityVerified} aria-label={text(lang,'Автосохранение','Autosave')} value={autosave} onChange={e=>setAutosave(e.target.value as typeof autosave)}><option value="off">{text(lang,'Автосохранение выкл.','Autosave off')}</option><option value="delay">{text(lang,'После паузы','After delay')}</option><option value="blur">{text(lang,'При выходе из поля','On blur')}</option></select>
+   <label title={text(lang,'Хранить код только в зашифрованном vault','Store code only in encrypted vault')}><input type="checkbox" disabled={!remote.identityVerified} checked={drafts} onChange={e=>{if(e.target.checked)void recoverList();else setDrafts(false)}}/>{text(lang,'Черновики','Drafts')}</label>
+   <button disabled={!remote.identityVerified} onClick={()=>void recoverList()}>{text(lang,'Восстановить','Recover')}</button>
   </div>
   {selected&&<div className="bar editorCommands lspTools">
    <span title={lsp?.root}>{lsp?'Remote LSP · '+lsp.version:builtin?text(lang,'Встроенные подсказки Monaco','Monaco built-in intelligence'):text(lang,'Подсветка Monaco · LSP не активен','Monaco syntax · LSP inactive')}</span>
-   {lsp?<button onClick={()=>void lsp.stop()}>{text(lang,'Остановить LSP','Stop LSP')}</button>:<button disabled={!ready||!lspSupported||!![...sessions.current.values()].find(x=>!x.active)} onClick={()=>void startLsp()}>{text(lang,'Подключить LSP','Connect LSP')}</button>}
+   {lsp?<button onClick={()=>void lsp.stop()}>{text(lang,'Остановить LSP','Stop LSP')}</button>:<button disabled={!ready||!remote.identityVerified||!lspSupported||!![...sessions.current.values()].find(x=>!x.active)} onClick={()=>void startLsp()}>{text(lang,'Подключить LSP','Connect LSP')}</button>}
    {lsp&&<>
     <button disabled={!lsp.capabilities.completionProvider} onClick={()=>void semanticCompletion()}>{text(lang,'Подсказки','Complete')}</button>
     <button disabled={!lsp.capabilities.hoverProvider} onClick={()=>void editorAction('editor.action.showHover')}>Hover</button>

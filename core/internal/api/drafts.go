@@ -31,10 +31,16 @@ func (g *draftGrants) scope(key draftGrantKey, space *workspace.Space) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if space != nil {
+		if !space.VerifiedIdentity() {
+			return ""
+		}
 		if g.scopes == nil {
 			g.scopes = map[draftGrantKey]string{}
 		}
 		if len(g.scopes) >= 64 && g.scopes[key] == "" {
+			return ""
+		}
+		if prior := g.scopes[key]; prior != "" && prior != space.DraftScope() {
 			return ""
 		}
 		g.scopes[key] = space.DraftScope()

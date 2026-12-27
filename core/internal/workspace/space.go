@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,7 @@ type Space struct {
 	db                             *sql.DB
 	scope, home, start, shell, uid string
 	editorSubject                  string
+	limitedIdentity                bool
 	gitHost                        string
 	slots                          chan struct{}
 	controlSlots                   chan struct{}
@@ -96,6 +98,12 @@ type snapshot struct {
 	until   time.Time
 }
 
+// CanonicalRemoteUID accepts only a confirmed decimal uint32 identity.
+func CanonicalRemoteUID(raw string) bool {
+	value, err := strconv.ParseUint(raw, 10, 32)
+	return err == nil && strconv.FormatUint(value, 10) == raw
+}
+
 func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, fp string, caps map[string]string, start string) *Space {
 	ctx, cancel := context.WithCancel(parent)
 	home := caps["home"]
@@ -106,6 +114,16 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 		start = home
 	}
 	s := &Space{attempts: Attempts(db, id, endpoint, user).Scope, user: user, arch: caps["arch"], cliSlots: make(chan struct{}, 8), ctx: ctx, Close: cancel, ssh: c, db: db, scope: hash(strings.Join([]string{id, endpoint, user, fp, caps["uid"]}, "\x00")), editorSubject: hash(strings.Join([]string{endpoint, user, fp, caps["uid"]}, "\x00")), gitHost: hash(endpoint + "\x00" + fp), home: home, start: start, shell: caps["shell"], uid: caps["uid"], slots: make(chan struct{}, 6), controlSlots: make(chan struct{}, 2), write: make(chan struct{}, 1), seen: map[string]time.Time{}, confirmations: map[string]confirmation{}, pages: map[string]snapshot{}}
+	if !CanonicalRemoteUID(caps["uid"]) {
+		// Unknown numeric identity is never a durable subject, even when the
+		// same endpoint/login/host key reconnects. SFTP browsing is ephemeral.
+		s.limitedIdentity = true
+		s.scope = hash("ephemeral:" + identity.ID())
+		s.editorSubject = s.scope
+		s.uid = ""
+		s.home, s.start = "", ""
+		s.db = nil
+	}
 	s.tunnels = map[string]*localForward{}
 	s.tunnelConnections = make(chan struct{}, 16)
 	s.tunnelDials = make(chan struct{}, 8)
@@ -118,7 +136,23 @@ func New(parent context.Context, c *ssh.Client, db *sql.DB, id, endpoint, user, 
 	register(ctx, s.editorSubject)
 	return s
 }
-func (s *Space) DraftScope() string       { return s.scope }
+func (s *Space) Subject() string        { return s.scope }
+func (s *Space) VerifiedIdentity() bool { return !s.limitedIdentity && CanonicalRemoteUID(s.uid) }
+func (s *Space) DraftScope() string {
+	if !s.VerifiedIdentity() {
+		return ""
+	}
+	return s.scope
+}
+func (s *Space) Allows(action string) bool {
+	if !s.limitedIdentity {
+		return true
+	}
+	return member("load list stat search size preview manifest editor-open history", action)
+}
+
+var IdentityUnverified = policyError("IDENTITY_UNVERIFIED")
+
 func (s *Space) Context() context.Context { return s.ctx }
 func (s *Space) Acquire() bool {
 	select {
@@ -363,7 +397,13 @@ func (s *Space) list(ctx context.Context, f *sftp.Client, r Request) (any, error
 		s.mu.Unlock()
 		r.Token = ""
 	}
-	return Object{"items": page.entries[r.Offset:end], "path": page.dir, "cursor": r.Token, "home": s.home}, nil
+	home := s.home
+	if s.limitedIdentity && f != nil {
+		if canonical, err := f.RealPath("."); err == nil && valid(canonical) {
+			home = canonical
+		}
+	}
+	return Object{"items": page.entries[r.Offset:end], "path": page.dir, "cursor": r.Token, "home": home}, nil
 }
 
 type Stream interface {
@@ -374,6 +414,17 @@ type Stream interface {
 func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, err error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
+	}
+	if !s.Allows(r.Action) {
+		return nil, IdentityUnverified
+	}
+	if s.limitedIdentity {
+		if r.Action == "load" {
+			return Object{}, nil
+		}
+		if r.Action == "history" {
+			return Object{"trash": []any{}, "undo": 0, "redo": 0}, nil
+		}
 	}
 	if r.Action == "transfer" {
 		return s.transferAction(ctx, r)

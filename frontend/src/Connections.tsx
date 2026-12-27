@@ -1,3 +1,4 @@
+import {workspaceIdentity,sameWorkspace,reconcileWorkspaceViews,type WorkspaceView} from './editorIdentity.ts'
 import {reserve} from './operation.ts'
 import {useTabList} from './tabList.ts'
 import {Workspace} from './Workspace.tsx'
@@ -13,8 +14,7 @@ const empty:Config={name:'',host:'',username:'',port:22,authMode:'password',star
 const blank:Secret={password:'',key:'',passphrase:''}
 type Props={density:'comfortable'|'compact',lang:'ru'|'en',portable:boolean,notify:(item:ToastItem)=>void}
 type Label=keyof typeof sshLabels.en
-type WorkspaceView={key:string,remote:Remote,profile:Profile}
-const remoteKey=(remote:Remote)=>remote.sid+'\x00'+remote.fingerprint
+const remoteKey=workspaceIdentity
 export function Connections({density,lang,portable,notify}:Props){
  const serverTabs=useTabList(messages[lang].connections)
  const t=sshLabels[lang]
@@ -49,7 +49,7 @@ export function Connections({density,lang,portable,notify}:Props){
  const items=profiles?.items??[]
  const current=items.find(p=>p.id===selected)
  const tab=sessions.find(v=>v.profileId===selected&&selected!=='')
- const liveKey=tab&&tab.fingerprint?remoteKey(tab):''
+ const liveKey=tab&&tab.subject?remoteKey(tab):''
  const activeWorkspace=(offlineTab&&workspaces.some(w=>w.key===offlineTab)?offlineTab:workspaces.some(w=>w.key===liveKey)?liveKey:workspaces.find(w=>w.profile.id===selected)?.key)??''
  useEffect(()=>setWidth(current?.width??42),[current?.id,current?.width])
  const test=sessions.find(v=>!v.profileId)
@@ -60,20 +60,7 @@ export function Connections({density,lang,portable,notify}:Props){
    const [list,views]=await Promise.all([api.profiles(),api.sessions()])
    if(sequence.current!==n)return
    setProfiles(list);setSessions(views.items);setOffline(false)
-   setWorkspaces(previous=>{
-    const next=new Map<string,WorkspaceView>()
-    for(const remote of views.items){
-     if(!remote.fingerprint||(!remote.state.startsWith('ready')&&!remote.stale))continue
-     const key=remoteKey(remote),old=previous.find(w=>w.key===key),profile=old?.profile??list.items.find(p=>p.id===remote.profileId)
-     if(profile)next.set(key,{key,remote,profile})
-    }
-    for(const old of previous)if(!next.has(old.key)&&(retained.current.has(old.key)||leases.current.has(old.profile.id))){
-     // Retain the verified buffer/identity even if the SSH session disappears.
-     // A changed host key creates a separate workspace, never rebinds old code.
-     next.set(old.key,{...old,remote:{...old.remote,state:'disconnected',stale:true}})
-    }
-    return [...next.values()]
-   })
+   setWorkspaces(previous=>reconcileWorkspaceViews(previous,views.items,list.items,retained.current,leases.current))
    for(const v of views.items){
     const key=v.sid+v.generation+v.state
     if(notified.current.has(key)||!['error','ready','readyLimited','tested'].includes(v.state))continue
@@ -161,7 +148,7 @@ export function Connections({density,lang,portable,notify}:Props){
     <dt>{t[k as Label]??k}</dt><dd>{['unknown','available','unavailable','degraded'].includes(value)?t[value as Label]:value}</dd>
    </div>)}</dl>
    {v.state==='error'&&v.profileId&&v.code!=='HOST_KEY_CHANGED'&&<button onClick={()=>void perform(()=>api.reconnect(v.sid,{}))}>{t.retry}</button>}
-   <button disabled={locked.includes(v.profileId)} onClick={()=>{if(!leases.current.has(v.profileId))void perform(()=>api.disconnect(v.sid,{}))}}>{v.state.startsWith('ready')?t.disconnect:v.state==='tested'||v.state==='error'?t.close:t.cancel}</button>
+   <button disabled={locked.includes(v.profileId)} onClick={()=>{if(!leases.current.has(v.profileId))void perform(()=>api.disconnect(v.sid,{generation:v.generation,subject:v.subject}))}}>{v.state.startsWith('ready')?t.disconnect:v.state==='tested'||v.state==='error'?t.close:t.cancel}</button>
   </section>
  }
  if(!profiles)return <div role="status">{offline?t.network:t.wait}</div>
@@ -179,7 +166,7 @@ export function Connections({density,lang,portable,notify}:Props){
   if(leases.current.has(p.id)||!confirmEnd(p))return
   const list=items.filter(v=>v.tab),i=list.indexOf(p)
   void perform(async()=>{
-   if(session)await api.disconnect(session.sid,{})
+   if(session)await api.disconnect(session.sid,{generation:session.generation,subject:session.subject})
    await api.workspace(p.id,{expectedRevision:p.revision,width:p.width,close:true})
    serverTabs.closing(i)
    if(p.id===selected){setOfflineTab('');setSelected(list[i+1]?.id??list[i-1]?.id??'')}
@@ -198,11 +185,11 @@ export function Connections({density,lang,portable,notify}:Props){
    {workspaces.filter(w=>w.remote.stale&&retained.current.has(w.key)).map(w=><button key={w.key+'-offline'} className="offlineWorkspaceTab" aria-pressed={offlineTab===w.key} onClick={()=>{exit();setSelected(w.profile.id);setOfflineTab(w.key)}}>{lang==='ru'?'Офлайн-файлы':'Offline files'} · {w.profile.name}</button>)}
    {workspaces.map(w=>{
     const r=w.remote,p=w.profile,visible=w.key===activeWorkspace&&!!selected
-    const exists=sessions.some(s=>s.sid===r.sid&&s.fingerprint===r.fingerprint)
+    const exists=sessions.some(s=>sameWorkspace(s,r)&&!s.stale)
     return <div key={w.key} hidden={!visible}>
      <Workspace reserveServer={()=>reserveServer(p.id)} density={density} remote={r} profile={p} active={visible} lang={lang} disconnected={!exists||locked.includes(p.id)}
       onDocs={has=>{if(has)retained.current.add(w.key);else retained.current.delete(w.key)}}
-      disconnect={()=>{if(exists&&!leases.current.has(p.id)&&confirmEnd(p))void perform(()=>api.disconnect(r.sid,{}))}}/>
+      disconnect={()=>{if(exists&&!leases.current.has(p.id)&&confirmEnd(p))void perform(()=>api.disconnect(r.sid,{generation:r.generation,subject:r.subject}))}}/>
     </div>
    })}
    {current?tab?.state.startsWith('ready')?null:<div className="panel selectedServer">

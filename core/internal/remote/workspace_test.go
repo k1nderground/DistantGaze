@@ -64,6 +64,12 @@ func exerciseWorkspace(t *testing.T, m *Manager, first, second, third View) {
 	if s == nil || s == get(second) || s == get(third) || m.Space("other", first.ID, first.Generation) != nil || m.Space("fixture", first.ID, first.Generation+1) != nil {
 		t.Fatal("T46 scope")
 	}
+	if e := m.Answer("fixture", first.ID, "disconnect", Answer{Generation: first.Generation + 1, Subject: first.Subject}); e == nil {
+		t.Fatal("stale generation disconnected verified workspace")
+	}
+	if e := m.Answer("fixture", first.ID, "disconnect", Answer{Generation: first.Generation, Subject: "different-verified-subject"}); e == nil {
+		t.Fatal("foreign UID disconnected verified workspace")
+	}
 	m.mu.Lock()
 	conn := m.sessions[first.ID].client
 	m.mu.Unlock()
@@ -80,6 +86,50 @@ func exerciseWorkspace(t *testing.T, m *Manager, first, second, third View) {
 		t.Fatal(e)
 	}
 	defer fs.RemoveAll(root)
+
+	// Real loopback SFTP, with synthetic unverified capability values only.
+	// Neither the saved start path nor the old durable profile scope is used.
+	t.Run("limited_uid_read_only_sftp", func(t *testing.T) {
+		m.mu.Lock()
+		profile := m.sessions[first.ID].profile
+		m.mu.Unlock()
+		caps := map[string]string{"uid": "unknown", "home": first.Caps["home"], "shell": first.Caps["shell"], "sftp": "available"}
+		limited := workspace.New(t.Context(), conn, m.db.DB, profile.ID, profile.Endpoint(), profile.Username, first.Fingerprint, caps, root)
+		defer limited.Close()
+		if limited.VerifiedIdentity() || limited.DraftScope() != "" || limited.Subject() == s.Subject() {
+			t.Fatal("unknown UID inherited verified scope")
+		}
+		result, err := limited.Run(t.Context(), workspace.Request{ID: identity.ID(), Action: "list"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page struct{ Path, Home string }
+		decodeResult(t, result, &page)
+		home, err := fs.RealPath(".")
+		if err != nil || page.Path != home || page.Home != home {
+			t.Fatal("limited browse not rooted in real SFTP home", page, err)
+		}
+		if _, err = limited.Run(t.Context(), workspace.Request{ID: identity.ID(), Action: "list", Path: root}, nil); err != nil {
+			t.Fatal("read-only browse denied", err)
+		}
+		file := path.Join(root, "unverified-must-not-write")
+		for _, rq := range []workspace.Request{{Action: "create", Path: file}, {Action: "editor-save", Path: file}, {Action: "save"}, {Action: "transfer"}, {Action: "git-action"}} {
+			rq.ID = identity.ID()
+			if _, err = limited.Run(t.Context(), rq, nil); workspace.Code(err) != "IDENTITY_UNVERIFIED" {
+				t.Fatal("durable action not denied", rq.Action, err)
+			}
+		}
+		if _, err = fs.Lstat(file); !os.IsNotExist(err) {
+			t.Fatal("unverified identity wrote a file", err)
+		}
+		if _, err = limited.Run(t.Context(), workspace.Request{ID: identity.ID(), Action: "load"}, nil); err != nil {
+			t.Fatal("ephemeral state not available", err)
+		}
+		var rows int
+		if err = m.db.QueryRow("SELECT count(*) FROM explorer WHERE scope=?", limited.Subject()).Scan(&rows); err != nil || rows != 0 {
+			t.Fatal("ephemeral layout persisted", err)
+		}
+	})
 	if e = fs.Chmod(root, 0700); e != nil {
 		t.Fatal(e)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/k1nderground/DistantGaze/core/internal/workspace"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -173,6 +174,9 @@ func probe(client *ssh.Client) map[string]string {
 			}
 		}
 		session.Close()
+	}
+	if !workspace.CanonicalRemoteUID(result["uid"]) {
+		result["uid"] = "unknown"
 	}
 	if fs, e := sftp.NewClient(client); e == nil {
 		result["sftp"] = "available"

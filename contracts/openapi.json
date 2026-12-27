@@ -2146,7 +2146,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Empty"
+                "$ref": "#/components/schemas/Disconnect"
               }
             }
           }
@@ -6245,6 +6245,19 @@
         ],
         "additionalProperties": false
       },
+      "Disconnect": {
+        "type": "object",
+        "properties": {
+          "generation": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "Remote": {
         "type": "object",
         "properties": {
@@ -6274,6 +6287,12 @@
           "fingerprint": {
             "type": "string"
           },
+          "subject": {
+            "type": "string"
+          },
+          "identityVerified": {
+            "type": "boolean"
+          },
           "capabilities": {
             "type": "object",
             "additionalProperties": {
@@ -6296,6 +6315,8 @@
           "challengeId",
           "algorithm",
           "fingerprint",
+          "subject",
+          "identityVerified",
           "capabilities",
           "stale",
           "generation"

@@ -83,6 +83,8 @@ func (s *session) connect(ctx context.Context, budget time.Duration, secret Secr
 	s.view.Generation++
 	s.view.State = "connecting"
 	s.view.Fingerprint = ""
+	s.view.Subject = ""
+	s.view.IdentityVerified = false
 	s.view.Algorithm = ""
 	s.mu.Unlock()
 	defer func() { secret = Secret{} }()
