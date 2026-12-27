@@ -42,6 +42,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	sharedLogin := false
 	scopes := "repo, read:user"
 	userID := "101"
+	missingID := false
 	escapedEcho := false
 	s.githubHTTP = &http.Client{Transport: syntheticGitHubTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -68,6 +69,9 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		case "GET /user":
 			header.Set("X-OAuth-Scopes", scopes)
 			response = `{"login":"fixture-user","id":` + userID + `}`
+			if missingID {
+				response = `{"login":"fixture-user"}`
+			}
 			if !sharedLogin && authorization == "Bearer "+tokenB {
 				response = `{"login":"fixture-user-b"}`
 			}
@@ -276,6 +280,11 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	rotate()
 	rotate()
 	scopes = "repo"
+	rotate()
+	missingID = true
+	rotate()
+	rotate()
+	missingID = false
 	rotate()
 	previousPAT := expected.ExpectedRevision
 	sharedLogin = true

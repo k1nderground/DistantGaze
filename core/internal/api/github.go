@@ -234,6 +234,7 @@ func (s *Server) githubState(ctx context.Context) (any, error) {
 	}
 	return githubPublic(account), nil
 }
+
 var githubScope = regexp.MustCompile(`^[a-z][a-z0-9_-]*(:[a-z0-9_-]+)*$`)
 
 func githubScopes(h http.Header, token string) ([]string, error) {
@@ -263,7 +264,7 @@ func (s *Server) githubVerify(ctx context.Context, token string, previous github
 	}
 	var user struct {
 		ID    json.RawMessage `json:"id"`
-		Login string `json:"login"`
+		Login string          `json:"login"`
 	}
 	headers, e := s.githubRequest(ctx, token, "GET", "/user", nil, &user)
 	if e != nil {
@@ -282,7 +283,7 @@ func (s *Server) githubVerify(ctx context.Context, token string, previous github
 	}
 	// /user cannot establish complete fine-grained permissions. With no
 	// comparable evidence, mint a fresh grant even on successful refresh.
-	evidence := len(scopes) > 0 && strings.HasPrefix(token, "ghp_")
+	evidence := userID > 0 && len(scopes) > 0 && strings.HasPrefix(token, "ghp_")
 	revision := previous.Revision
 	if !previous.Verified || !previous.Evidence || !evidence || previous.UserID != userID ||
 		previous.Login != user.Login || previous.Token != token || !slices.Equal(previous.Scopes, scopes) {
