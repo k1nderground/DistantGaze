@@ -186,20 +186,22 @@ const startObserver=`(()=>{const original=WebSocket.prototype.send;window.remote
  if(q&&(q.action==='terminal'||q.action==='docker-exec'||(q.action==='browser'&&q.mode==='start')))window.remoteStarts++
  if(q?.action==='save'&&q.layout?.terminals?.length){const old=this.onmessage;this.onmessage=e=>{let msg;try{msg=JSON.parse(e.data)}catch{};if(msg?.data?.revision)window.savedTerminal=true;return old.call(this,e)}}
  return original.call(this,frame)}})()`
-export async function closeNeighbor({send,js,until,name,shellPids,beforeShells}){
+export async function closeNeighbor({send,js,until,name,shellPids,beforeShells,starts}){
  const active='.ssh>fieldset>.panelContents>div:not([hidden])>.work'
  const select=label=>js(`[...document.querySelectorAll('.ssh .tabs [role=tab]')].find(b=>b.textContent.startsWith(${JSON.stringify(label+' ·')})).click();true`)
  const sessions=()=>js("(async()=>{const r=await fetch('/api/v1/connections');return (await r.json()).data.items.map(v=>[v.profileId,v.sid,v.generation,v.state])})()")
  const before=await sessions()
  assert.equal(before.length,2)
  await js(startObserver)
+ const initialStarts=starts()
  await select(name+'-second')
  await until('second workspace active',()=>js(`document.querySelector('${active} .startTerm')?.offsetWidth>0`))
  // Explicitly choose ordinary shell rather than interactive adapter consent.
  await js(`document.querySelector('${active} .console .bar button[popovertarget]').click();true`)
  await js(`(()=>{const m=document.querySelector('${active} .console select');m.value='';m.dispatchEvent(new Event('change',{bubbles:true}));m.closest('.workMenu').hidePopover()})()`)
  await js(`document.querySelector('${active} .startTerm').click();true`)
- await until('positive process-start observer',()=>js("window.remoteStarts===1"))
+ await until('positive process-start observer',()=>starts()===initialStarts+1)
+ assert.equal(await js('window.remoteStarts'),1)
  await until('second real terminal present',()=>shellPids()!==beforeShells)
  await until('second populated snapshot persisted',()=>js("window.savedTerminal"))
  await select(name)
@@ -208,7 +210,7 @@ export async function closeNeighbor({send,js,until,name,shellPids,beforeShells})
  await until('confirmed close selects live neighbor',()=>js(`document.querySelectorAll('.ssh .tabs [role=tab]').length===1&&document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+'-second')})`))
  const remaining=await sessions()
  assert.equal(remaining.length,1);assert.deepEqual(remaining,before.filter(v=>v[0]===remaining[0][0]))
- await send('Page.addScriptToEvaluateOnNewDocument',{source:startObserver})
+ const observedStarts=starts()
  await send('Page.reload',{ignoreCache:true})
  await until('neighbor restored after reload',async()=>{try{return await js(`document.querySelector('.ssh .tabs [aria-selected=true]')?.textContent.startsWith(${JSON.stringify(name+'-second')})&&!!document.querySelector('.snapshotBanner')`)}catch{return false}})
  await js("document.querySelector('.snapshotBanner button').click();true")
@@ -216,7 +218,7 @@ export async function closeNeighbor({send,js,until,name,shellPids,beforeShells})
  await until('previous renderer shell ended',()=>shellPids()===beforeShells)
  await js('new Promise(resolve=>setTimeout(resolve,2800))')
  assert.deepEqual(await sessions(),remaining)
- assert.equal(await js('window.remoteStarts'),0)
+ assert.equal(starts(),observedStarts,'no automatic terminal, Docker Exec or browser requests across reload')
  assert.equal(await js("document.querySelectorAll('.xterm,.remoteChrome canvas,.mutationReceipt').length"),0)
  assert.equal(shellPids(),beforeShells)
 }

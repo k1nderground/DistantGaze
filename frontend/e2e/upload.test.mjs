@@ -21,7 +21,7 @@ async function until(label,fn){
 }
 
 function protocol(child){
- let id=0,sessionId,buffer=''
+ let id=0,sessionId,buffer='',remoteStarts=0
  const pending=new Map(),runtimeErrors=[]
  child.stdio[4].setEncoding('utf8').on('data',chunk=>{
   const frames=(buffer+chunk).split('\0')
@@ -29,6 +29,11 @@ function protocol(child){
   for(const frame of frames){
    const msg=JSON.parse(frame)
    if(msg.method==='Runtime.exceptionThrown'||msg.method==='Runtime.consoleAPICalled'&&msg.params.type==='error')runtimeErrors.push(msg.method)
+   // Observe only process-start request types in this isolated Chromium. Never retain frames.
+   if(msg.method==='Network.webSocketFrameSent'){
+    let q;try{q=JSON.parse(msg.params.response.payloadData).request}catch{}
+    if(q&&(q.action==='terminal'||q.action==='docker-exec'||(q.action==='browser'&&q.mode==='start')))remoteStarts++
+   }
    pending.get(msg.id)?.(msg)
   }
  })
@@ -46,7 +51,7 @@ function protocol(child){
    child.stdio[3].write(JSON.stringify({id:key,method,params,sessionId})+'\0')
   })
  }
- return {send,runtimeErrors,async attach(){
+ return {send,runtimeErrors,starts:()=>remoteStarts,async attach(){
   const {targetId}=await send('Target.createTarget',{url:'about:blank'})
   sessionId=(await send('Target.attachToTarget',{targetId,flatten:true})).sessionId
  },async js(expression){
@@ -128,9 +133,10 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
  if(redesign&&process.env.DG_E11_LSP==='1')ssh("printf '%s\\n' 'def e11_target():' '    return 17' '' 'value = e11_target()' >"+dir+"/samefile.py")
  child=spawn(DG_CHROMIUM,['--user-data-dir='+join(tmp,'profile'),'--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-pipe','--window-size=1440,960'],{stdio:['ignore','ignore','ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:tmp}})
  await once(child,'spawn')
- const {attach,send,js,runtimeErrors}=protocol(child)
+ const {attach,send,js,runtimeErrors,starts}=protocol(child)
  await attach()
  await send('Runtime.enable')
+ await send('Network.enable')
  await send('Network.enable')
  await send('Network.setCacheDisabled',{cacheDisabled:true})
  await send('Page.navigate',{url:DG_CORE_URL})
@@ -275,7 +281,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   const {closeNeighbor}=await import('./lifecycle.mjs')
   const {reconnectNoReplay}=await import('./lifecycle.mjs')
   await reconnectNoReplay({send,js,until,name,shellPids,beforeShells,connectAgain:()=>js('('+connect.toString()+')('+JSON.stringify({config,key,pins,count:2,reuse:true})+')')})
-  await closeNeighbor({send,js,until,name,shellPids,beforeShells})
+  await closeNeighbor({send,js,until,name,shellPids,beforeShells,starts})
   assert.deepEqual(runtimeErrors,[],'no React runtime exceptions')
  }
 })
