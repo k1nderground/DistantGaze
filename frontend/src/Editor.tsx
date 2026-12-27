@@ -513,7 +513,7 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
    const d=JSON.parse(await bytes.blob('application/json').text()) as Draft
    const expected=recovery?.find(x=>x.id===id);if(expected&&expected.path!==d.path)throw Error('CONFLICT')
    if(docs.current.size>=16||docs.current.has(d.path)){setError(text(lang,'Файл уже открыт. Закройте вкладку перед восстановлением.','File already open. Close it before recovery.'));return}
-   const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;setSnapshotDrafts(old=>old.filter(x=>x.draft!==id));recovered.formatChanged=!!d.formatChanged;sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
+   const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;setSnapshotDrafts(old=>old.filter(x=>x.draft!==id));recovered.formatChanged=!!d.formatChanged;setError('');sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
   }catch(e){setError(errorText(lang,e))}
  }
  return <div className="remoteEditor" hidden={!show}>

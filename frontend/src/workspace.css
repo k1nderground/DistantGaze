@@ -21,6 +21,7 @@
 .work .bar button[aria-pressed=true],.fileRow[aria-selected=true]{background:var(--selected);color:var(--action);box-shadow:inset 0 -2px var(--accent)}
 .workHead{background:none;gap:8px}
 .workHead strong{margin-right:auto}
+@media(max-width:1120px){.workHead{flex-wrap:wrap;white-space:normal}.workHead strong{min-width:0;overflow-wrap:anywhere}}
 .work .issue{padding:6px 12px;position:absolute;top:40px;left:8px;max-width:90%;z-index:7;border:1px solid var(--warning);background:var(--surface);border-radius:6px;overflow-wrap:anywhere}
 .issue button{margin-left:8px}
 .work .divider{touch-action:none;cursor:col-resize}
