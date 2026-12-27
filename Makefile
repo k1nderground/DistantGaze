@@ -16,3 +16,7 @@ test: ui
 	npm --prefix frontend test
 package: ui
 	node packaging/package.mjs
+
+.PHONY: candidates
+candidates: ui
+	node packaging/package.mjs --all

@@ -24,7 +24,7 @@ mkdir -p dist/agent
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/agent/dg-agent-linux-amd64 ./core/cmd/dg-agent
 ```
 
-For each binary, supply a sibling `.json` file with lowercase fields `arch`, `version` (matching the binary, initially 0.7.0), `protocol` (1), `size` in bytes and `sha256` in lowercase hex. Sign the exact manifest bytes offline with Ed25519. Place the 64 raw signature bytes in a sibling `.sig` file. Keep private keys outside the build. Provide the independently trusted public key as standard base64 of 32 raw bytes in `DG_AGENT_PUBLIC_KEY` to `make package`. The packager verifies both sets and pins the key in Core. Without this setting the build omits the agent bundles.
+For each binary, supply a sibling `.json` file with lowercase fields `arch`, `version` (matching the binary, initially 0.7.0), `protocol` (1), `size` in bytes and `sha256` in lowercase hex. Sign the exact manifest bytes offline with Ed25519. Place the 64 raw signature bytes in a sibling `.sig` file. Keep private keys outside the build. Provide the independently trusted public key as standard base64 of 32 raw bytes in `DG_AGENT_PUBLIC_KEY` to `node packaging/package.mjs --all --signed-agent` after building the UI in a fresh checkout. The packager verifies both sets and pins the key in Core. Both the flag and the explicit public key are required. The default build ignores ambient signing keys. Unsigned standalone binaries are for independent verification and offline signing only.
 
 ## Аудит / Administrator-managed audit
 
