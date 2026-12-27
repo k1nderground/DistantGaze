@@ -5296,6 +5296,13 @@
       "Layout": {
         "type": "object",
         "properties": {
+          "section": {
+            "enum": [
+              "editor",
+              "logs",
+              "monitor"
+            ]
+          },
           "columns": {
             "type": "object",
             "properties": {

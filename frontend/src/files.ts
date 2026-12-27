@@ -63,4 +63,4 @@ export function memorySink(max:number){
 export const ref=(e:Entry)=>({path:e.path,version:e.version})
 export const join=(p:string,name:string)=>(p==='/'?'':p)+'/'+name
 export const parent=(p:string)=>p.slice(0,p.lastIndexOf('/'))||'/'
-export const ext=(p:string)=>p.split('.').pop()!.toLowerCase()
+export {ext} from './toolTabs.ts'

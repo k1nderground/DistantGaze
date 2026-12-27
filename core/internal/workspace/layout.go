@@ -37,6 +37,7 @@ type LayoutColumns struct {
 }
 
 type WorkspaceLayout struct {
+	Section        string           `json:"section,omitempty"`
 	Columns        *LayoutColumns   `json:"columns,omitempty"`
 	SchemaVersion  int              `json:"schemaVersion"`
 	Revision       int64            `json:"revision"`
@@ -187,7 +188,13 @@ func (s *Space) normalizeLayout(l *WorkspaceLayout, legacy bool) error {
 	if l.ActiveTerminal != 0 && !terminals[l.ActiveTerminal] {
 		return Invalid
 	}
-	l.SchemaVersion = 2
+	if member("editor logs monitor", l.Tool) {
+		l.Section, l.Tool = l.Tool, "properties"
+	}
+	if l.Section != "" && !member("editor logs monitor", l.Section) {
+		return Invalid
+	}
+	l.SchemaVersion = 3
 	return nil
 }
 func (s *Space) layout(r Request) (any, error) {
@@ -201,10 +208,11 @@ func (s *Space) layout(r Request) (any, error) {
 		var l WorkspaceLayout
 		d := json.NewDecoder(bytes.NewReader(r.Layout))
 		d.DisallowUnknownFields()
-		if d.Decode(&l) != nil || l.SchemaVersion != 0 && l.SchemaVersion != 2 || l.Revision < 0 {
+		if d.Decode(&l) != nil || l.SchemaVersion != 0 && l.SchemaVersion != 2 && l.SchemaVersion != 3 || l.Revision < 0 {
 			return nil, Invalid
 		}
-		legacy := l.SchemaVersion == 0
+		clientVersion := l.SchemaVersion
+		legacy := clientVersion == 0
 		if e := s.normalizeLayout(&l, legacy); e != nil {
 			return nil, e
 		}
@@ -218,7 +226,7 @@ func (s *Space) layout(r Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		res, e := s.db.Exec(`INSERT INTO explorer(scope,layout,layout_revision) SELECT ?,?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM explorer WHERE scope=?) ON CONFLICT(scope) DO UPDATE SET layout=excluded.layout,layout_revision=excluded.layout_revision WHERE explorer.layout_revision=? AND COALESCE(json_extract(explorer.layout,'$.schemaVersion'),0) IN (0,2)`, s.scope, string(raw), l.Revision, previous, s.scope, previous)
+		res, e := s.db.Exec(`INSERT INTO explorer(scope,layout,layout_revision) SELECT ?,?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM explorer WHERE scope=?) ON CONFLICT(scope) DO UPDATE SET layout=excluded.layout,layout_revision=excluded.layout_revision WHERE explorer.layout_revision=? AND COALESCE(json_extract(explorer.layout,'$.schemaVersion'),0) IN (0,2,?)`, s.scope, string(raw), l.Revision, previous, s.scope, previous, clientVersion)
 		if e != nil {
 			return nil, e
 		}
@@ -237,7 +245,7 @@ func (s *Space) layout(r Request) (any, error) {
 		return nil, e
 	}
 	var l WorkspaceLayout
-	if json.Unmarshal([]byte(raw), &l) != nil || l.SchemaVersion != 0 && l.SchemaVersion != 2 {
+	if json.Unmarshal([]byte(raw), &l) != nil || l.SchemaVersion != 0 && l.SchemaVersion != 2 && l.SchemaVersion != 3 {
 		return nil, Invalid
 	}
 	legacy := l.SchemaVersion == 0

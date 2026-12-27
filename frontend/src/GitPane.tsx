@@ -11,7 +11,7 @@ import {publishGit,subscribeGit} from './gitStore.ts'
 import './git.css'
 
 type Op=NonNullable<GitRequest['operation']>
-type Props={remote:Remote,path:string,lang:'ru'|'en',show:boolean,active:boolean,pinned:string,onPin:(p:string)=>void,onStatus:(s?:GitStatus)=>void,edit:(p:string)=>void}
+type Props={remote:Remote,path:string,lang:'ru'|'en',show:boolean,active:boolean,pinned:string,onPin:(p:string)=>void,edit:(p:string)=>void}
 const name=(p:string)=>p.split('/').at(-1)??p
 const short=(sha:string)=>sha.slice(0,8)
 const label=(lang:'ru'|'en',ru:string,en:string)=>lang==='ru'?ru:en
@@ -35,7 +35,7 @@ const errorLabels:Record<string,[string,string]>={
  CANCELED:['Отменено. Не повторяйте, не проверив состояние.','Cancelled. Reconcile before retrying.']
 }
 function err(lang:'ru'|'en',e:unknown){const code=e instanceof Error?e.message:String(e);return errorLabels[code]?.[lang==='ru'?0:1]??code}
-export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit}:Props){
+export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const acquire=useContext(Operation)
  const t=(ru:string,en:string)=>label(lang,ru,en)
  const [repos,setRepos]=useState<GitRepo[]>([])
@@ -66,7 +66,6 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  const action=useRef<AbortController|null>(null),read=useRef<AbortController|null>(null),diffRead=useRef<AbortController|null>(null),historyRead=useRef<AbortController|null>(null),conflictRead=useRef<AbortController|null>(null)
  const selection=useRef<{kind:'file'|'commit',id:string}|undefined>(undefined)
  const current=useRef({remote,repo,status,path,lang,show,active,pinned});current.current={remote,repo,status,path,lang,show,active,pinned}
- const statusRef=useRef(onStatus);statusRef.current=onStatus
  const ready=remote.state==='ready'&&!remote.stale
  const selectedPath=pinned||path
  const labels={changes:t('Изменения','Changes'),history:t('История','History'),graph:t('Граф','Graph'),branches:t('Ветки','Branches'),stashes:t('Стэши','Stashes'),remotes:t('Remotes / Теги','Remotes / tags')}
@@ -74,18 +73,19 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  const scopeKey=repo?remote.sid+'\x00'+remote.generation+'\x00'+repo.id:''
  const writable=ready&&!busy&&!!repo&&status?.repo.id===repo.id&&verified===scopeKey&&!!status?.mutationReady&&!repo.bare
  const refsReady=writable&&refs.revision===status?.revision
- const matches=(target:GitRepo,r:Remote)=>current.current.repo?.id===target.id&&current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation
+ const matches=(target:GitRepo,r:Remote)=>!current.current.remote.stale&&current.current.remote.state==="ready"&&current.current.repo?.id===target.id&&current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation
  function chooseRepo(next?:GitRepo){
   if(current.current.repo?.id!==next?.id){
-   setVerified('');setStatus(undefined);setRefs(emptyRefs);setPicked(undefined);setDiff(undefined);setConflict(undefined);statusRef.current(undefined);selection.current=undefined
+   setVerified('');setStatus(undefined);setRefs(emptyRefs);setPicked(undefined);setDiff(undefined);setConflict(undefined);selection.current=undefined
    diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort()
   }
   setRepo(next)
  }
  function accept(state:GitStatus,r:Remote){
-  publishGit(state)
   if(current.current.repo?.id!==state.repo.id||current.current.remote.sid!==r.sid||current.current.remote.generation!==r.generation)return
-  setVerified(r.sid+'\x00'+r.generation+'\x00'+state.repo.id);setStatus(state);statusRef.current(state)
+  if(!matches(state.repo,r))return
+  publishGit(r,state)
+  setVerified(r.sid+'\x00'+r.generation+'\x00'+state.repo.id);setStatus(state);
  }
  async function discover(forceRoot=false){
   if(!ready||!selectedPath)return
@@ -97,8 +97,8 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
    if(ctrl.signal.aborted)return
    setRepos(result.items);setPartial(result.partial)
    chooseRepo(result.items.find(x=>x.id===current.current.repo?.id)??result.items[0])
-   if(!result.items.length){setStatus(undefined);statusRef.current(undefined)}
-  }catch(e){if(!ctrl.signal.aborted){setWarning(err(lang,e));setRepos([]);chooseRepo(undefined);statusRef.current(undefined)}}
+   if(!result.items.length){setStatus(undefined);}
+  }catch(e){if(!ctrl.signal.aborted){setWarning(err(lang,e));setRepos([]);chooseRepo(undefined);}}
   finally{if(read.current===ctrl){setDiscovering(false);read.current=null}}
  }
  async function refresh(target=repo,signal?:AbortSignal,quiet=false){
@@ -107,7 +107,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
   try{
    const state=await run<GitStatus>(r,{action:'git-status',path:target.root,git:{repo:target.id}},{signal})
    if(signal?.aborted)return
-   if(matches(target,r)){accept(state,r);if(!quiet)setWarning('')}else publishGit(state)
+   if(matches(target,r)){accept(state,r);if(!quiet)setWarning('')}
    if(!quiet||show){
     const data=await run<GitReferences>(r,{action:'git-refs',path:target.root,git:{repo:target.id,expected:state.revision}},{signal})
     if(!signal?.aborted&&matches(target,r)&&data.revision===state.revision)setRefs(data)
@@ -116,19 +116,19 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  }
  useEffect(()=>{
   if(!ready||!active||!selectedPath)return
-  statusRef.current(current.current.status)
+  
   void discover()
   return ()=>{read.current?.abort()}
  },[remote.sid,remote.generation,ready,active,selectedPath])
  useEffect(()=>{
-  setVerified('');setStatus(undefined);setRefs(emptyRefs);statusRef.current(undefined);diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort();selection.current=undefined
-  if(!repo)return
+  setVerified('');setStatus(undefined);setRefs(emptyRefs);diffRead.current?.abort();historyRead.current?.abort();conflictRead.current?.abort();selection.current=undefined
+  if(!repo||!ready)return
   setPicked(undefined);setDiff(undefined);setConflict(undefined);setCommits([]);setCommit(undefined);setWarning('')
-  const unsubscribe=subscribeGit(repo.id,st=>{if(current.current.repo?.id===st.repo.id){setStatus(st);statusRef.current(st)}})
+  const unsubscribe=subscribeGit(remote,repo.id,st=>{if(matches(st.repo,remote)){setStatus(st);}})
   const ctrl=new AbortController()
   if(ready)void refresh(repo,ctrl.signal)
   return ()=>{ctrl.abort();unsubscribe()}
- },[repo?.id,remote.generation,ready])
+ },[repo?.id,remote.sid,remote.generation,ready])
  useEffect(()=>{
   if(!ready||!repo||!active)return
   return adaptive(remote,12000,async signal=>{if(!current.current.status?.repo.bare&&!action.current)await refresh(repo,signal,true)})
@@ -144,9 +144,10 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
   const ctrl=new AbortController();const release=acquire();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
-   if(result.status)publishGit(result.status)
+   
    const stillCurrent=target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
-   if(!stillCurrent)return
+   if(!stillCurrent||current.current.remote.stale)return
+   if(result.status)publishGit(r,result.status)
    if(result.repo){setRepos([result.repo]);chooseRepo(result.repo);if(pinned)onPin(result.repo.root)}
    if(result.status&&!result.repo)accept(result.status,r)
    setOutcome('git · '+operation+' · '+t('код','exit')+' '+result.exit)

@@ -16,10 +16,11 @@ test('T22 real merge lanes, pending parent frontier survives pagination',()=>{
  assert.equal(new Set(all.rows.map(r=>r.commit.sha)).size,4)
 })
 test('T20 scoped Git shared snapshots do not update a different selected repository',()=>{
- const a=[],b=[],A=subscribeGit('repo-A',s=>a.push(s.revision)),B=subscribeGit('repo-B',s=>b.push(s.revision))
- publishGit({repo:{id:'repo-A'},revision:'same'})
- publishGit({repo:{id:'repo-B'},revision:'same'})
- publishGit({repo:{id:'repo-A'},revision:'later-A'})
+ const subject={sid:'one',generation:1}
+ const a=[],b=[],A=subscribeGit(subject,'repo-A',s=>a.push(s.revision)),B=subscribeGit(subject,'repo-B',s=>b.push(s.revision))
+ publishGit(subject,{repo:{id:'repo-A'},revision:'same'})
+ publishGit(subject,{repo:{id:'repo-B'},revision:'same'})
+ publishGit(subject,{repo:{id:'repo-A'},revision:'later-A'})
  assert.deepEqual(a,['same','later-A'])
  assert.deepEqual(b,['same'])
  A();B()
@@ -41,4 +42,13 @@ test('GitHub late response and confirmed account are scoped to exact opaque revi
  assert.equal(sameGitHubBinding(expected,second),false)
  assert.equal(sameGitHubBinding(expected,{login:'account-a',revision:'refreshed-a'}),false)
  assert.equal(sameGitHubBinding(expected,undefined),false)
+})
+
+test('same repository events never cross SSH sessions or generations',()=>{
+ const r={sid:'one',generation:10},seen=[]
+ const stop=subscribeGit(r,'repo',v=>seen.push(v.revision))
+ for(const subject of [{...r,sid:'two'},{...r,generation:9},r])
+  publishGit(subject,{repo:{id:'repo'},revision:subject.sid+subject.generation})
+ stop()
+ assert.deepEqual(seen,['one10'])
 })

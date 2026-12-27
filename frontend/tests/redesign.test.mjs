@@ -42,3 +42,8 @@ test('delayed Git, GitHub and Docker results survive close attempts without repl
   assert.equal(calls,1)
  }
 })
+
+import {ext} from '../src/toolTabs.ts'
+test('extension sort keys exclude dotfiles and extensionless names',()=>{
+ assert.deepEqual(['README','Makefile','.gitignore','.env.local','archive.tar.gz'].map(ext),['','','','local','gz'])
+})

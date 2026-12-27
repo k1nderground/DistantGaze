@@ -1,8 +1,9 @@
+import {subscribeGit} from './gitStore.ts'
 import {Operation,reserve} from './operation.ts'
 import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
-import {restoredIds,homeTool,limits} from './toolTabs.ts'
+import {restoredIds,limits} from './toolTabs.ts'
 import {useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
-import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
+import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type GitDiscovery,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
 import {Editor} from "./Editor.tsx"
@@ -22,7 +23,7 @@ import './workspace.css'
 import {adaptive,subscribe,watchState} from './sync.ts'
 import {Logs,Agent} from './Audit.tsx'
 
-const initial:Layout={schemaVersion:2,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
+const initial:Layout={schemaVersion:3,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
 type Tool='properties'|'preview'|'transfers'|'bin'|'editor'|'git'|`git-${string}`|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`
 type Props={density:'comfortable'|'compact',profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
@@ -51,7 +52,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const editorDirty=useRef(false)
  const [editorRequest,setEditorRequest]=useState<{path:string,id:number}>()
  const editSeq=useRef(0)
- const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});setFocus("");collapse("")}
+ const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});focusEditor("");collapseEditor("")}
  const [gitStatus,setGitStatus]=useState<GitStatus>()
  const [browsers,tabs]=useState<string[]>([])
  const links=useContext(AppLinks)
@@ -66,13 +67,21 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const [problemHost,problems]=useState<HTMLDivElement|null>(null)
  const head=useRef<HTMLDivElement>(null)
  const columns=layout.columns??{extension:true,size:true,modified:true}
- const lastHome=useRef<Tool>('properties')
+
  const [dockers,setDockers]=useState<string[]>([])
- const [tool,setTool]=useState<Tool>('properties')
+ const [homeTab,chooseHome]=useState<Tool>('properties')
+ const [section,navigate]=useState<Layout['section']>()
+ const tool=section??homeTab
+ function setTool(value:Tool){
+  if(value==='editor'||value==='logs'||value==='monitor'){navigate(value);return}
+  navigate(undefined);chooseHome(value)
+ }
  const [request,setRequest]=useState<{path:string}>()
  const [hover,setHover]=useState<Entry>()
- const [focus,setFocus]=useState('')
- const [collapsed,collapse]=useState('')
+ const [homeFocus,focusHome]=useState(''),[editFocus,focusEditor]=useState('')
+ const [homeCollapse,collapseHome]=useState(''),[editCollapse,collapseEditor]=useState('')
+ const [focus,setFocus]=section?[editFocus,focusEditor] as const:[homeFocus,focusHome] as const
+ const [collapsed,collapse]=section?[editCollapse,collapseEditor] as const:[homeCollapse,collapseHome] as const
  const [scroll,setScroll]=useState(0)
  const [bounds,setBounds]=useState([420,480])
  const [summary,setSummary]=useState('')
@@ -86,6 +95,32 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const ready=remote.state==='ready'&&!remote.stale
  const {path,view}=layout
  const [retryWatch,retry]=useState(0),[enabled,enable]=useState(false),[watching,watch]=useState(false),[editing,track]=useState('')
+ useEffect(()=>{
+  setGitStatus(undefined)
+  if(!active||!ready||!path||path==='/')return
+  const initialRead=new AbortController()
+  let unsubscribe:(()=>void)|undefined,running=false
+  const live=()=>!initialRead.signal.aborted&&!current.current.stale&&current.current.sid===remote.sid&&current.current.generation===remote.generation&&currentLayout.current.path===path
+  async function observe(signal:AbortSignal){
+   if(running)return
+   running=true
+   try{
+    const found=await run<GitDiscovery>(remote,{action:'git-discover',path},{signal})
+    if(!live())return
+    const repo=found.items.find(v=>!v.bare&&(path===v.root||path.startsWith(v.root+'/')))
+    unsubscribe?.()
+    if(!repo){setGitStatus(undefined);return}
+    const status=await run<GitStatus>(remote,{action:'git-status',path:repo.root,git:{repo:repo.id}},{signal})
+    if(!live())return
+    unsubscribe=subscribeGit(remote,repo.id,v=>{if(live())setGitStatus(v)})
+    setGitStatus(status)
+   }catch{if(live()){unsubscribe?.();setGitStatus(undefined)}}
+   finally{running=false}
+  }
+  void observe(initialRead.signal)
+  const stop=adaptive(remote,12000,observe)
+  return ()=>{initialRead.abort();stop();unsubscribe?.()}
+ },[active,ready,path,remote.sid,remote.generation])
  const roots=JSON.stringify([...new Set([path,editing,gitStatus?.repo.root,gitStatus?.repo.gitDir,gitStatus?.repo.commonDir].filter(Boolean))])
  useEffect(()=>{
   if(!ready)return
@@ -163,7 +198,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    const selectedTool=saved.tool==='git'?'git-'+mergedGit[0]:saved.tool??'properties'
    const available=[...mergedGit.map(id=>'git-'+id),...mergedBrowsers.map(id=>'browser-'+id),...mergedDockers.map(id=>'docker-'+id)]
    setTool((/^(git|docker|browser)-/.test(selectedTool)&&!available.includes(selectedTool)?'properties':selectedTool) as Tool)
-   setFocus(saved.focus??'');collapse(saved.collapsed??'')
+   navigate(saved.section);focusHome(saved.focus??'');collapseHome(saved.collapsed??'')
    // A previous Bash integration confirmation is not permission to start a
    // shell. Terminal descriptors are inert until a separate user click.
    setLayout(old=>({...initial,...saved,gitPinned:'',path:old.path,editors:old.editors,activeEditor:old.activeEditor,terminals:old.terminals,activeTerminal:old.activeTerminal}))
@@ -180,7 +215,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   if(!active||!loaded)return
   return adaptive(current.current,4500,async()=>{if(!busy&&!results)await refresh(undefined,true)})
  },[ready,active,loaded,busy,results,refresh])
- const snapshotValue:Layout={...layout,schemaVersion:2,revision:0,browserTabs:browsers.length,focus,collapsed,tool,tools:[...gits.map(id=>toolMeta[id]??{id,kind:'git' as const}),...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
+ const snapshotValue:Layout={...layout,schemaVersion:3,revision:0,browserTabs:browsers.length,focus:homeFocus,collapsed:homeCollapse,section,tool:homeTab,tools:[...gits.map(id=>toolMeta[id]??{id,kind:'git' as const}),...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
  const snapshotKey=JSON.stringify(snapshotValue),latestSnapshot=useRef(snapshotKey);latestSnapshot.current=snapshotKey
  async function persistSnapshot(manual=false){
   if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused&&!manual||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
@@ -321,8 +356,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const obscured=tool==='logs'||tool==='monitor'||focus==='terminal'||collapsed==='left'
  const unavailable=obscured?L('Сначала покажите проводник','Show Explorer first'):!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
  const needsSelection=unavailable||(!picked.length?t.select:undefined),needsFile=unavailable||(!one||one.type!=='file'||picked.length!==1?t.select:undefined)
- const section=['editor','logs','monitor'].includes(tool)
- useEffect(()=>{if(!section)lastHome.current=tool},[tool,section])
+
  useEffect(()=>{
   if(!active)workspaceRoot.current?.querySelectorAll<HTMLElement>('.workMenu:popover-open').forEach(el=>el.hidePopover())
  },[active])
@@ -333,7 +367,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   remove(old=>old.filter(key=>key!==id))
   setToolMeta(old=>Object.fromEntries(Object.entries(old).filter(([key])=>key!==id)))
   if(tool===kind+'-'+id){
-   if(kind==='git')setGitStatus(undefined)
+
    const next=remaining.find(item=>item.kind===kind)??remaining[0]
    setTool(next?(next.kind+'-'+next.id) as Tool:'properties')
   }
@@ -348,7 +382,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    const id=crypto.randomUUID();repos(old=>[...old,id]);value=`git-${id}`
   }
   setTool(value)
-  if(focus||collapsed==='bottom'){setFocus('');collapse('')}
+  if(value!=='editor'&&value!=='monitor'&&value!=='logs'&&(homeFocus||homeCollapse==='bottom')){focusHome('');collapseHome('')}
  }
  const tableGrid=['24px','minmax(7rem,1fr)',columns.extension&&'4.4rem',columns.size&&'5rem',columns.modified&&'9.2rem'].filter(Boolean).join(' ')
  const tableWidth=(12+Number(columns.extension)*5+Number(columns.size)*6+Number(columns.modified)*10)+'rem'
@@ -390,7 +424,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  return <div ref={workspaceRoot} className="work" data-page={section?tool:"home"} onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
   <nav className="studioRail" aria-label={L('Разделы','Sections')}>
    <svg viewBox="0 0 36 28" width="34" height="28" aria-label="DistantGaze">{[0,5,10].map(i=><path key={i} d={`M2 ${11+i}Q10 ${-1+i} 18 ${8+i}T34 ${5+i}`} stroke="currentColor" fill="none" strokeWidth="2.2"/>)}</svg>
-   <RailItem kind="home" label={L('Главная','Home')} current={!section} run={()=>showTool(homeTool(lastHome.current,snapshotValue.tools??[]) as Tool)}/>
+   <RailItem kind="home" label={L('Главная','Home')} current={!section} run={()=>navigate(undefined)}/>
    <RailItem kind="editor" label={L('Редактор','Editor')} current={tool==='editor'} run={()=>showTool('editor')}/>
    <RailItem kind="logs" label={L('Журналы','Logs')} current={tool==='logs'} run={()=>showTool('logs')}/>
    <RailItem kind="monitor" label={L('Мониторинг','Monitor')} current={tool==='monitor'} run={()=>showTool('monitor')}/>
@@ -523,8 +557,8 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
      <TunnelsPane remote={remote} profile={profile} lang={lang} show={tool==='tunnels'} active={active}/>
      {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>closeTool('browser',id)}/>)}
      {dockers.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><DockerPane {...{remote,lang,edit}} restored={toolMeta[id]} onSnapshot={(context,project)=>toolSnapshot({id,kind:'docker',context,project})} show={tool==='docker-'+id} active={active}/></Operation.Provider>)}
-     {gits.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><GitPane remote={remote} path={path} lang={lang} show={tool==='git-'+id} active={active&&tool==='git-'+id} pinned={toolMeta[id]?.project??''} onPin={project=>toolSnapshot({id,kind:'git',project})} onStatus={v=>{if(tool==='git-'+id)setGitStatus(v)}} edit={edit}/></Operation.Provider>)}
-     <Editor problemHost={problemHost} revealEditor={()=>showTool('editor')} track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
+     {gits.map(id=><Operation.Provider key={id} value={()=>acquire(id)}><GitPane remote={remote} path={path} lang={lang} show={tool==='git-'+id} active={active&&tool==='git-'+id} pinned={toolMeta[id]?.project??''} onPin={project=>toolSnapshot({id,kind:'git',project})} edit={edit}/></Operation.Provider>)}
+     <Editor problemHost={problemHost} revealEditor={()=>{navigate('editor');focusEditor('');collapseEditor('')}} track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
      {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool.startsWith('git-')||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)

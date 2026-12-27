@@ -6,3 +6,7 @@ export function restoredIds(kind:LayoutTool['kind'],live:string[],saved:LayoutTo
 export function homeTool(previous:string,tools:LayoutTool[]){
  return tools.some(t=>t.kind+'-'+t.id===previous)?previous:'properties'
 }
+export function ext(path:string){
+ const name=path.slice(path.lastIndexOf('/')+1),dot=name.lastIndexOf('.')
+ return dot>0?name.slice(dot+1).toLowerCase():''
+}
