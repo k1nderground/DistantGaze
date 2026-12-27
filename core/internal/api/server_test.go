@@ -79,7 +79,15 @@ func TestBrowserBoundary(t *testing.T) {
 	request("POST", "auth/activity", "{}", ts.URL, host, 403)
 	csrf = envelope.Data.CSRF
 	request("POST", "auth/activity", "{}", "https://example.invalid", host, 403)
+	s.auth.Lock()
+	client := s.sessions[cookie.Value]
+	short := time.Now().Add(time.Minute)
+	client.idle = short
+	s.auth.Unlock()
 	request("POST", "auth/activity", "{}", ts.URL, host, 200)
+	if !s.terminalAllowed(client, short.Add(time.Minute)) {
+		t.Fatal("activity POST did not renew terminal access")
+	}
 	key = identity.ID()
 	patch := `{"theme":"dark","expectedRevision":1}`
 	request("PATCH", "settings", patch, ts.URL, host, 200)

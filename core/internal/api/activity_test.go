@@ -31,6 +31,14 @@ func TestPassiveSessionAndOperationClock(t *testing.T) {
 			t.Fatal("passive lease", action)
 		}
 	}
+	for i := 1; i < 30; i++ {
+		if !s.terminalAllowed(a, now.Add(time.Duration(i)*time.Minute)) {
+			t.Fatal("terminal bytes blocked before idle expiry")
+		}
+	}
+	if s.terminalAllowed(a, now.Add(30*time.Minute)) || a.idle != now.Add(30*time.Minute) {
+		t.Fatal("emulator replies renewed idle")
+	}
 	s.prune(now.Add(30 * time.Minute))
 	if a.ctx.Err() == nil {
 		t.Fatal("passive session survived")

@@ -25,6 +25,14 @@ func (a *session) expired(now time.Time) bool {
 	return true
 }
 
+// Binary PTY input also carries emulator replies to remote queries. Only
+// the visible browser's activity endpoint reports interactive input.
+func (s *Server) terminalAllowed(a *session, now time.Time) bool {
+	s.auth.Lock()
+	defer s.auth.Unlock()
+	return !a.expired(now)
+}
+
 func (s *Server) activity(a *session, now time.Time) bool {
 	s.auth.Lock()
 	defer s.auth.Unlock()

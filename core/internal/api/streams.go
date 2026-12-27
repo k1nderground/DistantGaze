@@ -181,7 +181,7 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	if req.Action == "terminal" || req.Action == "docker-exec" {
-		c.terminal(space, req, func() bool { return s.activity(a, time.Now()) })
+		c.terminal(space, req, func() bool { return s.terminalAllowed(a, time.Now()) })
 		return
 	}
 	module, action := receiptOperation(req)
@@ -297,7 +297,7 @@ func (c *streamSocket) readChunks(cancel context.CancelFunc) {
 		}
 	}
 }
-func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request, input func() bool) {
+func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request, allowed func() bool) {
 	init, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 	t, e := space.Terminal(init, r)
 	cancel()
@@ -339,7 +339,7 @@ func (c *streamSocket) terminal(space *workspace.Space, r workspace.Request, inp
 			return
 		}
 		if typ == websocket.BinaryMessage {
-			if len(b) > 0 && !input() {
+			if !allowed() {
 				return
 			}
 			if _, e = t.In.Write(b); e != nil {
