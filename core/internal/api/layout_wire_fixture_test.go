@@ -155,8 +155,23 @@ func TestT38T39T46E09SnapshotWire(t *testing.T) {
 	legacy := fmt.Sprintf(`{"path":%q,"favorites":[%q],"view":"table","sort":"name","width":42,"height":52,"browserTabs":0}`, home, home+"/flat-1000")
 	call(a, cookie, va, save(legacy))
 	l := load(a, cookie, va)
-	if l.SchemaVersion != 2 || l.Revision != 1 || l.Path != home {
+	if l.SchemaVersion != 3 || l.Revision != 1 || l.Path != home || l.EditorWidth != 42 || l.EditorHeight != 52 {
 		t.Fatal("legacy upgrade", l)
+	}
+	// Model a genuine stored v2 descriptor, preserving its revision. Loading
+	// upgrades in memory; the subsequent save migrates to v3 atomically.
+	v2 := l
+	v2.SchemaVersion = 2
+	v2.Width, v2.Height = 47, 62
+	v2.EditorWidth, v2.EditorHeight = 0, 0
+	legacyV2, _ := json.Marshal(v2)
+	subject := s.remote.Space(a.owner, va.ID, va.Generation).DraftScope()
+	if _, err := db.Exec("UPDATE explorer SET layout=? WHERE scope=? AND layout_revision=1", string(legacyV2), subject); err != nil {
+		t.Fatal(err)
+	}
+	l = load(a, cookie, va)
+	if l.SchemaVersion != 3 || l.Revision != 1 || l.EditorWidth != 47 || l.EditorHeight != 62 {
+		t.Fatal("v2 migration lost original geometry", l)
 	}
 	browserID, dockerID, draftID := identity.ID(), identity.ID(), identity.ID()
 	l.Width = 200
@@ -178,10 +193,17 @@ func TestT38T39T46E09SnapshotWire(t *testing.T) {
 	}
 	call(a, cookie, va, save(marshal(l)))
 	l = load(a, cookie, va)
-	if l.Revision != 2 || l.Width != 73 || l.Height != 27 || l.Tool != "browser-"+browserID || len(l.Tools) != 2 || len(l.Editors) != 1 || l.Editors[0].Draft != draftID || l.Editors[0].Line != 1 || l.Editors[0].Column != 1 || len(l.Terminals) != 1 || l.Terminals[0].Path != home {
+	if l.SchemaVersion != 3 || l.Revision != 2 || l.Width != 73 || l.Height != 27 || l.EditorWidth != 47 || l.EditorHeight != 62 || l.Tool != "browser-"+browserID || len(l.Tools) != 2 || len(l.Editors) != 1 || l.Editors[0].Draft != draftID || l.Editors[0].Line != 1 || l.Editors[0].Column != 1 || len(l.Terminals) != 1 || l.Terminals[0].Path != home {
 		t.Fatal("typed persisted descriptors/clamps")
 	}
 	fail(a, cookie, va, save(legacy), "CONFLICT")
+	downgrade := l
+	downgrade.SchemaVersion = 2
+	downgrade.EditorWidth, downgrade.EditorHeight = 0, 0
+	fail(a, cookie, va, save(marshal(downgrade)), "CONFLICT")
+	if after := load(a, cookie, va); after.SchemaVersion != 3 || after.Revision != l.Revision || after.EditorWidth != 47 || after.EditorHeight != 62 {
+		t.Fatal("downgrade changed migrated state")
+	}
 	// Exact verified identity scope, even other profile same remote account or
 	// same profile ID from another owner/account. No actual user files/credentials.
 	if x := load(a, cookie, vb); x.Path != "" || x.Revision != 0 {
@@ -194,7 +216,7 @@ func TestT38T39T46E09SnapshotWire(t *testing.T) {
 	// Malformed descriptor/unknown sensitive fields; no arbitrary commands, content or grants.
 	raw := marshal(l)
 	add := func(key string) string { return strings.TrimSuffix(raw, "}") + "," + key + "}" }
-	for _, bad := range []string{add(`"password":"SYNTHETIC-NOT-A-SECRET"`), add(`"command":"echo not-run"`), strings.Replace(raw, `"mode":"auto"`, `"mode":"sh -c echo"`, 1), strings.Replace(raw, `"kind":"browser"`, `"kind":"shell"`, 1), strings.Replace(raw, `"profile":"qa-snapshot-no-spawn"`, `"profile":"qa-snapshot-no-spawn","session":"not-allowed"`, 1), strings.Replace(raw, `"schemaVersion":2`, `"schemaVersion":999`, 1), strings.Replace(raw, doc, home+"/../outside", 1), strings.Replace(raw, `"path":"`+home+`"`, `"path":"/home/dg_e08_alice/.distantgaze-browser/profiles"`, 1)} {
+	for _, bad := range []string{add(`"password":"SYNTHETIC-NOT-A-SECRET"`), add(`"command":"echo not-run"`), strings.Replace(raw, `"mode":"auto"`, `"mode":"sh -c echo"`, 1), strings.Replace(raw, `"kind":"browser"`, `"kind":"shell"`, 1), strings.Replace(raw, `"profile":"qa-snapshot-no-spawn"`, `"profile":"qa-snapshot-no-spawn","session":"not-allowed"`, 1), strings.Replace(raw, `"schemaVersion":3`, `"schemaVersion":999`, 1), strings.Replace(raw, doc, home+"/../outside", 1), strings.Replace(raw, `"path":"`+home+`"`, `"path":"/home/dg_e08_alice/.distantgaze-browser/profiles"`, 1)} {
 		fail(a, cookie, va, save(bad), "INVALID", "UNSAFE")
 	}
 	fail(a, cookie, va, workspace.Request{Action: "palette-exec", Path: home, Query: "echo not-run"}, "INVALID")

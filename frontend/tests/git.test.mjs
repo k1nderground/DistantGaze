@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {gitGraph} from '../src/gitGraph.ts'
-import {beginGitRead,currentGit,publishGit,subscribeGit} from '../src/gitStore.ts'
+import {beginGitRead,currentGit,publishGit,publishGitAction,subscribeGit} from '../src/gitStore.ts'
 const commit=(sha,parents)=>({sha,parents,author:'fixture',email:'fixture@example.invalid',date:'',subject:sha,body:''})
 test('T22 real merge lanes, pending parent frontier survives pagination',()=>{
  const first=[commit('merge',['a','b']),commit('a',['root'])]
@@ -73,4 +73,17 @@ test('in-flight status in another tool cannot publish over a completed stage',()
  assert.equal(newer.current(),false)
  newer.finish()
  assert.equal(currentGit(r,id),staged)
+})
+
+test('delayed write and unscoped init/clone snapshot cannot replace newer sibling state',()=>{
+ const r={sid:'mutation-order',generation:1},repo='new-repo'
+ const old={repo:{id:repo},revision:'opaque-old'},current={repo:{id:repo},revision:'opaque-new'}
+ const older=beginGitRead(r,repo),newer=beginGitRead(r,repo)
+ assert.equal(publishGitAction(newer,current),true)
+ assert.equal(publishGitAction(older,old),false)
+ assert.equal(publishGitAction(undefined,old),false)
+ const wrongRepo=beginGitRead(r,'other')
+ assert.equal(publishGitAction(wrongRepo,old),false)
+ wrongRepo.finish()
+ assert.equal(currentGit(r,repo),current)
 })

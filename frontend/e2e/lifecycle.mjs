@@ -45,7 +45,8 @@ export async function githubLease({js,click,until}){
 
 async function keyboardClose({js,send,selector}){
  assert.ok(await js(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)return false;el.focus();return document.activeElement===el})()`))
- for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'})
+ await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13})
 }
 export async function problemsAndFocus({js,click,send,until,ssh,dir}){
  const path=dir+'/broken.json',original=ssh('cat -- '+path)
@@ -61,15 +62,17 @@ export async function problemsAndFocus({js,click,send,until,ssh,dir}){
  const match=/broken\.json:(\d+):(\d+)/.exec(marker)
  assert.ok(match)
  await click('.bottomProblems button')
- assert.ok(await js("document.activeElement.closest('.remoteEditor .monaco-editor')&&document.activeElement.offsetWidth>0"),'diagnostic click must synchronously focus Monaco')
+ assert.ok(await js("document.activeElement.closest('.remoteEditor .monaco-editor')?.getBoundingClientRect().width>0"),'diagnostic click must synchronously focus Monaco')
  await send('Input.insertText',{text:'X'})
  const lines=original.split('\n'),line=Number(match[1])-1,col=Number(match[2])-1
  lines[line]=lines[line].slice(0,col)+'X'+lines[line].slice(col)
  await until('editor received the first character',()=>js("!!document.querySelector('.remoteEditor:not([hidden]) .editorCommands>button:first-child:enabled')"))
  await click('.remoteEditor .editorCommands>button:first-child')
  await until('exact bytes at diagnostic position',()=>ssh('cat -- '+path)===lines.join('\n'))
- const close='.editorTabs .active button+button'
+ const close='.editorTabs .active button+button:enabled'
+ await until('save settled and clean',()=>js("document.querySelector('.editorTabs .active [role=tab]')?.textContent==='broken.json'&&!!document.querySelector('.editorTabs .active button+button:enabled')"))
  await keyboardClose({js,send,selector:close})
+ await until('saved document actually closed',()=>js("document.querySelectorAll('.editorTabs [role=tab]').length===1"))
  await until('focus in neighboring document',()=>js("document.activeElement.matches('.editorTabs [role=tab]')"))
  await keyboardClose({js,send,selector:close})
  await until('last document focus fallback',()=>js("!document.querySelector('.editorTabs [role=tab]')&&document.activeElement.closest('.work')&&document.activeElement.offsetWidth>0"))
@@ -215,4 +218,89 @@ export async function closeNeighbor({send,js,until,name,shellPids,beforeShells})
  assert.equal(await js('window.remoteStarts'),0)
  assert.equal(await js("document.querySelectorAll('.xterm,.remoteChrome canvas,.mutationReceipt').length"),0)
  assert.equal(shellPids(),beforeShells)
+}
+
+// Requires the explicitly prepared OpenSSH fixture's /bin/bash adapter.
+// Forward the actual CWD request; delay its response and deliver a controlled
+// negative result to reproduce the race with a user moving to Explorer.
+export async function delayedCwdFallback({send,js,click,until}){
+ const activeTerm='.console .shells > div:not([hidden]) .xterm'
+ await click('.console button[popovertarget]')
+ await until('Bash mode available',()=>js("!!document.querySelector('.console select option[value=bash]')"))
+ await js("(()=>{const m=document.querySelector('.console select');m.value='bash';m.dispatchEvent(new Event('change',{bubbles:true}));m.closest('.workMenu').hidePopover()})()")
+ await js("(()=>{const ask=window.confirm;try{window.confirm=m=>/Bash integration|интеграцию Bash/.test(m);document.querySelector('.console .bar button:first-child').click()}finally{window.confirm=ask}})()")
+ await until('explicit Bash PTY ready',()=>js(`document.querySelectorAll('.console .xterm').length===2&&!!document.querySelector('${activeTerm} .xterm-rows')?.textContent.trim()`))
+ await js(`(()=>{
+  const send=WebSocket.prototype.send;window.cwdCalls=0;window.extraStarts=0
+  WebSocket.prototype.send=function(data){
+   let msg;try{msg=typeof data==='string'&&JSON.parse(data)}catch{}
+   if(msg?.request?.action==='terminal')window.extraStarts++
+   if(msg?.action==='cwd'){
+    window.cwdCalls++
+    const onMessage=this.onmessage
+    this.onmessage=e=>{
+     let result;try{result=typeof e.data==='string'&&JSON.parse(e.data)}catch{}
+     if(result?.type==='cwd'){
+      window.releaseCwd=()=>{this.onmessage=onMessage;onMessage.call(this,{data:JSON.stringify({type:'cwd',changed:false})})}
+     }else onMessage.call(this,e)
+    }
+   }
+   return send.call(this,data)
+  }
+  window.restoreCwd=()=>{WebSocket.prototype.send=send}
+ })()`)
+ try{
+  await click('[data-actions=explorer]')
+  await until('Open Terminal Here visible',()=>js("!!document.querySelector('.popup button:enabled')"))
+  await click('.popup button')
+  await until('CWD response held',()=>js('window.cwdCalls===1&&!!window.releaseCwd'))
+  await js("document.querySelector('.explorerPane .bar input').focus();true")
+  await js('window.releaseCwd();true')
+  await until('explicit fallback offer without focus theft',()=>js("document.activeElement.matches('.explorerPane .bar input')&&!!document.querySelector('.console .pendingTerminals small')"))
+  assert.equal(await js('window.extraStarts'),0)
+  assert.equal(await js("document.querySelectorAll('.console .xterm').length"),2)
+  await click('.console .pendingTerminals button')
+  await until('explicit acceptance opens exactly one shell',()=>js('window.extraStarts===1'))
+  await until('three real PTYs',()=>js("document.querySelectorAll('.console .xterm').length===3"))
+  for(let n=2;n>=1;n--){
+   await keyboardClose({js,send,selector:'.console [role=tab][aria-selected=true]+button'})
+   await until('explicit extra shell closed',()=>js(`document.querySelectorAll('.console .xterm').length===${n}`))
+  }
+  assert.ok(await js("window.shellNode.isConnected"))
+ }finally{
+  await js("window.restoreCwd();document.querySelector('.console button[popovertarget]').click();true")
+  await js("(()=>{const m=document.querySelector('.console select');m.value='';m.dispatchEvent(new Event('change',{bubbles:true}));m.closest('.workMenu').hidePopover()})()")
+ }
+}
+
+// Opt-in real Python language server, never a renderer mock. Exercise native
+// Monaco F12 in the same model so a resize/tab-change cannot hide a stale
+// registered-opener visibility closure.
+export async function sameFileDefinition({send,js,click,until,dir}){
+ await js("document.querySelector('.fileRow[title$=\"/samefile.py\"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));true")
+ await until('same file opened',()=>js("document.querySelector('.editorTabs [aria-selected=true]')?.textContent==='samefile.py'"))
+ await js(`(()=>{
+  const ask=window.confirm,enter=window.prompt
+  try{
+   window.prompt=()=>${JSON.stringify(dir)}
+   window.confirm=m=>m.includes(${JSON.stringify(dir)})&&/language server|серверу языка/i.test(m)
+   ;[...document.querySelectorAll('.lspTools button')].find(b=>/Connect LSP|Подключить LSP/.test(b.textContent)).click()
+  }finally{window.confirm=ask;window.prompt=enter}
+ })()`)
+ await until('real Python LSP ready',()=>js("document.querySelector('.lspTools span')?.textContent.startsWith('Remote LSP ·')"))
+ const point=await until('reference glyph measured',()=>js(`(()=>{
+  const line=[...document.querySelectorAll('.remoteEditor .view-line')].find(e=>e.textContent.includes('value')&&e.textContent.includes('e11_target'));if(!line)return false
+  const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT)
+  while(walker.nextNode()){const n=walker.currentNode,i=n.textContent.indexOf('e11_target');if(i<0)continue;const range=new Range();range.setStart(n,i+2);range.setEnd(n,i+3);const b=range.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}}
+  return false
+ })()`))
+ for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point})
+ await until('reference cursor positioned',()=>js("document.querySelector('.editorStatus span:nth-of-type(2)')?.textContent.startsWith('4:')"))
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'F12',code:'F12',windowsVirtualKeyCode:123})
+ await send('Input.dispatchKeyEvent',{type:'keyUp',key:'F12',code:'F12',windowsVirtualKeyCode:123})
+ await until('native F12 same-file definition',()=>js("document.querySelector('.editorTabs [aria-selected=true]')?.textContent==='samefile.py'&&document.querySelector('.editorStatus span:nth-of-type(2)')?.textContent.startsWith('1:5')"))
+ assert.ok(await js("document.activeElement.closest('.remoteEditor .monaco-editor')?.getBoundingClientRect().width>0"))
+ await keyboardClose({js,send,selector:'.editorTabs .active button+button:enabled'})
+ await until('Definition fixture closed without another model',()=>js("document.querySelectorAll('.editorTabs [role=tab]').length===1"))
+ await click('.studioRail button')
 }

@@ -8,7 +8,7 @@ import type {Remote,GitRepo,GitStatus,GitDiscovery,GitEntry,GitDiff,GitHistory,G
 import {run,join} from './files.ts'
 import {gitGraph} from './gitGraph.ts'
 import {GitHubPane} from './GitHubPane.tsx'
-import {beginGitRead,currentGit,publishGit,subscribeGit} from './gitStore.ts'
+import {beginGitRead,currentGit,publishGit,publishGitAction,subscribeGit} from './gitStore.ts'
 import './git.css'
 
 type Op=NonNullable<GitRequest['operation']>
@@ -21,6 +21,9 @@ const branchName=(r:GitRef)=>r.name.replace(/^refs\/(heads|remotes|tags)\//,'')
 const emptyRefs:GitReferences={refs:[],remotes:[],stashes:[],revision:''}
 const tabs=['changes','history','graph','branches','stashes','remotes'] as const
 const errorLabels:Record<string,[string,string]>={
+ GIT_UNKNOWN:['Нет подтверждённого кода завершения Git. Проверьте результат перед повтором.','Git exit was not confirmed. Verify outcome before retrying.'],
+ GIT_NOT_DISPATCHED:['Команда Git не была запущена.','Git command was not dispatched.'],
+ RECEIPT_LIMIT:['Достигнут лимит неподтверждённых записей этого рабочего пространства. Просмотрите результаты операций.','Operation receipt limit for this workspace. Review and dismiss completed results.'],
  GIT_FAILED:['Git завершился с ошибкой. Проверьте состояние перед повтором.','Git exited with an error. Reconcile status before retrying.'],
  GIT_UNSAFE_CONFIG:['Небезопасный Git-фильтр или конфигурация транспорта. Операция не выполнена.','Unsafe Git filter or transport configuration. Operation not performed.'],
  GIT_IDENTITY_MISSING:['Настройте user.name и user.email в Git на сервере.','Configure Git user.name and user.email on the server.'],
@@ -144,20 +147,20 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   const describe=(explicit??operation)+'\n'+dest+'\n'+t('Git выполнится на сервере от текущего SSH-пользователя; операции могут запускать доверенные хуки/фильтры. Продолжить?','Git runs on the server as the current SSH account; operations may execute trusted hooks/filters. Continue?')
   if(!confirm(describe))return
   read.current?.abort()
-  const write=target?beginGitRead(r,target.id):undefined
+  const write=!newRepo&&target?beginGitRead(r,target.id):undefined
   const ctrl=new AbortController();const release=acquire();action.current=ctrl;setBusy(true);setWarning('');setOutcome('')
   try{
    const result=await run<GitActionResult>(r,{action:'git-action',path:dest,git:{repo:target?.id??'',operation,expected:status?.revision??'',trust:true,confirm:true,...params}},{signal:ctrl.signal})
 
    setOutcome('git · '+operation+' · '+t('код','exit')+' '+result.exit+' · '+dest+(result.code==='OK'?'':' · '+err(lang,result.code)))
-   const stillCurrent=target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
+   const stillCurrent=!newRepo&&target?matches(target,r):current.current.remote.sid===r.sid&&current.current.remote.generation===r.generation&&current.current.path===path
    if(!stillCurrent||current.current.remote.stale)return
-   if(result.status&&(!write||write.current()))publishGit(r,result.status)
+   publishGitAction(write,result.status)
    if(result.repo){setRepos([result.repo]);chooseRepo(result.repo);if(pinned)onPin(result.repo.root)}
 
-   if(result.code!=='OK')setWarning(err(lang,result.code))
+   if(result.code!=='OK')setWarning(err(lang,result.code)+(result.exit>0?' · '+t('Проверьте состояние перед повтором','Reconcile status before retrying'):''))
    if(result.code==='OK'){if(operation==='commit'||operation==='amend'){setMessage('');setDescription('')}setDiff(undefined);setConflict(undefined)}
-   if(!result.repo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
+   if(!newRepo&&target)await refresh(target,ctrl.signal,result.code!=='OK')
    }catch(e){
    setOutcome('git · '+operation+' · '+dest+' · '+err(lang,e)+' · '+t('Проверьте результат перед повтором','Verify outcome before retrying'))
   }

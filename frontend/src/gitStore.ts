@@ -13,7 +13,11 @@ export function beginGitRead(r:Subject,repo:string){
  const id=key(r,repo),ticket=Symbol()
  readers.set(id,ticket)
  const current=()=>readers.get(id)===ticket
- return {current,finish:()=>{if(current())readers.delete(id)}}
+ return {current,finish:()=>{if(current())readers.delete(id)},publish:(state:GitStatus)=>{if(!current()||state.repo.id!==repo)return false;publishGit(r,state);return true}}
+}
+// New repositories are identities, not snapshots with an established ordering.
+export function publishGitAction(ticket:ReturnType<typeof beginGitRead>|undefined,state:GitStatus|undefined){
+ return !!state&&!!ticket?.publish(state)
 }
 export function publishGit(r:Subject,state:GitStatus){
  const id=key(r,state.repo.id)

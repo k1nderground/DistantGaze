@@ -13,7 +13,8 @@ import {shellMode} from './shell.ts'
 import {run} from './files.ts'
 
 type Tab={docker?:import('./generated.ts').DockerRequest,id:number,path:string,mode:string}
-type Controller={change:(path:string)=>void,find:(text:string)=>void}
+type CwdIntent={eligible:()=>boolean,offer:()=>void}
+type Controller={change:(path:string,intent:CwdIntent)=>void,find:(text:string)=>void}
 type Log={arguments:string,module:string,operation:string,result:string,at:string,exit:number|null}
 type Props={problems:(el:HTMLDivElement|null)=>void,lang:"ru"|"en",consent:boolean,allow:()=>void,t:Words,remote:Remote,active:boolean,request?:(current:Remote)=>string|undefined,report:(text:string)=>void,restore?:{id:number,terminals:LayoutTerminal[],split:Layout['terminalSplit'],active:number},onSnapshot?:(terminals:LayoutTerminal[],split:NonNullable<Layout['terminalSplit']>,active:number)=>void}
 export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{tab:Tab,t:Words,remote:Remote,register:(v?:Controller)=>void,fallback:(p:string)=>void,report:Props['report'],onCwd?:(path:string)=>void,onEnded?:()=>void}){
@@ -27,6 +28,8 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{
   const focusIfIntended=()=>{if(el.clientWidth&&el.clientHeight&&(focusIntended&&document.activeElement===focusTarget||el.contains(document.activeElement)))term.focus()}
   document.addEventListener('focusin',moved)
   document.addEventListener('pointerdown',moved)
+  const typed=(e:Event)=>{if(!el.contains(e.target as Node))focusIntended=false}
+  document.addEventListener('keydown',typed)
   const term=new Terminal({scrollback:4000,fontSize:13,fontFamily:'Menlo,Consolas,monospace',allowProposedApi:false,linkHandler:{activate:()=>{}},theme:{background:'#121c18',foreground:'#e1f1e8',cursor:'#4bc49a'}})
   const fit=new FitAddon(),search=new SearchAddon()
   term.loadAddon(fit);term.loadAddon(search);term.open(el);fit.fit()
@@ -34,13 +37,14 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{
   const ws=workspaceSocket(remote.sid,remote.generation,{action:tab.docker?'docker-exec':'terminal',docker:tab.docker,path:tab.path,mode:tab.mode,cols:term.cols,rows:term.rows})
   const encoder=new TextEncoder()
   let unsafeUntil=0
-  let ready=false,pending='',disposed=false
+  let ready=false,pending:{path:string,intent:CwdIntent}|undefined,disposed=false
   const send=(b:Uint8Array)=>{
    if(!ready||ws.readyState!==1)return
    if(ws.bufferedAmount>1048576||b.length>1048576){latest.current.report(latest.current.t.LIMIT);return}
    for(let i=0;i<b.length;i+=65536)ws.send(b.slice(i,i+65536))
   }
   term.onData(data=>{
+   if(pending)focusIntended=false
    if(/[\r\n\x03\x04\x1a]/.test(data))unsafeUntil=performance.now()+750
    send(encoder.encode(data))
   })
@@ -82,29 +86,39 @@ export function Emulator({tab,t,remote,register,fallback,report,onCwd,onEnded}:{
    if(msg.error){latest.current.report(message(latest.current.t,msg.error));return}
    if(msg.type==='ready'){ready=true;fit.fit();focusIfIntended()}
    if(msg.type==='cwd'){
-    const target=pending;pending=''
-    if(!msg.changed)latest.current.fallback(target)
-    else {latest.current.onCwd?.(target);focusIfIntended()}
+    const request=pending;pending=undefined
+    if(!request||disposed)return
+    if(!msg.changed){
+     const stillOwnsFocus=focusIntended&&(document.activeElement===focusTarget||el.contains(document.activeElement))
+     if(stillOwnsFocus&&el.clientWidth&&el.clientHeight&&request.intent.eligible())latest.current.fallback(request.path)
+     else request.intent.offer()
+    }else {latest.current.onCwd?.(request.path);if(request.intent.eligible())focusIfIntended()}
    }
   }
   ws.onclose=()=>{ready=false;if(!disposed){setEnded(true);latest.current.onEnded?.()}}
-  register({change:path=>{
+  register({change:(path,intent)=>{
    if(performance.now()<unsafeUntil||!ready||pending||tab.mode!=='bash'||ws.readyState!==1){latest.current.fallback(path);return}
-   focusTarget=document.activeElement;focusIntended=true;pending=path;ws.send(JSON.stringify({action:'cwd',path}))
+   focusTarget=document.activeElement;focusIntended=true;pending={path,intent};ws.send(JSON.stringify({action:'cwd',path}))
   },find:value=>search.findNext(value)})
-  return ()=>{disposed=true;document.removeEventListener('focusin',moved);document.removeEventListener('pointerdown',moved);el.removeEventListener('paste',nativePaste,true);register();stopFont();observer.disconnect();ws.close();term.dispose()}
+  return ()=>{disposed=true;document.removeEventListener('focusin',moved);document.removeEventListener('pointerdown',moved);document.removeEventListener('keydown',typed);el.removeEventListener('paste',nativePaste,true);register();stopFont();observer.disconnect();ws.close();term.dispose()}
  },[tab,remote.sid,remote.generation])
  return <div className="emulator"><div ref={root}/>{ended&&<span role="status">{t.terminalEnded}</span>}</div>
 }
 export function Console({problems,lang,consent,allow,remote,t,active,request,report,restore,onSnapshot}:Props){
  const [tabs,setTabs]=useState<Tab[]>([])
- const [selected,select]=useState(0)
+ const [selected,setSelected]=useState(0)
+ const navigation=useRef(0),requests=useRef(0)
+ const select=(id:number)=>{navigation.current++;setSelected(id)}
+ const [offer,setOffer]=useState<string>()
  const [mode,setMode]=useState('auto')
  const [split,setSplit]=useState<NonNullable<Layout['terminalSplit']>>('single')
  const [descriptors,setDescriptors]=useState<LayoutTerminal[]>([]),[cwd,setCwd]=useState<Record<number,string>>({})
  const snapshot=useRef(onSnapshot);snapshot.current=onSnapshot
- useEffect(()=>{if(!restore)return;setDescriptors(restore.terminals.filter(d=>!tabs.some(t=>t.id===d.id)));setSplit(restore.split??'single');if(restore.active)select(restore.active);serial.current=Math.max(serial.current,...restore.terminals.map(t=>t.id),0)},[restore?.id])
- const [panel,panelSelect]=useState<'pty'|'activity'|'problems'>('pty')
+ useEffect(()=>{if(!restore)return;setOffer(undefined);setDescriptors(restore.terminals.filter(d=>!tabs.some(t=>t.id===d.id)));setSplit(restore.split??'single');if(restore.active)select(restore.active);serial.current=Math.max(serial.current,...restore.terminals.map(t=>t.id),0)},[restore?.id])
+ const [panel,setPanel]=useState<'pty'|'activity'|'problems'>('pty')
+ const panelSelect=(value:typeof panel)=>{navigation.current++;setPanel(value)}
+ const current=useRef({active,selected,panel,sid:remote.sid,generation:remote.generation})
+ current.current={active,selected,panel,sid:remote.sid,generation:remote.generation}
  const activity=panel==='activity',setActivity=(value:boolean)=>panelSelect(value?'activity':'pty')
  const [logs,setLogs]=useState<Log[]>([])
  const controllers=useRef(new Map<number,Controller>())
@@ -123,9 +137,14 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
  useEffect(()=>{
   const path=request?.(remote)
   if(!path)return
-  setActivity(false)
+  setActivity(false);setOffer(undefined)
+  const id=++requests.current,nav=navigation.current,sid=remote.sid,generation=remote.generation
+  const sameRequest=()=>requests.current===id&&current.current.sid===sid&&current.current.generation===generation
   const controller=controllers.current.get(selected)
-  if(controller)controller.change(path);else add(path)
+  if(controller)controller.change(path,{
+   eligible:()=>sameRequest()&&navigation.current===nav&&current.current.active&&current.current.panel==='pty'&&current.current.selected===selected,
+   offer:()=>{if(sameRequest())setOffer(path)}
+  });else add(path)
  },[request])
  useEffect(()=>{
   if(!active||!activity)return
@@ -158,6 +177,11 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
   <div {...strip.panel} className="panelContents">
   <div hidden={panel!=='problems'} ref={problems} className="bottomProblems"/>
   {activity&&<div className="logs">{!logs.length?t.none:[...logs].reverse().map((l,i)=><div key={i}><time>{new Date(l.at).toLocaleTimeString()}</time> <bdi>{l.module} · {l.operation} {l.arguments}</bdi> · {message(t,l.result)} {l.exit!==null&&t.exit+' '+l.exit}</div>)}</div>}
+  {panel==='pty'&&offer&&<div className="bar pendingTerminals" role="status">
+   <small>{lang==='ru'?'Не удалось сменить каталог. Открыть новый терминал?':'Cannot change directory. Open a new terminal?'}</small>
+   <button onClick={()=>{const target=offer;setOffer(undefined);add(target)}}>{t.newTerm} · {offer}</button>
+   <button aria-label={t.close} onClick={()=>setOffer(undefined)}>×</button>
+  </div>}
   {panel==='pty'&&descriptors.length>0&&<div className="bar pendingTerminals">{descriptors.map(d=><span key={d.id}><button title={d.path} onClick={()=>add(d.path,d)}>{t.restore} #{d.id} · {d.path||t.home}</button><button aria-label={t.close+` #${d.id}`} onClick={()=>setDescriptors(old=>old.filter(x=>x.id!==d.id))}>×</button></span>)}</div>}
   {panel==='pty'&&!tabs.length&&<button className="startTerm" onClick={()=>add('')}>＋ {t.newTerm}</button>}
   <div className={'shells '+split} hidden={panel!=='pty'||!tabs.length}>

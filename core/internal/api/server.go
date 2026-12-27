@@ -24,17 +24,18 @@ import (
 )
 
 type session struct {
-	socketUse    [3]int // guarded by Server.sockets
-	downloads    downloads
-	draftGrants  draftGrants
-	owner        string
-	jobs         *jobs.Manager
-	confirm      confirmation
-	started      map[string]bool
-	csrf         string
-	expiry, idle time.Time
-	ctx          context.Context
-	revoke       context.CancelFunc
+	socketUse       [3]int // guarded by Server.sockets
+	downloads       downloads
+	draftGrants     draftGrants
+	owner           string
+	jobs            *jobs.Manager
+	confirm         confirmation
+	started         map[string]bool
+	csrf            string
+	expiry, idle    time.Time
+	ctx             context.Context
+	revoke          context.CancelFunc
+	receiptWarnings sync.Map // scope-bound, only on durable finish failure
 }
 type record struct {
 	digest             [32]byte
@@ -468,6 +469,8 @@ func (w response) result(v any, err error) {
 		w.ok(v)
 	case sql.ErrNoRows:
 		w.fail(404, "NOT_FOUND")
+	case store.ErrReceiptLimit:
+		w.fail(429, "RECEIPT_LIMIT")
 	case store.ErrConflict, jobs.ErrFinished:
 		w.fail(409, "STALE_STATE")
 	case vault.Locked:

@@ -68,6 +68,8 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
    DOCKER_MISSING:l('Docker CLI не найден','Docker CLI missing'),
    DOCKER_FAILED:l('Docker отклонил запрос. Проверьте конфигурацию и права.','Docker rejected the request. Check configuration and permissions.'),
    DOCKER_BUSY:l('Docker занят или ожидает сверки. Чтение доступно.','Docker busy or awaiting reconciliation. Reads remain available.'),
+   RECEIPT_LIMIT:l('Просмотрите и закройте завершённые записи операций этого рабочего пространства.','Review and dismiss completed operation receipts for this workspace.'),
+   DOCKER_NOT_DISPATCHED:l('Запрос Docker не был запущен.','Docker operation was not dispatched.'),
    DOCKER_UNKNOWN:l('Результат неизвестен. Сверьте состояние перед повтором.','Outcome unknown. Reconcile before retrying.'),
    UNSAFE:l('Недопустимый путь, контекст или параметр','Unsafe path, context or option'),
    DENIED:l('Нет доступа к Docker или каталогу','Docker or directory access denied')

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -17,6 +18,9 @@ type Receipt struct {
 	Generation int    `json:"generation"`
 	CreatedAt  string `json:"createdAt"`
 }
+
+var ErrReceiptLimit = errors.New("receipt scope limit")
+
 type ReceiptScope struct {
 	Owner, Profile, Subject, Account string
 }
@@ -36,6 +40,9 @@ func ValidReceiptAction(module, action string) bool {
 	return slices.Contains(strings.Fields(allowed), action)
 }
 
+const receiptFamily = `owner=? AND profile_id=? AND json_extract(metadata_json,'$.scope')=?
+ AND ((?='' AND kind IN ('receipt.git','receipt.docker')) OR (?!='' AND kind='receipt.github' AND json_extract(metadata_json,'$.account')=?))`
+
 func (s *Store) BeginReceipt(scope ReceiptScope, id, sid string, generation int, module, action string) error {
 	if scope.Owner == "" || scope.Profile == "" || scope.Subject == "" || id == "" || sid == "" || generation < 1 {
 		return ErrInput
@@ -54,15 +61,16 @@ func (s *Store) BeginReceipt(scope ReceiptScope, id, sid string, generation int,
 	defer tx.Rollback()
 	// Explicitly acknowledged receipts may be pruned. Never discard unknown
 	// outcomes merely to make room for additional writes.
-	if _, err = tx.Exec("DELETE FROM jobs WHERE profile_id IS NOT NULL AND owner=? AND kind IN ('receipt.git','receipt.docker','receipt.github') AND status='acknowledged'", scope.Owner); err != nil {
+	args := []any{scope.Owner, scope.Profile, scope.Subject, scope.Account, scope.Account, scope.Account}
+	if _, err = tx.Exec("DELETE FROM jobs WHERE "+receiptFamily+" AND status='acknowledged'", args...); err != nil {
 		return err
 	}
 	var outstanding int
-	if err = tx.QueryRow("SELECT count(*) FROM jobs WHERE profile_id IS NOT NULL AND owner=? AND kind IN ('receipt.git','receipt.docker','receipt.github')", scope.Owner).Scan(&outstanding); err != nil {
+	if err = tx.QueryRow("SELECT count(*) FROM jobs WHERE "+receiptFamily, args...).Scan(&outstanding); err != nil {
 		return err
 	}
 	if outstanding >= 500 {
-		return ErrConflict
+		return ErrReceiptLimit
 	}
 	if _, err = tx.Exec(`INSERT INTO jobs(id,owner,profile_id,session_generation,kind,status,result_ref,metadata_json,created_at,updated_at)
 		VALUES(?,?,?,?,?,'running',?,?,?,?)`, id, scope.Owner, scope.Profile, generation, "receipt."+module, sid, string(metadata), now(), now()); err != nil {
@@ -77,7 +85,7 @@ func (s *Store) FinishReceipt(owner, id, status string) error {
 		return ErrInput
 	}
 	return changed(s.Exec(`UPDATE jobs SET status=?,updated_at=? WHERE id=? AND owner=? AND profile_id IS NOT NULL
-		AND kind IN ('receipt.git','receipt.docker','receipt.github') AND status='running'`, status, now(), id, owner))
+		AND kind IN ('receipt.git','receipt.docker','receipt.github') AND status IN ('running',?)`, status, now(), id, owner, status))
 }
 
 const receiptFilter = `owner=? AND profile_id=? AND kind IN ('receipt.git','receipt.docker','receipt.github')

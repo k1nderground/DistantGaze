@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/k1nderground/DistantGaze/core/internal/store"
 	"github.com/k1nderground/DistantGaze/core/internal/workspace"
 )
 
@@ -171,18 +172,26 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	module, action := receiptOperation(req)
+	var receiptScope store.ReceiptScope
 	if module != "" {
 		scope, gen, err := s.receiptScope(a, parts[2], hello.Generation)
 		if err != nil || scope.Subject != space.DraftScope() {
 			c.send(obj{"error": "DISCONNECTED"})
 			return
 		}
+		receiptScope = scope
 		if err = s.db.BeginReceipt(scope, req.ID, parts[2], gen, module, action); err != nil {
-			c.send(obj{"error": "CONFLICT"})
+			code := "CONFLICT"
+			if err == store.ErrReceiptLimit {
+				code = "RECEIPT_LIMIT"
+			}
+			c.send(obj{"error": code})
 			return
 		}
 	}
 	var data any
+	var receiptErr error
+	entered := false
 	if req.Action == "browser-stream" {
 		go c.readChunks(cancel)
 		space.BrowserStream(ctx, req, c.next, func(b []byte) error { return c.write(websocket.BinaryMessage, b) })
@@ -190,8 +199,10 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 	}
 	if req.Action == "docker" && req.Docker != nil && req.Docker.Confirm || req.Action == "browser" && req.Mode == "start" {
 		type outcome struct {
-			result any
-			err    error
+			result     any
+			err        error
+			receiptErr error
+			entered    bool
 		}
 		done := make(chan outcome, 1)
 		// Job cancellation must unblock progress ACKs without closing the socket
@@ -216,13 +227,15 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 			}
 			var result any
 			err := work.Err()
-			if err == nil {
+			entered := err == nil
+			if entered {
 				result, err = space.Run(work, req, c)
 			}
+			receiptErr := err
 			if work.Err() != nil && err != nil && workspace.Code(err) != "DOCKER_UNKNOWN" && workspace.Code(err) != "BROWSER_UNKNOWN" {
 				err = context.Canceled
 			}
-			done <- outcome{result, err}
+			done <- outcome{result: result, err: err, receiptErr: receiptErr, entered: entered}
 			if workspace.Code(err) == "DOCKER_UNKNOWN" || workspace.Code(err) == "BROWSER_UNKNOWN" {
 				return context.DeadlineExceeded
 			}
@@ -236,16 +249,23 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 			close(ready)
 			res := <-done
 			data, e = res.result, res.err
+			receiptErr, entered = res.receiptErr, res.entered
 		}
 	} else {
 		go c.readChunks(cancel)
+		entered = ctx.Err() == nil
 		data, e = space.Run(ctx, req, c)
+		receiptErr = e
 	}
 	if module != "" {
-		_ = s.db.FinishReceipt(a.owner, req.ID, streamReceiptStatus(data, e))
+		s.finishReceipt(a, receiptScope, req.ID, streamReceiptStatus(module, entered, data, receiptErr))
 	}
 	if e != nil {
-		c.send(obj{"error": workspace.Code(e)})
+		code := workspace.Code(e)
+		if module == "docker" && !entered {
+			code = "DOCKER_NOT_DISPATCHED"
+		}
+		c.send(obj{"error": code})
 		return
 	}
 	c.send(obj{"data": data})

@@ -18,6 +18,44 @@ type GitActionResult struct {
 	Repo   *GitRepo   `json:"repo,omitempty"`
 }
 
+// Readback is advisory: classification is from the command's actual exit
+// evidence, not the success or timing of a subsequent status request.
+func gitMutationResult(result gitOutput, readback func() (*GitRepo, *GitStatus, error)) GitActionResult {
+	outcome := GitActionResult{Exit: result.exit}
+	switch {
+	case !result.attempted:
+		outcome.Code = Code(GitNotDispatched)
+	case !result.observed:
+		outcome.Code = Code(GitUnknown)
+	case result.exit == 0:
+		outcome.Code = "OK"
+	default:
+		outcome.Code = Code(result.err)
+	}
+	if result.observed && readback != nil {
+		repo, status, _ := readback()
+		outcome.Repo, outcome.Status = repo, status
+	}
+	return outcome
+}
+
+func (s *Space) gitNewResult(ctx context.Context, f *sftp.Client, root string, result gitOutput) GitActionResult {
+	return gitMutationResult(result, func() (*GitRepo, *GitStatus, error) {
+		if result.exit != 0 || ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		repo, err := s.gitRepo(ctx, f, root)
+		if err != nil {
+			return nil, nil, err
+		}
+		status, err := s.gitStatus(ctx, f, repo)
+		if err != nil {
+			return &repo, nil, err
+		}
+		return &repo, &status, nil
+	})
+}
+
 func (s *Space) gitIdentity(ctx context.Context, repo GitRepo) (name, email string, ok bool) {
 	read := func(key string) string {
 		raw, e := s.gitRun(ctx, repo.Root, false, nil, "config", "--get", key)
@@ -95,18 +133,7 @@ func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequ
 		}
 		result := s.gitCommand(ctx, r.Path, true, nil, "init", "--initial-branch=main", "--template=")
 		s.log("Git", "init", result.err, &result.exit)
-		if result.err != nil {
-			return GitActionResult{Code: Code(result.err), Exit: result.exit}, nil
-		}
-		repo, e := s.gitRepo(ctx, f, r.Path)
-		if e != nil {
-			return nil, e
-		}
-		status, e := s.gitStatus(ctx, f, repo)
-		if e != nil {
-			return nil, e
-		}
-		return GitActionResult{"OK", 0, &status, &repo}, nil
+		return s.gitNewResult(ctx, f, r.Path, result), nil
 	}
 	if containing, err := s.gitRepo(ctx, f, r.Path); err == nil {
 		rewrite := s.gitCommand(ctx, containing.Root, false, nil, "config", "--includes", "--name-only", "--null", "--get-regexp", `^url\.`)
@@ -127,18 +154,7 @@ func (s *Space) gitNew(ctx context.Context, f *sftp.Client, r Request, g GitRequ
 	}
 	result := s.gitCommand(ctx, r.Path, true, nil, "clone", "--template=", "--no-recurse-submodules", "--no-hardlinks", "--", g.URL, g.Dest)
 	s.log("Git", "clone", result.err, &result.exit)
-	if result.err != nil {
-		return GitActionResult{Code: Code(result.err), Exit: result.exit}, nil
-	}
-	repo, e := s.gitRepo(ctx, f, g.Dest)
-	if e != nil {
-		return nil, e
-	}
-	status, e := s.gitStatus(ctx, f, repo)
-	if e != nil {
-		return nil, e
-	}
-	return GitActionResult{"OK", 0, &status, &repo}, nil
+	return s.gitNewResult(ctx, f, g.Dest, result), nil
 }
 func (s *Space) gitExpectedRef(ctx context.Context, repo GitRepo, g GitRequest) error {
 	var target string
@@ -568,20 +584,16 @@ func (s *Space) gitMutate(ctx context.Context, f *sftp.Client, repo GitRepo, id 
 	}
 	result := s.gitCommand(ctx, repo.Root, true, input, args...)
 	s.log("Git", gitActivityCommand(args), result.err, &result.exit, "#"+repo.ID[:10])
-	code := "OK"
-	if result.err != nil {
-		code = Code(result.err)
-	}
-	// Refresh authoritative state after command even on conflict/error. If the
-	// transport ended, outcome stays unknown; never automatically replay.
-	if ctx.Err() != nil {
-		return GitActionResult{Code: code, Exit: result.exit}, nil
-	}
-	status, refreshErr := s.gitStatus(ctx, f, repo)
-	if refreshErr != nil {
-		return GitActionResult{Code: code, Exit: result.exit}, nil
-	}
-	return GitActionResult{Code: code, Exit: result.exit, Status: &status}, nil
+	return gitMutationResult(result, func() (*GitRepo, *GitStatus, error) {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		status, err := s.gitStatus(ctx, f, repo)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, &status, nil
+	}), nil
 }
 
 var GitIdentityMissing = fmt.Errorf("GIT_IDENTITY_MISSING")

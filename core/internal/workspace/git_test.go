@@ -1,6 +1,9 @@
 package workspace
 
 import (
+	"context"
+	"golang.org/x/crypto/ssh"
+	"io"
 	"strings"
 	"testing"
 )
@@ -62,5 +65,38 @@ func TestT21PatchSubsetAndStaleHunk(t *testing.T) {
 	}
 	if _, e = selectGitPatch(diff, hunks[0].ID, 1, false); e != Invalid {
 		t.Fatal("context line may not be applied")
+	}
+}
+
+func TestGitMutationExitEvidenceAndReadback(t *testing.T) {
+	for _, err := range []error{&ssh.ExitMissingError{}, io.ErrUnexpectedEOF, context.DeadlineExceeded} {
+		exit, observed, e := gitExit(err, context.Canceled, true, true, []byte("Permission denied"))
+		if observed || exit != -1 || e != GitUnknown {
+			t.Fatal("missing status fabricated a definitive result", e, exit)
+		}
+		v := gitMutationResult(gitOutput{attempted: true, observed: observed, exit: exit, err: e}, nil)
+		if v.Code != "GIT_UNKNOWN" || v.Exit != -1 {
+			t.Fatal("missing status misclassified", v)
+		}
+	}
+	exit, observed, err := gitExit(nil, context.Canceled, true, true, nil)
+	if !observed || exit != 0 || err != nil {
+		t.Fatal("confirmed success erased by cancel/overflow", err)
+	}
+	readback := false
+	v := gitMutationResult(gitOutput{attempted: true, observed: observed, exit: exit, err: err}, func() (*GitRepo, *GitStatus, error) { readback = true; return nil, nil, io.ErrUnexpectedEOF })
+	if !readback || v.Code != "OK" || v.Exit != 0 || v.Status != nil {
+		t.Fatal("readback changed observed success", v)
+	}
+	exit, observed, err = observedGitExit(7, true, true, []byte("Permission denied"))
+	v = gitMutationResult(gitOutput{attempted: true, observed: observed, exit: exit, err: err}, nil)
+	if v.Code != "DENIED" || v.Exit != 7 {
+		t.Fatal("explicit nonzero exit lost", v)
+	}
+	if v = gitMutationResult(gitOutput{exit: -1, err: context.Canceled}, nil); v.Code != "GIT_NOT_DISPATCHED" {
+		t.Fatal("pre-dispatch failure misclassified", v)
+	}
+	if _, _, err = gitExit(nil, nil, false, true, nil); err != Limit {
+		t.Fatal("read output truncation accepted", err)
 	}
 }

@@ -118,13 +118,14 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
     try{await done}finally{clearTimeout(timer)}
    }
   }finally{
-   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git '+dir+'/repo-b && ':'')+'rm -f -- '+[...files,'note.txt','broken.json'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
+   try{if(created)ssh((redesign?'rm -rf -- '+dir+'/.git '+dir+'/repo-b && ':'')+'rm -f -- '+[...files,'note.txt','broken.json','samefile.py'].map(f=>dir+'/'+f).join(' ')+' && rmdir -- '+dir)}
    finally{rmSync(tmp,{recursive:true,force:true})}
   }
  })
  ssh('mkdir -m 700 -- '+dir)
  created=true
  if(redesign)ssh("cd "+dir+" && git init -q --template= && git init -q --template= repo-b && echo demo >note.txt && printf '%s\\n' '{\"value\": ?}' >broken.json")
+ if(redesign&&process.env.DG_E11_LSP==='1')ssh("printf '%s\\n' 'def e11_target():' '    return 17' '' 'value = e11_target()' >"+dir+"/samefile.py")
  child=spawn(DG_CHROMIUM,['--user-data-dir='+join(tmp,'profile'),'--headless=new','--no-first-run','--disable-background-networking','--remote-debugging-pipe','--window-size=1440,960'],{stdio:['ignore','ignore','ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:tmp}})
  await once(child,'spawn')
  const {attach,send,js,runtimeErrors}=protocol(child)
@@ -174,7 +175,9 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   await click('.fileRow[title$="/note.txt"]')
   for(const n of [3,4]){
    await click('.studioRail button:nth-of-type('+n+')')
+   await until('hidden section reached',()=>js(`document.querySelector('.work')?.dataset.page==='${n===3?'logs':'monitor'}'`))
    await press('P',10)
+   await until('palette opened in hidden section',()=>js("document.activeElement.matches('.commandPalette input')"))
    await until('hidden targets blocked',()=>js("['trash','delete','terminal','upload','maximize-explorer','maximize-terminal','normal'].every(id=>document.querySelector('.commandPalette[open] [data-action='+id+']')?.getAttribute('aria-disabled')==='true')"))
    await press('Escape')
    await click('.studioRail button')
@@ -188,7 +191,7 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
    await until('independent Git view',()=>js(`document.querySelectorAll('.gitPane').length===${n}&&document.querySelectorAll('.gitPane:not([hidden])').length===1`))
   }
   const {delayedStage}=await import('./studio.mjs')
-  const {githubLease,problemsAndFocus,dockerSibling}=await import('./lifecycle.mjs')
+  const {githubLease,problemsAndFocus,dockerSibling,delayedCwdFallback,sameFileDefinition}=await import('./lifecycle.mjs')
   await delayedStage({js,until,dir})
   assert.equal(ssh('cd '+dir+' && git diff --cached --name-only').trim(),'note.txt')
   assert.equal(ssh('cd '+dir+'/repo-b && git diff --cached --name-only').trim(),'')
@@ -214,6 +217,8 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   await js("window.shellNode=document.querySelector('.console .xterm');true")
   const {matrix,execContinuity}=await import('./studio.mjs')
   await matrix({send,js,click,until})
+  if(process.env.DG_E11_CWD==='1')await delayedCwdFallback({send,js,click,until})
+  if(process.env.DG_E11_LSP==='1')await sameFileDefinition({send,js,click,until,dir})
   await problemsAndFocus({js,click,send,press,until,ssh,dir})
   for(let n=1;n>=0;n--){
    await click('.toolStrip span button+button')

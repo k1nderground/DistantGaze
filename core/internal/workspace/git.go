@@ -52,9 +52,10 @@ type GitRepo struct {
 	Bare      bool   `json:"bare"`
 }
 type gitOutput struct {
-	stdout, stderr []byte
-	exit           int
-	err            error
+	stdout, stderr      []byte
+	exit                int
+	err                 error
+	attempted, observed bool
 }
 
 const gitOutputLimit = 4 << 20
@@ -270,36 +271,60 @@ func (s *Space) gitCommand(ctx context.Context, root string, write bool, input [
 		}
 		q[i] = quote(x)
 	}
+	// Cancellation before Run proves the command was never attempted.
+	if e = c.Err(); e != nil {
+		return gitOutput{exit: -1, err: e}
+	}
+	result := gitOutput{attempted: true}
 	e = sess.Run("exec " + strings.Join(q, " "))
-	exit := 0
-	if e != nil {
-		exit = -1
-		var x *ssh.ExitError
-		if errors.As(e, &x) {
-			exit = x.ExitStatus()
-		}
-	}
-	result := gitOutput{stdout: out.b.Bytes(), stderr: errout.b.Bytes(), exit: exit}
-	switch {
-	case c.Err() != nil:
-		result.err = c.Err()
-	case out.overflow || errout.overflow:
-		result.err = Limit
-	case e != nil:
-		raw := string(result.stderr)
-		if strings.Contains(raw, "dubious ownership") || strings.Contains(raw, "Permission denied") {
-			result.err = Denied
-		} else if strings.Contains(raw, "not a git repository") || strings.Contains(raw, "No such file or directory") {
-			result.err = os.ErrNotExist
-		} else {
-			result.err = GitFailed
-		}
-	}
+	result.stdout, result.stderr = out.b.Bytes(), errout.b.Bytes()
+	result.exit, result.observed, result.err = gitExit(e, c.Err(), write, out.overflow || errout.overflow, result.stderr)
 	// No unredacted stderr or stdout is persisted in Activity.
 	return result
 }
 
+// Only nil or an explicit SSH exit status proves a command's result.
+// Output text, cancellation, and a lost channel cannot manufacture an exit.
+func gitExit(runErr, contextErr error, write, overflow bool, stderr []byte) (int, bool, error) {
+	exit := 0
+	if runErr != nil {
+		var status *ssh.ExitError
+		if !errors.As(runErr, &status) || status.ExitStatus() < 0 {
+			if write {
+				return -1, false, GitUnknown
+			}
+			if contextErr != nil {
+				return -1, false, contextErr
+			}
+			return -1, false, runErr
+		}
+		exit = status.ExitStatus()
+	}
+	return observedGitExit(exit, write, overflow, stderr)
+}
+func observedGitExit(exit int, write, overflow bool, stderr []byte) (int, bool, error) {
+	// Readers require complete output. Writes do not depend on stdout/stderr;
+	// an already observed exit is authoritative even when output was capped
+	// or cancellation raced with the final reply.
+	if !write && overflow {
+		return exit, true, Limit
+	}
+	if exit == 0 {
+		return 0, true, nil
+	}
+	raw := string(stderr)
+	if strings.Contains(raw, "dubious ownership") || strings.Contains(raw, "Permission denied") {
+		return exit, true, Denied
+	}
+	if strings.Contains(raw, "not a git repository") || strings.Contains(raw, "No such file or directory") {
+		return exit, true, os.ErrNotExist
+	}
+	return exit, true, GitFailed
+}
+
 var GitFailed = errors.New("GIT_FAILED")
+var GitUnknown = errors.New("GIT_UNKNOWN")
+var GitNotDispatched = errors.New("GIT_NOT_DISPATCHED")
 var GitUnsafe = errors.New("GIT_UNSAFE_CONFIG")
 
 func (s *Space) gitRun(ctx context.Context, root string, write bool, input []byte, args ...string) ([]byte, error) {

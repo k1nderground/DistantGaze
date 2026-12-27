@@ -83,7 +83,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
  const lsp=selected?[...sessions.current.values()].find(x=>x.owns(selected.model)):undefined
  const lspSupported=selected&&lspLanguages.has(selected.model.getLanguageId())
  const builtin=selected&&['html','css','json'].includes(selected.model.getLanguageId())
- const current=useRef({remote,ready,active,drafts,autosave,lang,root});current.current={remote,ready,active,drafts,autosave,lang,root}
+ const current=useRef({remote,ready,active,drafts,autosave,lang,root,visible});current.current={remote,ready,active,drafts,autosave,lang,root,visible}
  const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);nowDocs.current?.(docs.current.size>0);redraw()}
  const openRef=useRef<(p:string)=>Promise<Doc|undefined>>(async()=>undefined);openRef.current=open
  function applyReveal(instance:MonacoEditor.ICodeEditor){
@@ -95,7 +95,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
  }
  function requestReveal(d:Doc,selection:IRange|IPosition){
   reveal.current.request(d.model,selection);setActive(d.path)
-  if(visible&&editor.current)applyReveal(editor.current)
+  if(current.current.visible&&editor.current)applyReveal(editor.current)
  }
  async function editorAction(id:string){
   const instance=editor.current,model=instance?.getModel(),selection=instance?.getSelection()
@@ -534,7 +534,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,visibl
  const strip=useTabList(t.files)
  const diagnostics=<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;setCompare(false);revealEditor();requestReveal(d,{lineNumber:m.startLineNumber,column:m.startColumn})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>
  return <div className="remoteEditor" hidden={!show}>
-  <div className="editorTabs" {...strip.list}>{[...docs.current.values()].map(d=><div key={d.path} className={d.path===active?'active':''}><button role="tab" aria-selected={d.path===active} title={d.path} onClick={()=>setActive(d.path)}>{filename(d.path)}{isDirty(d)?' •':''}{d.conflict!==undefined?' !':''}</button><button aria-label={t.close+' '+filename(d.path)} onClick={()=>close(d)}>×</button></div>)}</div>
+  <div className="editorTabs" {...strip.list}>{[...docs.current.values()].map(d=><div key={d.path} className={d.path===active?'active':''}><button role="tab" aria-selected={d.path===active} title={d.path} onClick={()=>setActive(d.path)}>{filename(d.path)}{isDirty(d)?' •':''}{d.conflict!==undefined?' !':''}</button><button disabled={d.saving} aria-label={t.close+' '+filename(d.path)} onClick={()=>close(d)}>×</button></div>)}</div>
   <div className="bar editorCommands">
    <button disabled={!selected||!ready||selected.saving||selected.readonly||selected.conflict!==undefined||!isDirty(selected)} onClick={()=>selected&&void save(selected)}>{t.saved} <small>⌘/Ctrl S</small></button>
    <button disabled={!selected||!ready||selected.saving} onClick={()=>selected&&saveAs(selected)}>{text(lang,'Сохранить как…','Save as…')}</button>

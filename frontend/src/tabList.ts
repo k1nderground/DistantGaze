@@ -2,8 +2,8 @@ import {useId,useRef,useLayoutEffect,type KeyboardEvent} from 'react'
 
 // A shared panel displays the active tab. Only events from tab buttons participate.
 export function useTabList(label:string){
- const id=useId(),root=useRef<HTMLDivElement>(null),previous=useRef<HTMLButtonElement[]>([])
- const pending=useRef<number|null>(null),restore=useRef<HTMLButtonElement|null>(null)
+ const id=useId(),root=useRef<HTMLDivElement>(null)
+ const pending=useRef<{closed:HTMLButtonElement|undefined,index:number,last:boolean}|null>(null),restore=useRef<HTMLButtonElement|null>(null)
  const buttons=()=>Array.from(root.current?.querySelectorAll<HTMLButtonElement>('button[role=tab]')??[])
  useLayoutEffect(()=>{
   const items=buttons(),selected=items.find(b=>b.getAttribute('aria-selected')==='true')
@@ -15,15 +15,15 @@ export function useTabList(label:string){
   const panel=document.getElementById(id)
   if(selected)panel?.setAttribute('aria-labelledby',selected.id)
   else panel?.removeAttribute('aria-labelledby')
-  if(pending.current!==null&&!previous.current[Math.max(0,pending.current)]?.isConnected){
-   const next=items[Math.min(items.length-1,pending.current)]??root.current?.querySelector<HTMLButtonElement>('button:enabled')
+  const closing=pending.current
+  if(closing&&!closing.closed?.isConnected){
+   const next=(!closing.last?items[Math.min(items.length-1,closing.index)]:undefined)??root.current?.querySelector<HTMLButtonElement>('button:enabled')
     ??root.current?.closest('.work')?.querySelector<HTMLButtonElement>('.studioRail button:nth-of-type(2)')
    restore.current=next??null;pending.current=null
   }
   if(restore.current&&!restore.current.matches(':disabled')){
    restore.current.focus();restore.current=null
   }
-  previous.current=items
  })
  function onKeyDown(e:KeyboardEvent<HTMLDivElement>){
   if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)return
@@ -39,6 +39,6 @@ export function useTabList(label:string){
   list:{ref:root,role:'tablist','aria-label':label,onKeyDown},
   tab:(selected:boolean)=>({role:'tab','aria-selected':selected,tabIndex:selected?0:-1}),
   panel:{role:'tabpanel',id,'aria-label':label},
-  closing:(index:number,last=false)=>{pending.current=last?-1:index}
+  closing:(index:number,last=false)=>{pending.current={closed:buttons()[index],index,last}}
  }
 }

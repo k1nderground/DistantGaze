@@ -189,7 +189,7 @@ func Code(e error) string {
 	if p, ok := e.(policyError); ok {
 		return string(p)
 	}
-	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnsafe, GitIdentityMissing, GitNestedUnknown, dockerMissing, dockerFailure, dockerBusy, dockerUnknown, dockerCompose} {
+	for _, v := range []error{Invalid, Conflict, Limit, Unsafe, Unsupported, Denied, Integrity, MetadataUnsafe, MetadataUnavailable, GitFailed, GitUnknown, GitNotDispatched, GitUnsafe, GitIdentityMissing, GitNestedUnknown, dockerMissing, dockerFailure, dockerBusy, dockerUnknown, dockerCompose} {
 		if errors.Is(e, v) {
 			return v.Error()
 		}
@@ -417,7 +417,14 @@ func (s *Space) Run(ctx context.Context, r Request, stream Stream) (result any, 
 	if finish := s.beginEvent(r); finish != nil {
 		defer func() {
 			if v, ok := result.(GitActionResult); ok && (v.Code != "OK" || v.Exit != 0) {
-				finish(GitFailed)
+				switch v.Code {
+				case "GIT_UNKNOWN":
+					finish(GitUnknown)
+				case "GIT_NOT_DISPATCHED":
+					finish(GitNotDispatched)
+				default:
+					finish(GitFailed)
+				}
 				return
 			}
 			finish(err)

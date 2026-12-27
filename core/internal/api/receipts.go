@@ -52,7 +52,11 @@ func (s *Server) receiptList(a *session, sid string) (any, error) {
 			return nil, store.ErrConflict
 		}
 	}
-	return obj{"items": items}, err
+	local := scope
+	local.Account = ""
+	_, localWarning := a.receiptWarnings.Load(local)
+	_, accountWarning := a.receiptWarnings.Load(scope)
+	return obj{"items": items, "warning": localWarning || accountWarning}, err
 }
 
 func (s *Server) receiptDismiss(a *session, path string, raw []byte) (any, error) {
@@ -80,23 +84,45 @@ func receiptOperation(req workspace.Request) (string, string) {
 	}
 	return "", ""
 }
-func streamReceiptStatus(result any, err error) string {
-	code := workspace.Code(err)
-	if v, ok := result.(workspace.GitActionResult); ok {
-		code = v.Code
-		if err == nil && v.Code == "OK" && v.Exit == 0 {
-			return "succeeded"
+func streamReceiptStatus(module string, entered bool, result any, err error) string {
+	if !entered {
+		return "failed"
+	}
+	if module == "git" {
+		// Git mutations return explicit action results after attempting SSH
+		// dispatch. Plain errors are pre-dispatch validation/transport failures.
+		if v, ok := result.(workspace.GitActionResult); ok {
+			if v.Code == "GIT_UNKNOWN" {
+				return "unknown"
+			}
+			if v.Code == "OK" && v.Exit == 0 {
+				return "succeeded"
+			}
 		}
-	} else if err == nil {
+		return "failed"
+	}
+	if err == nil {
 		return "succeeded"
 	}
-	switch code {
+	switch workspace.Code(err) {
 	case "CANCELED", "IO_ERROR", "DOCKER_UNKNOWN", "DISCONNECTED", "TIMEOUT":
 		return "unknown"
 	default:
 		return "failed"
 	}
 }
+
+func (s *Server) finishReceipt(a *session, scope store.ReceiptScope, id, status string) {
+	// Retry only bookkeeping, never the mutation. Identical terminal status
+	// is idempotent; a different terminal result cannot be overwritten.
+	for range 2 {
+		if s.db.FinishReceipt(a.owner, id, status) == nil {
+			return
+		}
+	}
+	a.receiptWarnings.Store(scope, true)
+}
+
 func (s *Server) beginGitHubReceipt(a *session, account githubAccount, connection receiptConnection, action string) (func(error), error) {
 	if !uuid.MatchString(connection.SID) || connection.Generation < 1 {
 		return nil, store.ErrInput
@@ -117,6 +143,6 @@ func (s *Server) beginGitHubReceipt(a *session, account githubAccount, connectio
 		} else if err != nil {
 			status = "failed"
 		}
-		_ = s.db.FinishReceipt(a.owner, id, status)
+		s.finishReceipt(a, scope, id, status)
 	}, nil
 }

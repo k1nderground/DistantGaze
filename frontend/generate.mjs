@@ -54,7 +54,7 @@ const schemas = {
  GitHubWorkspacePublish:object({name:string,visibility:choice('private','public'),confirm:boolean,...githubExpected,sid:string,generation:integer}),
  GitHubWorkspacePullCreate:object({owner:string,repo:string,head:string,base:string,title:string,body:string,confirm:boolean,...githubExpected,sid:string,generation:integer}),
  MutationReceipt:object({id:string,module:choice('git','docker','github'),action:string,result:choice('running','succeeded','failed','unknown'),generation:integer,createdAt:string}),
- MutationReceipts:object({items:array(ref('MutationReceipt'))}),
+ MutationReceipts:object({items:array(ref('MutationReceipt')),warning:boolean}),
  DismissReceipt:object({generation:integer,receipt:string}),
  GitRequest:object({repo:string,operation:gitOperations,path:string,expected:string,ref:string,remote:string,name:string,message:string,description:string,url:string,dest:string,mode:string,hunk:string,line:integer,offset:integer,limit:integer,parent:string,expectedRemote:string,expectedRef:string,confirm:boolean,trust:boolean},[]),
  GitRepo:object({id:string,root:string,gitDir:string,commonDir:string,bare:boolean}),

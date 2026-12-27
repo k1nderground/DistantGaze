@@ -4875,10 +4875,14 @@
             "items": {
               "$ref": "#/components/schemas/MutationReceipt"
             }
+          },
+          "warning": {
+            "type": "boolean"
           }
         },
         "required": [
-          "items"
+          "items",
+          "warning"
         ],
         "additionalProperties": false
       },
