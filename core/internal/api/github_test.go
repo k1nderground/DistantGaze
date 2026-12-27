@@ -170,12 +170,28 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		t.Fatal("identity/scope not verified")
 	}
 	expected = githubExpected{ExpectedRevision: state["revision"].(string), ExpectedLogin: "fixture-user"}
+	scope := store.ReceiptScope{Owner: a.owner, Profile: "fixture", Subject: "verified-demo"}
+	receiptID := identity.ID()
+	if err := db.BeginReceipt(s.accountScope(a, scope), receiptID, "fixture-sid", 1, "github", "publish"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishReceipt(a.owner, receiptID, "unknown"); err != nil {
+		t.Fatal(err)
+	}
+	visible := func(want int) {
+		t.Helper()
+		rows, err := db.Receipts(s.accountScope(a, scope))
+		if err != nil || len(rows) != want || want == 1 && (rows[0].ID != receiptID || rows[0].Result != "unknown") {
+			t.Fatal("wrong receipt visibility after grant transition", err)
+		}
+	}
 	for _, action := range []string{"refresh", "refresh", "connect"} {
 		body := "{}"
 		if action == "connect" {
 			body = input
 		}
 		verified := call("POST", action, body, true, true, 200)["data"].(map[string]any)
+		visible(1)
 		if verified["revision"] != expected.ExpectedRevision {
 			t.Fatal("same credential lost receipt grant")
 		}
@@ -243,6 +259,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 	if sameLogin["login"] != old.ExpectedLogin || sameLogin["revision"] == old.ExpectedRevision {
 		t.Fatal("new PAT inherited the old receipt grant")
 	}
+	visible(0)
 	expected.ExpectedRevision = sameLogin["revision"].(string)
 	sharedLogin = false
 	stateB := call("POST", "connect", `{"token":"`+tokenB+`"}`, true, true, 200)["data"].(map[string]any)
@@ -297,6 +314,7 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		t.Fatal("encrypted account not restored")
 	}
 	call("POST", "logout", "{}", true, true, 200)
+	visible(0)
 	if after := call("GET", "account", "", true, false, 200)["data"].(map[string]any); after["connected"] != false {
 		t.Fatal("local token not removed")
 	}

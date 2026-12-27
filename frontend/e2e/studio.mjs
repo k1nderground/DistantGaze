@@ -11,6 +11,14 @@ export async function matrix({send,js,click,until}){
   }
  }
  const glyph=selector=>js(`(()=>{const n=document.querySelector('${selector}');if(!n)return 0;const r=new Range();r.selectNodeContents(n);return r.getBoundingClientRect().height})()`)
+ for(const width of [721,720,390]){
+  await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false})
+  await until('visible inspector and console at '+width,()=>js(`(()=>{
+   const rect=s=>document.querySelector(s).getBoundingClientRect()
+   const top=rect('.inspector'),bottom=rect('.console')
+   return innerWidth===${width}&&top.height>64&&bottom.height>64&&top.bottom<=bottom.top+1&&rect('.console .xterm').height>16
+  })()`))
+ }
  for(const [width,height] of [[1024,768],[1440,900]]){
   await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
   for(const lang of ['ru','en'])for(const theme of ['light','dark']){

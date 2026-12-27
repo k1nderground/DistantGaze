@@ -151,12 +151,14 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
  await until('Explorer',ready)
  assert.deepEqual(runtimeErrors,[],'cold start through live workspace')
  const press=async(key,modifiers=0)=>{
-  for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,modifiers,code:key==='P'?'KeyP':key,windowsVirtualKeyCode:key==='P'?80:27})
+  for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,modifiers,code:key==='P'?'KeyP':key,windowsVirtualKeyCode:({P:80,Escape:27,ArrowUp:38,ArrowDown:40})[key]})
  }
  for(const toggle of [false,true]){
   await js("document.querySelector('.inventory').focus()")
   await press('P',10)
   await until('palette',()=>js("document.activeElement.matches('.commandPalette input')"))
+  await press('ArrowDown')
+  assert.ok(await js("document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.matches('.paletteList [role=option][aria-selected=true]')"))
   await send('Input.insertText',{text:'abc'})
   assert.equal(await js("document.activeElement.value"),'abc')
   if(toggle)await press('P',10);else await press('Escape')
@@ -173,6 +175,13 @@ test('E11 workspace and E09.2 palette focus and native input + file drag to Open
   }
   assert.equal(await js("document.querySelectorAll('.gitPane,.dockerPane,.remoteChrome').length"),0)
   await until('Git decorations before Git tab',()=>js("!!document.querySelector('.fileRow .gitDecoration')"))
+  await js("document.querySelector('.inventory').focus();true")
+  await press('ArrowDown')
+  await press('ArrowDown',8)
+  await until('two rendered rows',()=>js("document.querySelectorAll('.fileRow[aria-selected=true]').length===2"))
+  assert.ok(await js("document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.matches('.fileRow[data-cursor=true]')"))
+  await press('ArrowUp',8)
+  await until('selection contracts',()=>js("document.querySelectorAll('.fileRow[aria-selected=true]').length===1"))
   await click('[data-actions=explorer]')
   await until('Explorer action focused',()=>js("document.activeElement.matches('.popup button')"))
   assert.ok(await js("(()=>{const b=document.querySelector('.popup').getBoundingClientRect();const a=document.querySelector('[data-actions=explorer]').getBoundingClientRect();return b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight&&Math.abs(b.left-Math.max(4,Math.min(a.left,innerWidth-b.width-5)))<=2&&Math.abs(b.top-Math.max(4,Math.min(a.bottom,innerHeight-b.height-5)))<=2})()"))
