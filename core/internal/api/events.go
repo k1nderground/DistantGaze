@@ -85,14 +85,14 @@ func (b *stream) since(c *cursor) ([]event, <-chan struct{}) {
 	return items, b.changed
 }
 func (s *Server) socket(w http.ResponseWriter, r *http.Request, a *session) {
-	select {
-	case s.sockets <- struct{}{}:
-		defer func() { <-s.sockets }()
-	default:
+	lease := s.sockets.begin(a)
+	if lease == nil {
 		http.Error(w, "busy", 429)
 		return
 	}
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
+	defer lease.release()
+	deadline := time.Now().Add(helloTimeout)
+	up := websocket.Upgrader{HandshakeTimeout: helloTimeout}
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -111,12 +111,12 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request, a *session) {
 		ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return ws.WriteJSON(data) == nil
 	}
-	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ws.SetReadDeadline(deadline)
 	hello, ok := read()
 	if !ok || hello.Type != "hello" || hello.CSRF != a.csrf || !send(obj{"type": "ack"}) {
 		return
 	}
-	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ws.SetReadDeadline(deadline)
 	sub, ok := read()
 	if !ok || sub.Type != "subscribe" || len(sub.ID) == 0 || len(sub.ID) > 128 || len(sub.Topics) == 0 {
 		return
@@ -131,6 +131,10 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request, a *session) {
 		default:
 			return
 		}
+	}
+	if time.Now().After(deadline) || !lease.promote(streamLane) {
+		send(obj{"error": "QUOTA_EXCEEDED"})
+		return
 	}
 	b := &s.events
 	b.Lock()

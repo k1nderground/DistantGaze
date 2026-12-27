@@ -70,21 +70,24 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		w.fail(403, "ACCESS_DENIED")
 		return
 	}
-	select {
-	case s.sockets <- struct{}{}:
-		defer func() { <-s.sockets }()
-	default:
+	lease := s.sockets.begin(a)
+	if lease == nil {
 		w.fail(429, "QUOTA_EXCEEDED")
 		return
 	}
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
+	defer lease.release()
+	deadline := time.Now().Add(helloTimeout)
+	up := websocket.Upgrader{HandshakeTimeout: helloTimeout}
 	ws, e := up.Upgrade(w.ResponseWriter, r, nil)
 	if e != nil {
 		return
 	}
 	defer ws.Close()
+	logout := context.AfterFunc(a.ctx, func() { ws.Close() })
+	defer logout()
+	ws.SetWriteDeadline(deadline)
 	ws.SetReadLimit(262144)
-	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ws.SetReadDeadline(deadline)
 	kind, b, e := ws.ReadMessage()
 	var hello struct {
 		CSRF       string
@@ -95,6 +98,10 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	if strings.HasPrefix(hello.Request.Action, "draft-") {
+		if !lease.promote(streamLane) {
+			ws.WriteJSON(obj{"error": "QUOTA_EXCEEDED"})
+			return
+		}
 		s.draftStream(a, ws, draftGrantKey{parts[2], hello.Generation}, hello.Request)
 		return
 	}
@@ -104,7 +111,22 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		return
 	}
 	req := hello.Request
+	lane := streamLane
 	if req.Control() {
+		authCtx, done := context.WithDeadline(a.ctx, deadline)
+		err := space.AuthorizeControl(authCtx, req)
+		done()
+		if err != nil {
+			ws.WriteJSON(obj{"error": workspace.Code(err)})
+			return
+		}
+		lane = controlLane
+	}
+	if time.Now().After(deadline) || !lease.promote(lane) {
+		ws.WriteJSON(obj{"error": "QUOTA_EXCEEDED"})
+		return
+	}
+	if lane == controlLane {
 		if !space.AcquireControl() {
 			ws.WriteJSON(obj{"error": "QUOTA_EXCEEDED"})
 			return
@@ -118,7 +140,9 @@ func (s *Server) workspace(w response, r *http.Request, a *session, path string)
 		defer space.Release()
 	}
 	limit := 3 * time.Minute
-	if req.Action == "docker" {
+	if lane == controlLane {
+		limit = 10 * time.Second
+	} else if req.Action == "docker" {
 		limit = 45 * time.Second
 		if req.Docker != nil && req.Docker.Op == "logs" {
 			limit = 2 * time.Hour

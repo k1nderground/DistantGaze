@@ -90,11 +90,11 @@ func TestT37T39T48E09AuthenticatedSaturation(t *testing.T) {
 	if view.Caps["home"] != "/home/dg_e08_alice" {
 		t.Fatal("wrong fixture")
 	}
-	dial := func(auth *session, c string, generation int, r workspace.Request) *websocket.Conn {
+	dialSpace := func(sid string, auth *session, c string, generation int, r workspace.Request) *websocket.Conn {
 		t.Helper()
 		r.ID = identity.ID()
 		h := http.Header{"Origin": []string{ts.URL}, "Cookie": []string{s.cookieName + "=" + c}}
-		ws, _, e := websocket.DefaultDialer.Dial("ws://"+host+"/api/v1/connections/"+view.ID+"/streams/"+r.ID, h)
+		ws, _, e := websocket.DefaultDialer.Dial("ws://"+host+"/api/v1/connections/"+sid+"/streams/"+r.ID, h)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -104,6 +104,9 @@ func TestT37T39T48E09AuthenticatedSaturation(t *testing.T) {
 			t.Fatal(e)
 		}
 		return ws
+	}
+	dial := func(auth *session, c string, generation int, r workspace.Request) *websocket.Conn {
+		return dialSpace(view.ID, auth, c, generation, r)
 	}
 	call := func(r workspace.Request) json.RawMessage {
 		t.Helper()
@@ -192,6 +195,30 @@ func TestT37T39T48E09AuthenticatedSaturation(t *testing.T) {
 	if _, e = io.ReadFull(echo, ack); e != nil || string(ack) != "wire-echo" {
 		t.Fatal("actual echo")
 	}
+	// Five additional authenticated workspaces share a pinned disposable
+	// server. Hold 26 ordinary subscriptions alongside the six downloads.
+	var peers []remote.View
+	for range 5 {
+		p.ID = identity.ID()
+		peer, err := s.remote.Start(a.ctx, a.owner, a.jobs, p, remote.Secret{Password: pwd}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for until := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			for _, v := range s.remote.List(a.owner) {
+				if v.ID == peer.ID {
+					peer = v
+				}
+			}
+			if peer.State == "ready" {
+				break
+			}
+			if peer.State == "error" || peer.State == "awaitingHostKey" || time.Now().After(until) {
+				t.Fatal(peer.State, peer.Code)
+			}
+		}
+		peers = append(peers, peer)
+	}
 	// Six genuine WS downloads: first2 blocked awaiting ACK, remaining4 await queue.
 	tasks := make([]workspace.TransferInfo, 6)
 	sockets := make([]*websocket.Conn, 6)
@@ -222,6 +249,37 @@ func TestT37T39T48E09AuthenticatedSaturation(t *testing.T) {
 	if running != 2 || queued != 4 {
 		t.Fatalf("saturated queue running=%d queued=%d", running, queued)
 	}
+	var held []*websocket.Conn
+	awaitSockets(t, &s.sockets, [3]int{0, 6, 0})
+	for i, peer := range peers {
+		space := s.remote.Space(a.owner, peer.ID, peer.Generation)
+		if space == nil {
+			t.Fatal("missing peer")
+		}
+		raw, err := space.Run(t.Context(), workspace.Request{Action: "sync"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cursor := raw.(workspace.Object)
+		for range min(6, 26-i*6) {
+			held = append(held, dialSpace(peer.ID, a, cookie, peer.Generation, workspace.Request{Action: "sync", Token: cursor["epoch"].(string), Offset: cursor["sequence"].(int)}))
+			awaitSockets(t, &s.sockets, [3]int{0, 6 + len(held), 0})
+		}
+	}
+	awaitSockets(t, &s.sockets, [3]int{0, 32, 0})
+	// The last peer has free local slots. A normal stream with a control
+	// payload must still fail global admission.
+	peer := peers[4]
+	spoof := dialSpace(peer.ID, a, cookie, peer.Generation, workspace.Request{Action: "sync", Transfer: &workspace.TransferRequest{Op: "list"}})
+	var rejected struct{ Error string }
+	if err := spoof.ReadJSON(&rejected); err != nil || rejected.Error != "QUOTA_EXCEEDED" {
+		t.Fatal("forged classification", err, rejected)
+	}
+	spoof.Close()
+	requireError(other, otherCookie, view.Generation, tu(workspace.TunnelRequest{Op: "stop", ID: forward.ID, Confirm: true}), "DISCONNECTED")
+	requireError(a, cookie, view.Generation, tr(workspace.TransferRequest{Op: "cancel", ID: identity.ID()}), "DENIED")
+	requireError(a, cookie, view.Generation, workspace.Request{Action: "transfer", Transfer: &workspace.TransferRequest{Op: "list"}, Tunnel: &workspace.TunnelRequest{Op: "stop"}}, workspace.Code(workspace.Invalid))
+	awaitSockets(t, &s.sockets, [3]int{0, 32, 0})
 	// Actual reserved control lane must work while normal stream pool exhausted.
 	call(tu(workspace.TunnelRequest{Op: "stop", ID: forward.ID, Confirm: true}))
 	echo.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -245,6 +303,10 @@ func TestT37T39T48E09AuthenticatedSaturation(t *testing.T) {
 		t.Fatal("queued cancel affected active task")
 	}
 	t.Log("actual six normal WS saturated; reserved list/cancel and tunnel stop work; canceled waiting socket returned before active releases")
+	for _, w := range held {
+		w.Close()
+	}
+	awaitSockets(t, &s.sockets, [3]int{0, 5, 0})
 	// Cancel all remaining active/queued via control and release client sockets.
 	for i, x := range tasks {
 		if i == 2 {

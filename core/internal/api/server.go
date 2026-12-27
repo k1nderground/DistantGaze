@@ -24,6 +24,7 @@ import (
 )
 
 type session struct {
+	socketUse    [3]int // guarded by Server.sockets
 	downloads    downloads
 	draftGrants  draftGrants
 	owner        string
@@ -55,7 +56,7 @@ type Server struct {
 	db         *store.Store
 	Jobs       *jobs.Manager
 	events     stream
-	sockets    chan struct{}
+	sockets    socketAdmission
 	auth       sync.Mutex
 	tickets    map[string]time.Time
 	sessions   map[string]*session
@@ -64,7 +65,7 @@ type Server struct {
 }
 
 func New(root context.Context, stop context.CancelFunc, host, mode string, db *store.Store, assets http.Handler) *Server {
-	s := &Server{root: root, stop: stop, host: host, mode: mode, cookieName: "dg_" + identity.ID(), db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}, sockets: make(chan struct{}, 32)}
+	s := &Server{root: root, stop: stop, host: host, mode: mode, cookieName: "dg_" + identity.ID(), db: db, assets: assets, tickets: map[string]time.Time{}, sessions: map[string]*session{}, replay: map[string]record{}}
 	s.remote = remote.New(db, mode)
 	s.githubHTTP = newGitHubHTTP()
 	s.events = stream{epoch: identity.ID(), changed: make(chan struct{})}
