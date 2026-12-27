@@ -60,3 +60,15 @@ test('terminal here is consumed once and cannot cross a fast reconnect',()=>{
   assert.equal(pending(owner),undefined)
  }
 })
+
+import {batchCounts,selectionRange} from '../src/explorerState.ts'
+test('range selection keeps the original path through reverse and reorder',()=>{
+ const rows=['a','b','c','d'].map(path=>({path}))
+ assert.deepEqual(selectionRange(rows,'b',3),['b','c','d'])
+ assert.deepEqual(selectionRange(rows,'b',0),['a','b'])
+ assert.deepEqual(selectionRange(rows.reverse(),'b',1),['c','b'])
+})
+test('partial cancellation accounts for every item including more than four failures',()=>{
+ const errors=Array.from({length:6},(_,i)=>'error '+i)
+ assert.deepEqual(batchCounts({total:11,succeeded:2,errors,canceled:true}),{total:11,succeeded:2,failed:6,skipped:3})
+})

@@ -107,3 +107,6 @@
 @media(max-width:70rem),(max-height:42rem){
  #root:has(.sshRoot:not([hidden]) div:not([hidden])>.work) aside{right:68px;max-width:calc(100vw - 76px)}
 }
+.inventory:focus .fileRow[data-cursor=true]{outline:2px solid var(--focus);outline-offset:-2px}
+.work .issue{max-height:60dvh;overflow:auto}
+.work .issue summary{cursor:pointer;color:var(--danger)}

@@ -1,3 +1,4 @@
+import {batchCounts,selectionRange,type BatchResult} from './explorerState.ts'
 import {Icon} from './Icon.tsx'
 import {useTabList} from './tabList.ts'
 import {subscribeGit} from './gitStore.ts'
@@ -5,7 +6,7 @@ import {MutationReceipts} from './MutationReceipts.tsx'
 import {Operation,reserve} from './operation.ts'
 import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
 import {terminalIntent,restoredIds,limits} from './toolTabs.ts'
-import {useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
+import {useId,useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
 import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type GitDiscovery,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
@@ -88,9 +89,13 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  const [collapsed,collapse]=section?[editCollapse,collapseEditor] as const:[homeCollapse,collapseHome] as const
  const [scroll,setScroll]=useState(0)
  const [bounds,setBounds]=useState([420,480])
- const [summary,setSummary]=useState('')
+ const [summary,setSummary]=useState<BatchResult>()
+ const counts=summary&&batchCounts(summary)
+ const [measurement,measureSize]=useState<{path:string,version:string,value:string}>()
+ const optionBase=useId(),[cursor,point]=useState('')
+ const optionId=(p:string)=>optionBase+'-'+encodeURIComponent(p)
  const workspaceRoot=useRef<HTMLDivElement>(null),root=useRef<HTMLDivElement>(null),viewport=useRef<HTMLDivElement>(null),picker=useRef<HTMLInputElement>(null)
- const nav=useRef(new Navigation()),anchor=useRef(0)
+ const nav=useRef(new Navigation()),anchor=useRef('')
  const timer=useRef(0)
  const cache=useRef<Cache>(new Map())
  const reading=useRef<AbortController|null>(null),operation=useRef<AbortController|null>(null)
@@ -160,9 +165,9 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    const next=await nav.current.load(()=>list(r,dir??previous,ctrl.signal,poll),ctrl.signal,previous,direction)
    if(!next||ctrl.signal.aborted)return false
    if(next.path!==currentLayout.current.path||!poll){
-    setAddress(next.path);update({path:next.path});setResults(undefined);if(!poll&&next.path!==currentLayout.current.path)setSummary('')
+    setAddress(next.path);update({path:next.path});setResults(undefined);if(!poll&&next.path!==currentLayout.current.path)setSummary(undefined)
     if(next.path!==currentLayout.current.path){
-     setSelected([]);setQuery('');setHover(undefined);if(viewport.current)viewport.current.scrollTop=0
+     setSelected([]);point('');anchor.current='';setQuery('');setHover(undefined);if(viewport.current)viewport.current.scrollTop=0
     }
    }
    currentLayout.current={...currentLayout.current,path:next.path}
@@ -268,6 +273,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  },[gitStatus])
  const selectedSet=useMemo(()=>new Set(selected),[selected])
  const height=view==='grid'?104:density==='compact'?28:34,cols=view==='grid'?Math.max(1,Math.floor(bounds[0]/110)):1
+ const currentIndex=rows.findIndex(row=>row.path===cursor)
  const begin=Math.max(0,Math.floor(scroll/height)-2)*cols,end=begin+(Math.ceil(bounds[1]/height)+4)*cols
  function go(dir:string){void refresh(dir,false,'push')}
  function travel(back:boolean){
@@ -278,7 +284,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  async function perform(fn:(signal:AbortSignal)=>Promise<void>,reload=true){
   if(busy||loading||!ready||!path)return
   const ctrl=new AbortController();operation.current=ctrl
-  setBusy(true);setError('');setMenu(undefined);setSummary('')
+  setBusy(true);setError('');setMenu(undefined);setSummary(undefined)
   try{await fn(ctrl.signal);if(reload)await refresh()}
   catch(e){if(reload)await refresh();setError(message(t,e))}
   finally{setBusy(false);operation.current=null}
@@ -287,7 +293,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
  function batch(action:Command['action'],items:Entry[],dir=path){
   if(!requireVerified())return
   void perform(async signal=>{
-   const errors:string[]=[]
+   const result:BatchResult={total:items.length,succeeded:0,errors:[],canceled:false}
    for(const e of items){
     if(signal.aborted)break
     const cmd:Command={action,...ref(e)}
@@ -303,10 +309,15 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
       cmd.token=c.token
      }
      if(!await resolveConflict(remote,cmd,t,{signal}))continue
+     result.succeeded++
      if(action==='move')setClipboard(old=>old&&({...old,items:old.items.filter(i=>i.path!==e.path)}))
-    }catch(error){if(error instanceof Error&&error.message==="CANCELED")throw error;errors.push(e.name+' · '+message(t,error))}
+    }catch(error){
+     if(error instanceof Error&&error.message==='CANCELED'){result.canceled=true;break}
+     result.errors.push(e.path+' · '+message(t,error))
+    }
    }
-   if(errors.length)setSummary(errors.slice(0,4).join(' · '))
+   if(signal.aborted)result.canceled=true
+   setSummary(result)
   })
  }
  function create(action:'create'|'mkdir'|'move'|'archive'|'extract'){
@@ -341,8 +352,12 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   else if(one&&k==='delete')batch('trash',picked)
   else if(one&&k==='enter')open(one)
   else if(k==='arrowdown'||k==='arrowup'){
-   const i=Math.max(0,Math.min(rows.length-1,rows.findIndex(x=>x.path===one?.path)+(k==='arrowdown'?1:-1)))
-   if(rows[i])setSelected([rows[i].path])
+   if(!rows.length)return
+   const i=Math.max(0,Math.min(rows.length-1,currentIndex+(k==='arrowdown'?1:-1)))
+   const next=rows[i].path
+   if(!e.shiftKey||currentIndex<0)anchor.current=next
+   point(next)
+   setSelected(selectionRange(rows,anchor.current,i))
    const y=Math.floor(i/cols)*height
    if(viewport.current&&(y<scroll||y+height>scroll+bounds[1]))viewport.current.scrollTop=y
   }else return
@@ -496,7 +511,14 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   {pendingSnapshot&&<div className="snapshotBanner" role="status"><div><strong>{lang==='ru'?'Восстановить рабочее пространство?':'Restore workspace?'}</strong><small>{pendingSnapshot.path} · {pendingSnapshot.editors?.length??0} {lang==='ru'?'файлов':'files'} · {pendingSnapshot.terminals?.length??0} {lang==='ru'?'терминалов (без запуска)':'terminal descriptors (not started)'}</small></div><button onClick={()=>void applySnapshot(true)}>{t.restore}</button><button onClick={()=>void applySnapshot(false)}>{lang==='ru'?'Продолжить без восстановления':'Continue without restoring'}</button></div>}
   {snapshotPaused&&<div className="snapshotBanner"><span>{lang==='ru'?'Прежний снимок сохранён. Нажмите «Сохранить пространство», только если хотите его заменить. Защищённые черновики остаются в хранилище.':'Previous snapshot is retained. Use Save workspace only to replace it. Protected drafts stay in the vault.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.restore}</button></div>}
   {snapshotConflict&&<div className="snapshotBanner"><span>{lang==='ru'?'Снимок не сохранён. Проверьте текущую версию.':'Snapshot not saved. Check the current version.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.reload}</button></div>}
-  {(err||summary)&&<div className="issue" role="alert">{err||summary}<button onClick={()=>{setError('');setSummary('')}}>×</button></div>}
+  {(err||summary)&&<div className="issue">
+   {err&&<div role="alert">{err}</div>}
+   {summary&&counts&&<>
+    <div role="status">{summary.canceled&&t.CANCELED+' · '}{L('Всего','Total')} {counts.total} · {L('Выполнено','Succeeded')} {counts.succeeded} · {L('Ошибки','Failed')} {counts.failed} · {L('Пропущено','Skipped')} {counts.skipped}</div>
+    {!!counts.failed&&<details><summary>{L('Все ошибки','All errors')}</summary><ul>{summary.errors.map((error,i)=><li key={i}>{error}</li>)}</ul></details>}
+   </>}
+   <button aria-label={t.close} onClick={()=>{setError('');setSummary(undefined)}}>×</button>
+  </div>}
   <div ref={root} className={'panes '+focus+' '+collapsed} style={{gridTemplateColumns:dimensions.width+'% 7px minmax(0,1fr)'}}>
    <section className="explorerPane" onKeyDown={key}>
     <fieldset disabled={!ready||busy||loading||!loaded}>
@@ -531,21 +553,22 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
      </div>
     </fieldset>
     {view==='table'&&<div ref={head} className="fileHeader"><div style={fileColumns}><span/>{(['name','extension','size','modified'] as const).filter(k=>k==='name'||columns[k]).map(k=><button key={k} onClick={()=>update({sort:k,reverse:layout.sort===k&&!layout.reverse})}>{k==='extension'?t.type:t[k]}{layout.sort===k?(layout.reverse?' ↓':' ↑'):''}</button>)}</div></div>}
-    <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>{setScroll(e.currentTarget.scrollTop);if(head.current)head.current.scrollLeft=e.currentTarget.scrollLeft}}
+    <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-activedescendant={!loading&&currentIndex>=begin&&currentIndex<end?optionId(cursor):undefined} aria-label={t.files} aria-multiselectable="true" onScroll={e=>{setScroll(e.currentTarget.scrollTop);if(head.current)head.current.scrollLeft=e.currentTarget.scrollLeft}}
      onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path,e.dataTransfer.getData('application/x-dg'))}}
      onContextMenu={e=>{e.preventDefault();if(unavailable)return;opener.current=e.currentTarget;setMenu({x:e.clientX,y:e.clientY})}}>
-     {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
+     {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{query||results?<>{L('Совпадений нет','No matches')} <button onClick={()=>{setQuery('');setResults(undefined)}}>{L('Очистить поиск','Clear search')}</button></>:t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
       {rows.slice(begin,end).map((e,j)=>{
        const i=j+begin
-       return <div role="option" key={e.path} aria-selected={selectedSet.has(e.path)} className={'fileRow '+view} title={e.path}
+       return <div role="option" id={optionId(e.path)} data-cursor={cursor===e.path} key={e.path} aria-selected={selectedSet.has(e.path)} className={'fileRow '+view} title={e.path}
         style={{...(view==='table'?fileColumns:{}),top:Math.floor(i/cols)*height,height,left:(i%cols)*100/cols+'%',width:100/cols+'%'}}
         draggable={ready&&verified} onDragStart={event=>{event.dataTransfer.setData('application/x-dg',remote.sid);if(!selected.includes(e.path))setSelected([e.path])}}
         onDrop={event=>{if(e.type==='directory'&&ready){event.stopPropagation();event.preventDefault();drop(event.dataTransfer.files,e.path,event.dataTransfer.getData('application/x-dg'))}}}
         onContextMenu={()=>{if(!selected.includes(e.path))setSelected([e.path])}}
         onClick={event=>{
-         if(event.shiftKey)setSelected(rows.slice(Math.min(anchor.current,i),Math.max(anchor.current,i)+1).map(x=>x.path))
-         else{anchor.current=i;setSelected(event.metaKey||event.ctrlKey?selected.includes(e.path)?selected.filter(p=>p!==e.path):[...selected,e.path]:[e.path])}
-         if(['properties','preview','bin'].includes(tool))setTool('properties');setSummary('')
+         point(e.path);viewport.current?.focus({preventScroll:true})
+         if(event.shiftKey)setSelected(selectionRange(rows,anchor.current,i))
+         else{anchor.current=e.path;setSelected(event.metaKey||event.ctrlKey?selected.includes(e.path)?selected.filter(p=>p!==e.path):[...selected,e.path]:[e.path])}
+         if(['properties','preview','bin'].includes(tool))setTool('properties');setSummary(undefined)
         }} onDoubleClick={()=>open(e)}
         onMouseEnter={()=>{if(visual(e.name)&&e.type==='file')timer.current=window.setTimeout(()=>setHover(e),600)}}
         onMouseLeave={()=>{clearTimeout(timer.current);setHover(undefined)}}>
@@ -613,7 +636,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
       !one?<div className="toolEmpty">
        <svg viewBox="0 0 320 60" aria-hidden="true">{Array.from({length:7},(_,i)=><path key={i} d={`M0 ${32+i*3} C98 ${-36+i*9},197 ${100-i*6},320 ${6+i*5}`}/>)}</svg>
        {t.select} · ＋ Git / Docker / Chrome</div>:tool==='preview'?one.type==='file'&&ready?<Preview entry={one} {...{remote,t,cache:cache.current}}/>:<p>{t.UNSUPPORTED}</p>:
-      <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
+      <Properties {...{remote,one,t,lang}} measured={measurement?.path===one.path&&measurement.version===one.version?measurement.value:undefined} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});measureSize({path:one.path,version:one.version,value:size(v.bytes)})},false)}/>}
      </div>
     </section>
     {divider(true)}
@@ -623,10 +646,10 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}
  </div>
 }
-function Properties({one,t,lang,remote,measure}:{one:Entry,t:Words,lang:string,remote:Remote,measure:()=>void}){
+function Properties({one,t,lang,remote,measure,measured}:{measured?:string,one:Entry,t:Words,lang:string,remote:Remote,measure:()=>void}){
  const [target,set]=useState('')
  useEffect(()=>{set('');if(one.type==='link')void run<Entry>(remote,{action:'stat',...ref(one)}).then(e=>set(e.target??'')).catch(()=>set(t.IO_ERROR))},[one.path,one.version])
  return <div className="metadata"><strong>{one.path}</strong><dl>
- {[[t.type,t[one.type]],[t.size,one.type==='directory'?<button onClick={measure}>{t.size} ∑</button>:size(one.size)],[t.mode,one.mode],['UID / GID',one.uid+' / '+one.gid],[t.modified,stamp(one.modified,lang)],[t.access,stamp(one.access,lang)],[t.link,target]].map(([label,v])=>v?<div key={String(label)}><dt>{label}</dt><dd>{v}</dd></div>:null)}
+ {[[t.type,t[one.type]],[t.size,one.type==='directory'?<><button onClick={measure}>{t.size} ∑</button> <span role="status">{measured}</span></>:size(one.size)],[t.mode,one.mode],['UID / GID',one.uid+' / '+one.gid],[t.modified,stamp(one.modified,lang)],[t.access,stamp(one.access,lang)],[t.link,target]].map(([label,v])=>v?<div key={String(label)}><dt>{label}</dt><dd>{v}</dd></div>:null)}
  </dl></div>
 }
