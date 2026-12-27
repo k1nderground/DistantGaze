@@ -20,15 +20,27 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.19.0
+      - name: Windows checkout status before dependency preparation
+        if: runner.os == 'Windows'
+        run: git status --porcelain=v1 --untracked-files=all
       - run: go mod download
       - run: npm --prefix frontend ci --ignore-scripts
       - run: npm --prefix frontend run generate
       - run: git diff --exit-code -- frontend/src/generated.ts contracts/openapi.json
+      - name: Windows checkout status after generation
+        if: runner.os == 'Windows'
+        run: git status --porcelain=v1 --untracked-files=all
       - run: npm --prefix frontend run typecheck
       - run: npm --prefix frontend test
       - run: npm --prefix frontend run build
+      - name: Windows checkout status after frontend build
+        if: runner.os == 'Windows'
+        run: git status --porcelain=v1 --untracked-files=all
       - run: go vet ./...
       - run: go test ./...
       - if: runner.os == 'Linux'
         run: go test -race ./...
+      - name: Windows checkout status before packaging
+        if: runner.os == 'Windows'
+        run: git status --porcelain=v1 --untracked-files=all
       - run: node packaging/package.mjs
