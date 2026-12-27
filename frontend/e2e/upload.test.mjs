@@ -56,7 +56,7 @@ function protocol(child){
 }
 
 // Executed only in the disposable local Core's authenticated origin.
-async function connect({config,key,pin}){
+async function connect({config,key,pins}){
  const {csrf}=(await (await fetch('/api/v1/auth/session')).json()).data
  async function api(path,body){
   const r=await fetch('/api/v1/'+path,{method:body?'POST':'GET',redirect:'error',
@@ -71,10 +71,10 @@ async function connect({config,key,pin}){
  for(let i=0;i<100;i++){
   const v=await api('connections/'+sid)
   if(v.state==='awaitingHostKey'){
-   if(v.fingerprint!==pin)throw Error('wrong fixture')
-   await api('connections/'+sid+'/host-key',{challengeId:v.challengeId,accept:true,fingerprint:pin})
+   if(!pins.includes(v.fingerprint))throw Error('wrong fixture')
+   await api('connections/'+sid+'/host-key',{challengeId:v.challengeId,accept:true,fingerprint:v.fingerprint})
   }
-  if(v.state==='ready')return v.fingerprint===pin
+  if(v.state==='ready')return pins.includes(v.fingerprint)
   if(v.state==='error')break
   await new Promise(resolve=>setTimeout(resolve,150))
  }
@@ -92,7 +92,11 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
  const key=readFileSync(keyPath,'utf8')
  const [type,data]=readFileSync(join(fixture,'host.pub'),'utf8').trim().split(/\s+/)
  assert.equal(type,'ssh-ed25519')
- const pin='SHA256:'+sha(Buffer.from(data,'base64')).digest('base64').replace(/=+$/,'')
+ const pinFor=data=>'SHA256:'+sha(Buffer.from(data,'base64')).digest('base64').replace(/=+$/,'')
+ const [coreType,coreData]=readFileSync(join(fixture,'core-host.pub'),'utf8').trim().split(/\s+/)
+ assert.equal(coreType,'ecdsa-sha2-nistp256')
+ // CLI prefers the pinned ED25519 key; Go SSH may negotiate pinned ECDSA.
+ const pins=[pinFor(data),pinFor(coreData)]
  const tmp=mkdtempSync(join(fixture,'run-'))
  const known=join(tmp,'known_hosts')
  writeFileSync(known,'[127.0.0.1]:'+port+' '+type+' '+data+'\n')
@@ -123,7 +127,7 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
   try{return await js('!!document.querySelector(".ssh .tabs")')}catch{return false}
  })
  const config={name,username,port,host:'127.0.0.1',authMode:'key',startingPath:dir,keepAliveSec:10,connectTimeoutSec:10,autoConnect:false,autoReconnect:false}
- assert.ok(await js('('+connect.toString()+')('+JSON.stringify({config,key,pin})+')'))
+ assert.ok(await js('('+connect.toString()+')('+JSON.stringify({config,key,pins})+')'))
  await until('SSH tab',()=>js(`[...document.querySelectorAll('.ssh .tabs button')].some(b=>{if(!b.textContent.startsWith('${name}'))return false;b.click();return true})`))
  const ready=()=>js(`document.querySelector('.explorerPane .bar input')?.value==='${dir}'&&!!document.querySelector('input.nativeUpload:enabled')`)
  await until('Explorer',ready)
