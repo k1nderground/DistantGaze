@@ -177,7 +177,7 @@ export async function reconnectNoReplay({send,js,until,name,shellPids,beforeShel
  await js('new Promise(resolve=>setTimeout(resolve,2700))')
  assert.equal(await js('window.intentStarts'),1)
  assert.equal(shellPids(),beforeShells)
- await until('durable confirmed Git result on same verified reconnect',()=>js("document.querySelector('.mutationReceipt')?.textContent.includes('git · stage')"))
+ await until('durable confirmed Git result on same verified reconnect',()=>js("[...document.querySelectorAll('.mutationReceipt [role=status]')].some(r=>/Git · (Stage|Добавление в индекс)/.test(r.textContent))"))
  await js("document.querySelector('.mutationReceipt summary').click();true")
 }
 // Install the same observer before positive and negative checks. Browser Start
