@@ -40,5 +40,5 @@ const paths={
 export function RailItem({kind,label,run,current,disabled}:{kind:keyof typeof paths,label:string,run:()=>void,current?:boolean,disabled?:boolean}){
  return <button aria-label={label} title={label} disabled={disabled} onClick={run} aria-current={current?'page':undefined}>
  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind]}/></svg>
- <span>{label}</span></button>
+ <span>{label}</span>{kind==='notices'&&label.includes(' · ')&&<b aria-hidden="true" className="unreadDot">{label.split(' · ').at(-1)}</b>}</button>
 }

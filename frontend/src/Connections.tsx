@@ -1,3 +1,4 @@
+import {useTabList} from './tabList.ts'
 import {Workspace} from './Workspace.tsx'
 import {useEffect,useRef,useState} from 'react'
 import {api} from './api.ts'
@@ -163,15 +164,29 @@ export function Connections({density,lang,portable,notify}:Props){
    min={numeric?k==='keepAliveSec'?0:1:undefined} max={numeric?k==='port'?65535:k==='keepAliveSec'?3600:120:undefined}
    onChange={e=>setConfig({...config,[k]:numeric?Number(e.target.value):e.target.value})}/></label>
  }
+ const serverTabs=useTabList(messages[lang].connections)
+ const confirmEnd=(p:Profile)=>confirm(p.name+' · '+p.username+'@'+p.host+'\n'+(lang==='ru'?'Отключить SSH? Терминалы завершатся. Проверьте незавершённые операции и несохранённые файлы.':'Disconnect SSH? Terminals will end. Check running operations and unsaved files.'))
+ function closeServer(p:Profile){
+  const session=sessions.find(v=>v.profileId===p.id)
+  if(!confirmEnd(p))return
+  const list=items.filter(v=>v.tab),i=list.indexOf(p)
+  void perform(async()=>{
+   if(session)await api.disconnect(session.sid,{})
+   await api.workspace(p.id,{expectedRevision:p.revision,width:p.width,close:true})
+   serverTabs.closing(i)
+   if(p.id===selected){setOfflineTab('');setSelected(list[i+1]?.id??list[i-1]?.id??'')}
+  })
+ }
  return <div className="ssh">
   {(offline||error)&&<p role="alert">{offline?t.network:error&&t[error]}</p>}
   {busy&&<span role="status">{t.wait}</span>}
   <fieldset disabled={busy||offline}>
-   <div className="row tabs">
+   <div className="row tabs" {...serverTabs.list}>
     <button className="addServer" title={messages[lang].connections} aria-label={messages[lang].connections} aria-pressed={!current&&!offlineTab} onClick={()=>{exit();setOfflineTab('');setSelected('')}}>＋</button>
-    {items.filter(p=>p.tab).map(p=><button key={p.id} aria-pressed={p.id===selected&&!offlineTab} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button>)}
+    {items.filter(p=>p.tab).map(p=><span key={p.id}><button {...serverTabs.tab(p.id===selected&&!offlineTab)} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button><button aria-label={t.close+" "+p.name} onClick={()=>closeServer(p)}>×</button></span>)}
     {current?.tab&&<><button aria-label={lang==='ru'?'Переместить вкладку влево':'Move server tab left'} disabled={items.filter(p=>p.tab)[0]?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:-1}))}>‹</button><button aria-label={lang==='ru'?'Переместить вкладку вправо':'Move server tab right'} disabled={items.filter(p=>p.tab).at(-1)?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:1}))}>›</button></>}
    </div>
+   <div {...serverTabs.panel} className="panelContents">
    {workspaces.filter(w=>w.remote.stale&&retained.current.has(w.key)).map(w=><button key={w.key+'-offline'} className="offlineWorkspaceTab" aria-pressed={offlineTab===w.key} onClick={()=>{exit();setSelected(w.profile.id);setOfflineTab(w.key)}}>{lang==='ru'?'Офлайн-файлы':'Offline files'} · {w.profile.name}</button>)}
    {workspaces.map(w=>{
     const r=w.remote,p=w.profile,visible=w.key===activeWorkspace&&!!selected
@@ -179,7 +194,7 @@ export function Connections({density,lang,portable,notify}:Props){
     return <div key={w.key} hidden={!visible}>
      <Workspace density={density} remote={r} profile={p} active={visible} lang={lang} disconnected={!exists}
       onDocs={has=>{if(has)retained.current.add(w.key);else retained.current.delete(w.key)}}
-      disconnect={()=>{if(exists)void perform(()=>api.disconnect(r.sid,{}))}}/>
+      disconnect={()=>{if(exists&&confirmEnd(p))void perform(()=>api.disconnect(r.sid,{}))}}/>
     </div>
    })}
    {current?tab?.state.startsWith('ready')?null:<div className="panel selectedServer">
@@ -238,6 +253,7 @@ export function Connections({density,lang,portable,notify}:Props){
       {preview.items.map((p,i)=><button key={i} onClick={()=>form(undefined,p)}>{p.name} · {p.host}</button>)}</>}
     </details>}
    </>}
+   </div>
   </fieldset>
   {test&&!current&&<fieldset className="panel test" disabled={busy||offline}>{status(test,config.authMode)}</fieldset>}
  </div>

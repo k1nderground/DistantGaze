@@ -1,3 +1,4 @@
+import {useTabList} from './tabList.ts'
 import {Operation} from './operation.ts'
 import {useContext} from 'react'
 import {WorkMenu} from './WorkMenu.tsx'
@@ -225,6 +226,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
  const conflictCurrent=conflict&&picked?.path===conflict.path&&repo?.id===conflict.repoID&&status?.revision===conflict.data.revision?conflict.data:undefined
  const [visited,visit]=useState(false)
  useEffect(()=>{if(tab==='remotes')visit(true)},[tab])
+ const strip=useTabList('Git')
  const activeEntries=status?.entries.filter(x=>x.kind!=='ignored')??[]
  const ignores=status?.entries.filter(x=>x.kind==='ignored').length??0
  const toolButton=(title:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={fn}>{title}</button>
@@ -251,8 +253,8 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,edit}:Props){
   {status&&!status.mutationReady&&!repo?.bare&&<div className="gitNotice">{t('Версию нельзя безопасно вычислить (лимит или недоступный путь). Изменения заблокированы.','Cannot establish a safe revision (limit or inaccessible path). Mutations blocked.')}</div>}
   {status?.nestedUnknown&&<div className="gitNotice">{t('Вложенные submodule: состояние не проверено. Открывайте отдельно.','Nested submodules: state unverified. Open them separately.')}</div>}
   {status?.operation&&<div className="gitNotice gitConflict"><b>{t('В процессе','In progress')}: {status.operation}</b>{toolButton(t('Продолжить','Continue'),()=>void mutate('continue',{mode:status.operation}),!writable)}{toolButton(t('Отменить операцию','Abort operation'),()=>void mutate('abort',{mode:status.operation}),!writable)}</div>}
-  {repo?<><div className="bar gitTabs" role="tablist">{tabs.filter((x,i)=>i<3||tab===x).map(x=><button key={x} role="tab" aria-selected={tab===x} aria-pressed={tab===x} onClick={()=>setTab(x)}>{labels[x]}</button>)}</div>
-   <div className="gitBody">
+  {repo?<><div className="bar gitTabs" {...strip.list}>{tabs.filter((x,i)=>i<3||tab===x).map(x=><button key={x} role="tab" aria-selected={tab===x} aria-pressed={tab===x} onClick={()=>setTab(x)}>{labels[x]}</button>)}</div>
+   <div className="gitBody" {...strip.panel}>
    {tab==='changes'&&<div className="gitChanges">
     <div className="gitFiles"><div className="bar"><span>{staged} staged · {activeEntries.length} {t('изменений','changes')} · {ignores} ignored</span></div>
      {activeEntries.length===0&&<p>{repo.bare?t('Bare: нет рабочего дерева','Bare: no worktree'):status?.nestedUnknown?t('Нет известных изменений; вложенные проекты не проверены','No known changes; nested projects unverified'):t('Рабочее дерево чистое','Working tree clean')}</p>}

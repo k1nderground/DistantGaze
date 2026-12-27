@@ -1,4 +1,4 @@
-#root:has(.sshRoot:not([hidden]) .ssh>fieldset>div:not([hidden])>.work) main{padding:6px 10px 10px;justify-content:flex-start;gap:4px}
+#root:has(.sshRoot:not([hidden]) .ssh>fieldset>.panelContents>div:not([hidden])>.work) main{padding:6px 10px 10px;justify-content:flex-start;gap:4px}
 .sshRoot:has(div:not([hidden])>.work){width:100%;min-width:0}
 .sshRoot:has(div:not([hidden])>.work)+.waves{display:none}
 .ssh:has(.work) .tabs{flex-wrap:nowrap;overflow-x:auto;margin:0}

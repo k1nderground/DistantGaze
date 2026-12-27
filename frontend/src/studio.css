@@ -1,5 +1,5 @@
 /* The connection picker and settings retain the application header. */
-#root:has(.sshRoot:not([hidden]) .ssh>fieldset>div:not([hidden])>.work)>header{display:none}
+#root:has(.sshRoot:not([hidden]) .ssh>fieldset>.panelContents>div:not([hidden])>.work)>header{display:none}
 .ssh:has(.work) .tabs{gap:2px;border-bottom:1px solid var(--border);padding-bottom:3px}
 .ssh .tabs .addServer{order:1;color:var(--action);font-weight:600}
 .ssh .tabs button{background:transparent;border-color:transparent;font-size:.84rem;flex:none}
@@ -88,3 +88,10 @@
  .gitPane :is(.gitFiles,.gitHistoryList){border-right:none;border-bottom:1px solid var(--border)}
 }
 .execHost{display:flex;flex:1;min-height:0;flex-direction:column}
+.panelContents{display:contents}
+.ssh .tabs>span{display:inline-flex;flex:none}
+.ssh .tabs button[aria-selected=true],.work .bar button[aria-selected=true]{color:var(--action);background:var(--selected);box-shadow:inset 0 -2px var(--accent)}
+.work .popup{max-width:calc(100vw - 10px);min-width:min(210px,90vw);overflow-wrap:anywhere}
+.studioRail button{position:relative}
+.studioRail .unreadDot{position:absolute;right:2px;top:3px;font-size:.7rem;line-height:1.2}
+@media(min-width:70.01rem) and (min-height:42.01rem){.studioRail .unreadDot{display:none}}

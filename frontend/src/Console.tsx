@@ -1,3 +1,4 @@
+import {useTabList} from './tabList.ts'
 import {observeFont} from './operation.ts'
 import {WorkMenu} from './WorkMenu.tsx'
 import {useEffect,useRef,useState} from 'react'
@@ -128,15 +129,16 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
   void poll();const timer=setInterval(poll,2500)
   return ()=>{abort.abort();clearInterval(timer)}
  },[active,activity,remote.sid,remote.generation])
+ const strip=useTabList(t.terminal)
  return <div className="console">
-  <div className="bar">
+  <div className="bar" {...strip.list}>
    <button onClick={()=>add('')} title={t.newTerm} aria-label={t.newTerm}>＋</button>
-   {!tabs.length&&<button aria-pressed={panel==='pty'} onClick={()=>setActivity(false)}>{t.terminal}</button>}
-   {tabs.map(v=><span key={v.id}><button aria-pressed={selected===v.id&&panel==='pty'} onClick={()=>{select(v.id);setActivity(false)}}
+   {!tabs.length&&<button {...strip.tab(panel==='pty')} onClick={()=>setActivity(false)}>{t.terminal}</button>}
+   {tabs.map(v=><span key={v.id}><button {...strip.tab(selected===v.id&&panel==='pty')} onClick={()=>{select(v.id);setActivity(false)}}
     onContextMenu={e=>{e.preventDefault();select(v.id);setActivity(false);e.currentTarget.closest('.bar')?.querySelector<HTMLElement>('.workMenu')?.showPopover()}}>{t.terminal} {v.id}</button>
-    <button aria-label={t.close+' '+v.id} onClick={()=>{const rest=tabs.filter(x=>x!==v);setTabs(rest);if(selected===v.id)select(rest[0]?.id??0)}}>×</button></span>)}
-   <button aria-pressed={activity} onClick={()=>setActivity(true)}>{t.activity}</button>
-   <button aria-pressed={panel==='problems'} onClick={()=>panelSelect('problems')}>{lang==='ru'?'Проблемы':'Problems'}</button>
+    <button aria-label={t.close+' '+v.id} onClick={()=>{const i=tabs.indexOf(v);strip.closing(i);const rest=tabs.filter(x=>x!==v);setTabs(rest);if(selected===v.id)select((rest[i]??rest[i-1])?.id??0)}}>×</button></span>)}
+   <button {...strip.tab(activity)} onClick={()=>setActivity(true)}>{t.activity}</button>
+   <button {...strip.tab(panel==='problems')} onClick={()=>panelSelect('problems')}>{lang==='ru'?'Проблемы':'Problems'}</button>
    <WorkMenu icon="⋯" label={t.actions} keep>
    <select aria-label={t.terminal} value={mode} onChange={e=>setMode(e.target.value)}>
     <option value="auto">{t.autoMode}</option>
@@ -148,6 +150,7 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
    <input type="search" aria-label={t.find} placeholder={t.find} onKeyDown={e=>{if(e.key==='Enter')controllers.current.get(selected)?.find(e.currentTarget.value)}}/>
    </WorkMenu>
   </div>
+  <div {...strip.panel} className="panelContents">
   <div hidden={panel!=='problems'} ref={problems} className="bottomProblems"/>
   {activity&&<div className="logs">{!logs.length?t.none:[...logs].reverse().map((l,i)=><div key={i}><time>{new Date(l.at).toLocaleTimeString()}</time> <bdi>{l.module} · {l.operation} {l.arguments}</bdi> · {message(t,l.result)} {l.exit!==null&&t.exit+' '+l.exit}</div>)}</div>}
   {panel==='pty'&&descriptors.length>0&&<div className="bar pendingTerminals">{descriptors.map(d=><span key={d.id}><button title={d.path} onClick={()=>add(d.path,d)}>{t.restore} #{d.id} · {d.path||t.home}</button><button aria-label={t.close+` #${d.id}`} onClick={()=>setDescriptors(old=>old.filter(x=>x.id!==d.id))}>×</button></span>)}</div>}
@@ -156,6 +159,7 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
    {tabs.map(tab=><div key={tab.id} hidden={selected!==tab.id&&split==='single'} onPointerDown={()=>select(tab.id)}>
     <Emulator {...{tab,t,remote,report}} register={value=>{if(value)controllers.current.set(tab.id,value);else controllers.current.delete(tab.id)}} fallback={add} onCwd={path=>setCwd(old=>({...old,[tab.id]:path}))}/>
    </div>)}
+  </div>
   </div>
  </div>
 }

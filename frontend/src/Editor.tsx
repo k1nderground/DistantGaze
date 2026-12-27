@@ -1,3 +1,4 @@
+import {useTabList} from './tabList.ts'
 import {observeFont} from './operation.ts'
 import {createPortal} from 'react-dom'
 import {adaptive} from './sync.ts'
@@ -86,6 +87,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
  const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);nowDocs.current?.(docs.current.size>0);redraw()}
  const openRef=useRef<(p:string)=>Promise<Doc|undefined>>(async()=>undefined);openRef.current=open
  function applyReveal(instance:MonacoEditor.ICodeEditor){
+  if(!host.current?.getClientRects().length)return
   const selection=reveal.current.take(instance.getModel());if(!selection)return
   if('startLineNumber' in selection){instance.setSelection(selection);instance.revealLineInCenter(selection.startLineNumber)}
   else{instance.setPosition(selection);instance.revealLineInCenter(selection.lineNumber)}
@@ -209,7 +211,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
   setPosition(e.getPosition()??{lineNumber:1,column:1});setCompare(false)
  },[active,selected?.model])
  useEffect(()=>{editor.current?.updateOptions({readOnly:!selected||selected.readonly||!!closeIntent})},[selected?.readonly,closeIntent])
- useEffect(()=>{if(show&&editor.current){editor.current.layout();applyReveal(editor.current)}},[show])
+ useEffect(()=>{if(show&&editor.current){editor.current.layout();applyReveal(editor.current)}},[show,compare])
  useEffect(()=>{if(request)void open(request.path)},[request?.id])
  // Persist descriptors only. No model content, undo/redo, arbitrary Monaco view
  // contributions or live LSP information crosses this snapshot boundary.
@@ -342,7 +344,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
  function disposeDoc(d:Doc){
   if(renamePreview?.some(x=>x.doc===d))setRenamePreview(undefined)
   clearTimeout(d.draftTimer);detach(d);reveal.current.clear(d.model);const keys=[...docs.current.keys()],i=keys.indexOf(d.path)
-  docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1])
+  strip.closing(i);docs.current.delete(d.path);if(active===d.path)setActive(keys[i+1]??keys[i-1])
   if(editor.current?.getModel()===d.model)editor.current.setModel(null)
   d.model.dispose();sync();setCloseIntent(undefined)
  }
@@ -519,9 +521,10 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
    const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;setSnapshotDrafts(old=>old.filter(x=>x.draft!==id));recovered.formatChanged=!!d.formatChanged;setError('');sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
   }catch(e){setError(errorText(lang,e))}
  }
- const diagnostics=<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;if(!show)revealEditor();requestReveal(d,{lineNumber:m.startLineNumber,column:m.startColumn})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>
+ const strip=useTabList(t.files)
+ const diagnostics=<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;setCompare(false);revealEditor();requestReveal(d,{lineNumber:m.startLineNumber,column:m.startColumn})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>
  return <div className="remoteEditor" hidden={!show}>
-  <div className="editorTabs" role="tablist">{[...docs.current.values()].map(d=><div key={d.path} className={d.path===active?'active':''}><button role="tab" aria-selected={d.path===active} title={d.path} onClick={()=>setActive(d.path)}>{filename(d.path)}{isDirty(d)?' •':''}{d.conflict!==undefined?' !':''}</button><button aria-label={t.close+' '+filename(d.path)} onClick={()=>close(d)}>×</button></div>)}</div>
+  <div className="editorTabs" {...strip.list}>{[...docs.current.values()].map(d=><div key={d.path} className={d.path===active?'active':''}><button role="tab" aria-selected={d.path===active} title={d.path} onClick={()=>setActive(d.path)}>{filename(d.path)}{isDirty(d)?' •':''}{d.conflict!==undefined?' !':''}</button><button aria-label={t.close+' '+filename(d.path)} onClick={()=>close(d)}>×</button></div>)}</div>
   <div className="bar editorCommands">
    <button disabled={!selected||!ready||selected.saving||selected.readonly||selected.conflict!==undefined||!isDirty(selected)} onClick={()=>selected&&void save(selected)}>{t.saved} <small>⌘/Ctrl S</small></button>
    <button disabled={!selected||!ready||selected.saving} onClick={()=>selected&&saveAs(selected)}>{text(lang,'Сохранить как…','Save as…')}</button>
@@ -582,7 +585,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
   </div>}
   {!selected&&<p>{loading?t.loading:text(lang,'Откройте текстовый файл в проводнике.','Open a text file from Explorer.')}</p>}
   {compare&&selected?.conflict&&<ConflictView doc={selected} lang={lang}/>}
-  <div ref={host} className="editorSurface" hidden={!selected||compare}/>
+  <div {...strip.panel} ref={host} className="editorSurface" hidden={!selected||compare}/>
   {selected&&<div className="bar editorStatus"><button onClick={()=>setProblemPanel(!problemPanel)}>{text(lang,'Проблемы','Problems')} ({markers.length}){lsp&&!lsp.hasDiagnostics(selected.model)?' · '+text(lang,'ожидание LSP','awaiting LSP'):''}</button><span className="editorPath" title={selected.path}>{selected.path}</span><span>{position.lineNumber}:{position.column} · {selected.model.getLanguageId()} · {selected.readonly?text(lang,'Только чтение','Read only'):ready?'':t.stale}</span>
    <select aria-label="Encoding" value={selected.format.encoding} onChange={e=>{selected.format.encoding=e.target.value as TextFormat['encoding'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE'].map(x=><option key={x}>{x}</option>)}</select>
    <select aria-label="EOL" value={selected.format.eol} onChange={e=>{selected.format.eol=e.target.value as TextFormat['eol'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['LF','CRLF','CR','mixed'].map(x=><option key={x}>{x}</option>)}</select>

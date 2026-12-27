@@ -1,3 +1,4 @@
+import {useTabList} from './tabList.ts'
 import {subscribeGit} from './gitStore.ts'
 import {Operation,reserve} from './operation.ts'
 import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
@@ -48,6 +49,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const [content,setContent]=useState(false)
  const [results,setResults]=useState<Entry[]>()
  const [history,setHistory]=useState<History>({undo:0,redo:0,trash:[]})
+ const popup=useRef<HTMLDivElement>(null),opener=useRef<HTMLElement|null>(null)
  const [menu,setMenu]=useState<{x:number,y:number}>()
  const editorDirty=useRef(false)
  const [editorRequest,setEditorRequest]=useState<{path:string,id:number}>()
@@ -349,32 +351,56 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    onPointerMove={e=>resize(e,vertical)} onKeyDown={e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();update({[k]:Math.max(27,Math.min(73,layout[k]+(['ArrowUp','ArrowLeft'].includes(e.key)?-2:2)))})}}}/>
  }
  const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled} onClick={fn}>{icon}</button>
+ useEffect(()=>{
+  const node=popup.current
+  if(!menu||!node||!active)return
+  const source=opener.current
+  const position=()=>{
+   const rect=source?.getBoundingClientRect()
+   const x=source===viewport.current?menu.x:rect?.left??menu.x
+   const y=source===viewport.current?menu.y:rect?.bottom??menu.y
+   node.style.left=Math.max(4,Math.min(x,innerWidth-node.offsetWidth-5))+'px'
+   node.style.top=Math.max(4,Math.min(y,innerHeight-node.offsetHeight-5))+'px'
+  }
+  function escape(e:globalThis.KeyboardEvent){
+   if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setMenu(undefined)}
+  }
+  position()
+  ;(node.querySelector<HTMLElement>('button:enabled')??node).focus()
+  window.addEventListener('keydown',escape,true);window.addEventListener('resize',position)
+  return ()=>{
+   window.removeEventListener('keydown',escape,true);window.removeEventListener('resize',position)
+   if(document.activeElement===document.body||node.contains(document.activeElement))source?.focus()
+  }
+ },[menu,active,ready,busy])
  const menuAction=(label:string,fn:()=>void,disabled=false)=><button disabled={disabled} onClick={()=>{setMenu(undefined);fn()}}>{label}</button>
  function drop(files:FileList,dir:string,source?:string){if(files.length){transfers.upload(dir,files);setTool('transfers')}else if(source===remote.sid&&picked.length)batch('move',picked,dir)}
  const target=one?.type==='directory'?one.path:path
  const L=(ru:string,en:string)=>lang==='ru'?ru:en
+ const stripTabs=useTabList(L('Инструменты','Tools'))
  const obscured=tool==='logs'||tool==='monitor'||focus==='terminal'||collapsed==='left'
  const unavailable=obscured?L('Сначала покажите проводник','Show Explorer first'):!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
  const needsSelection=unavailable||(!picked.length?t.select:undefined),needsFile=unavailable||(!one||one.type!=='file'||picked.length!==1?t.select:undefined)
 
  useEffect(()=>{
+  if(!active||section==='logs'||section==='monitor')setMenu(undefined)
   if(!active)workspaceRoot.current?.querySelectorAll<HTMLElement>('.workMenu:popover-open').forEach(el=>el.hidePopover())
- },[active])
+ },[active,section])
  function closeTool(kind:LayoutTool['kind'],id:string){
   if(leases.current.has(id))return
+  const ordered=[...gits,...dockers,...browsers]
+  stripTabs.closing(ordered.indexOf(id))
   const remaining=(snapshotValue.tools??[]).filter(item=>item.id!==id)
   const remove={git:repos,docker:setDockers,browser:tabs}[kind]
   remove(old=>old.filter(key=>key!==id))
   setToolMeta(old=>Object.fromEntries(Object.entries(old).filter(([key])=>key!==id)))
   if(tool===kind+'-'+id){
 
-   const next=remaining.find(item=>item.kind===kind)??remaining[0]
+   const index=ordered.indexOf(id)
+   const next=remaining.find(item=>item.id===(ordered[index+1]??ordered[index-1]))
    setTool(next?(next.kind+'-'+next.id) as Tool:'properties')
   }
-  requestAnimationFrame(()=>{
-   const strip=workspaceRoot.current?.querySelector('.toolStrip')
-   if(strip&&document.activeElement===document.body)(strip.querySelector<HTMLButtonElement>('button[aria-pressed=true]')??strip.querySelector<HTMLButtonElement>('button[popovertarget]'))?.focus()
-  })
+
  }
  const showTool=(value:Tool)=>{
   if(value==='git'){
@@ -481,13 +507,13 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
       <WorkMenu icon="⌕" label={t.recursive}>
       <label><input type="checkbox" checked={content} onChange={e=>setContent(e.target.checked)}/>{t.content}</label>
       <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setSelected([]);setResults(data.items)},false)}>{t.recursive}</button></WorkMenu>
-      {btn(t.actions,'•••',()=>setMenu({x:100,y:180}))}
+      <button data-actions="explorer" aria-label={t.actions} onClick={e=>{opener.current=e.currentTarget;setMenu({x:0,y:0})}}>•••</button>
      </div>
     </fieldset>
     {view==='table'&&<div ref={head} className="fileHeader"><div style={fileColumns}><span/>{(['name','extension','size','modified'] as const).filter(k=>k==='name'||columns[k]).map(k=><button key={k} onClick={()=>update({sort:k,reverse:layout.sort===k&&!layout.reverse})}>{k==='extension'?t.type:t[k]}{layout.sort===k?(layout.reverse?' ↓':' ↑'):''}</button>)}</div></div>}
     <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>{setScroll(e.currentTarget.scrollTop);if(head.current)head.current.scrollLeft=e.currentTarget.scrollLeft}}
      onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path,e.dataTransfer.getData('application/x-dg'))}}
-     onContextMenu={e=>{e.preventDefault();setMenu({x:e.clientX,y:e.clientY})}}>
+     onContextMenu={e=>{e.preventDefault();opener.current=e.currentTarget;setMenu({x:e.clientX,y:e.clientY})}}>
      {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
       {rows.slice(begin,end).map((e,j)=>{
        const i=j+begin
@@ -513,7 +539,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
      {(loading||busy)&&<button onClick={()=>{reading.current?.abort();operation.current?.abort()}}>{t.cancel}</button>}
      {clipboard?.items.length? <button disabled={!ready} onClick={()=>paste()}>{t.paste} ({clipboard.items.length})</button>:null}
     </div>
-    {menu&&ready&&!busy&&<div className="popup" style={{left:Math.max(0,Math.min(menu.x,innerWidth-240)),top:Math.max(0,Math.min(menu.y,innerHeight-480))}}>
+    {menu&&ready&&!busy&&<div ref={popup} tabIndex={-1} className="popup" style={{left:Math.max(0,Math.min(menu.x,innerWidth-240)),top:Math.max(0,Math.min(menu.y,innerHeight-480))}}>
      {menuAction(t.here,()=>terminal(target))}
      {menuAction(t.newFile,()=>create('create'))}{menuAction(t.mkdir,()=>create('mkdir'))}
      {menuAction(t.paste,()=>paste(target),!clipboard?.items.length)}
@@ -536,7 +562,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    {divider(false)}
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
-     <div className="bar toolStrip" role="group" aria-label={L("Инструменты","Tools")}>
+     <div className="bar toolStrip" {...stripTabs.list}>
       <WorkMenu icon="＋" label={L('Добавить инструмент','Add tool')}>
        <button disabled={gits.length>=limits.git} onClick={()=>showTool('git')}>Git</button>
       <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>Docker</button>
@@ -547,12 +573,13 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
        <button onClick={()=>showTool('agent')}>{L('Агент','Agent')}</button>
        <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
       </WorkMenu>
-      {gits.map((id,i)=><span key={id}><button title={toolMeta[id]?.project||path} aria-pressed={tool==='git-'+id} onClick={()=>setTool(`git-${id}`)}>Git · {toolMeta[id]?.project?.split('/').pop()||i+1}</button>
+      {gits.map((id,i)=><span key={id}><button title={toolMeta[id]?.project||path} {...stripTabs.tab(tool==='git-'+id)} onClick={()=>setTool(`git-${id}`)}>Git · {toolMeta[id]?.project?.split('/').pop()||i+1}</button>
        <button disabled={locked.includes(id)} aria-label={t.close+' Git '+(i+1)} onClick={()=>closeTool('git',id)}>×</button></span>)}
-      {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker · {toolMeta[id]?.project||toolMeta[id]?.context||i+1}</button><button disabled={locked.includes(id)} aria-label={t.close+' Docker '+(i+1)} onClick={()=>closeTool('docker',id)}>×</button></span>)}
-      {browsers.map((id,i)=><button key={id} aria-pressed={tool==='browser-'+id} onClick={()=>setTool(`browser-${id}`)}>Chrome · {toolMeta[id]?.profile||i+1}</button>)}
+      {dockers.map((id,i)=><span key={id}><button {...stripTabs.tab(tool==='docker-'+id)} onClick={()=>setTool(`docker-${id}`)}>Docker · {toolMeta[id]?.project||toolMeta[id]?.context||i+1}</button><button disabled={locked.includes(id)} aria-label={t.close+' Docker '+(i+1)} onClick={()=>closeTool('docker',id)}>×</button></span>)}
+      {browsers.map((id,i)=><button key={id} {...stripTabs.tab(tool==='browser-'+id)} onClick={()=>setTool(`browser-${id}`)}>Chrome · {toolMeta[id]?.profile||i+1}</button>)}
       {!gits.length&&!dockers.length&&!browsers.length&&<small>{L('Инструменты','Tools')} · Git / Docker / Chrome</small>}
      </div>
+     <div {...stripTabs.panel} className="panelContents">
      <MonitorPane remote={remote} lang={lang} show={tool==='monitor'} active={active}/>
      <TunnelsPane remote={remote} profile={profile} lang={lang} show={tool==='tunnels'} active={active}/>
      {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>closeTool('browser',id)}/>)}
@@ -567,6 +594,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
        <svg viewBox="0 0 320 60" aria-hidden="true">{Array.from({length:7},(_,i)=><path key={i} d={`M0 ${32+i*3} C98 ${-36+i*9},197 ${100-i*6},320 ${6+i*5}`}/>)}</svg>
        {t.select} · ＋ Git / Docker / Chrome</div>:tool==='preview'?one.type==='file'&&ready?<Preview entry={one} {...{remote,t,cache:cache.current}}/>:<p>{t.UNSUPPORTED}</p>:
       <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
+     </div>
     </section>
     {divider(true)}
     {!remote.stale&&<Console problems={problems} lang={lang} consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}} restore={restoreConsole} onSnapshot={(terminals,terminalSplit,activeTerminal)=>update({terminals,terminalSplit,activeTerminal})}/>}
