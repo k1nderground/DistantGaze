@@ -143,6 +143,47 @@ test('E09.2 palette focus and native input + file drag to OpenSSH',{skip:process
   if(toggle)await press('P',10);else await press('Escape')
   await until('focus restored',()=>js("!document.querySelector('.commandPalette[open]')&&document.activeElement.matches('.inventory')"))
  }
+ if(process.env.DG_E11==='1'){
+  const click=selector=>js('document.querySelector('+JSON.stringify(selector)+').click();true')
+  const add='.toolStrip > button[popovertarget]'
+  const menu='.toolStrip .workMenu:popover-open'
+  const openMenu=async()=>{
+   await click(add)
+   await until('tool menu focus',()=>js("document.activeElement.matches('.toolStrip .workMenu button')"))
+   assert.deepEqual(await js(`[...document.querySelectorAll('${menu} button')].map(b=>b.textContent)`),['Git','Docker','Chrome'])
+  }
+  assert.equal(await js("document.querySelectorAll('.gitPane,.dockerPane,.browserPane').length"),0)
+  await openMenu()
+  await press('Escape')
+  await until('return focus to plus',()=>js(`document.activeElement.matches('${add}')`))
+  for(let n=1;n<=2;n++){
+   await openMenu()
+   await click(menu+' button')
+   await until('independent Git view',()=>js(`document.querySelectorAll('.gitPane').length===${n}&&document.querySelectorAll('.gitPane:not([hidden])').length===1`))
+  }
+  await click('.toolStrip span button')
+  await click('.studioRail button:nth-of-type(2)')
+  await until('editor',()=>js("!!document.querySelector('.work[data-page=editor] .remoteEditor:not([hidden])')"))
+  await click('.studioRail button')
+  await until('restore active Git tab',()=>js("document.querySelector('.toolStrip span button').getAttribute('aria-pressed')==='true'"))
+  for(const width of [1024,1440]){
+   await send('Emulation.setDeviceMetricsOverride',{width,height:768,deviceScaleFactor:1,mobile:false})
+   for(const scale of [100,125,150]){
+    await js(`document.documentElement.style.fontSize='${scale}%';true`)
+    assert.ok(await js(`(()=>{
+     const box=s=>document.querySelector(s).getBoundingClientRect()
+     const left=box('.explorerPane'),right=box('.inspector'),bottom=box('.console'),rail=box('.studioRail')
+     return left.width>0&&right.width>0&&bottom.height>0&&left.right<=right.left+1&&right.bottom<=bottom.top+1&&right.right<=rail.left+1&&rail.right<=innerWidth+1
+    })()`))
+   }
+  }
+  await js("document.documentElement.style.removeProperty('font-size');true")
+  await send('Emulation.clearDeviceMetricsOverride')
+  for(let n=1;n>=0;n--){
+   await click('.toolStrip span button+button')
+   await until('Git tab close',()=>js(`document.querySelectorAll('.gitPane').length===${n}`))
+  }
+ }
  for(const file of files){
   await until('destination',ready)
   const bytes=randomBytes(262157),path=join(tmp,file)

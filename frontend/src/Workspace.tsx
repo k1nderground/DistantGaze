@@ -1,4 +1,6 @@
-import {useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
+import {AppLinks,WorkMenu,RailItem} from './WorkMenu.tsx'
+import {restoredIds,homeTool,limits} from './toolTabs.ts'
+import {useContext,useState,useEffect,useRef,useMemo,useCallback,type KeyboardEvent,type PointerEvent} from 'react'
 import {type Remote,type Entry,type Layout,type Profile,type GitStatus,type LayoutTool,type LayoutEditor,type LayoutTerminal} from './generated.ts'
 import {list,run,join,parent,ref,ext,type Command} from './files.ts'
 import {words,message,type Words} from './words.ts'
@@ -20,7 +22,7 @@ import {adaptive,subscribe,watchState} from './sync.ts'
 import {Logs,Agent} from './Audit.tsx'
 
 const initial:Layout={schemaVersion:2,revision:0,focus:'',collapsed:'',tool:'properties',tools:[],editors:[],activeEditor:'',terminals:[],terminalSplit:'single',activeTerminal:0,browserTabs:0,bashConsent:false,gitPinned:'',path:'',view:'table',sort:'name',width:42,height:52,hidden:false,reverse:false,favorites:[]}
-type Tool='properties'|'preview'|'transfers'|'bin'|'editor'|'git'|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`
+type Tool='properties'|'preview'|'transfers'|'bin'|'editor'|'git'|`git-${string}`|'logs'|'agent'|'monitor'|'tunnels'|`browser-${string}`|`docker-${string}`
 type Props={density:'comfortable'|'compact',profile:Profile,remote:Remote,active:boolean,lang:'ru'|'en',disconnect:()=>void,disconnected?:boolean,onDocs?:(has:boolean)=>void}
 const glyph=(e:Entry)=>e.type==='directory'?'▰':e.type==='link'?'↗':e.type==='special'?'◇':({js:'JS',ts:'TS',tsx:'TS',go:'Go',py:'Py',rs:'Rs',json:'{}',html:'<>',css:'#',zip:'ZIP',sh:'$_'} as Record<string,string>)[ext(e.name)]??'▤'
 const size=(n:string)=>Number(n).toLocaleString()+' B'
@@ -51,6 +53,12 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const edit=(path:string)=>{setTool("editor");setEditorRequest({path,id:++editSeq.current});setFocus("");collapse("")}
  const [gitStatus,setGitStatus]=useState<GitStatus>()
  const [browsers,tabs]=useState<string[]>([])
+ const links=useContext(AppLinks)
+ const [gits,repos]=useState<string[]>([])
+ const [problemHost,problems]=useState<HTMLDivElement|null>(null)
+ const head=useRef<HTMLDivElement>(null)
+ const columns=layout.columns??{extension:true,size:true,modified:true}
+ const lastHome=useRef<Tool>('properties')
  const [dockers,setDockers]=useState<string[]>([])
  const [tool,setTool]=useState<Tool>('properties')
  const [request,setRequest]=useState<{path:string}>()
@@ -137,14 +145,20 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    const tools=saved.tools?.length?saved.tools:Array.from({length:Math.min(4,saved.browserTabs??0)},()=>({id:crypto.randomUUID(),kind:'browser' as const}))
    // Existing live panels/buffers win when reconnecting. Never dispose an
    // editor, terminal or browser solely because a persisted descriptor differs.
-   const mergedBrowsers=[...new Set([...browsers,...tools.filter(x=>x.kind==='browser').map(x=>x.id)])].slice(0,4)
-   const mergedDockers=[...new Set([...dockers,...tools.filter(x=>x.kind==='docker').map(x=>x.id)])].slice(0,6)
-   tabs(mergedBrowsers);setDockers(mergedDockers);setToolMeta(old=>({...Object.fromEntries(tools.map(x=>[x.id,x])),...old}))
-   const selectedTool=saved.tool??'properties';setTool((selectedTool.startsWith('browser-')&&!mergedBrowsers.includes(selectedTool.slice(8))||selectedTool.startsWith('docker-')&&!mergedDockers.includes(selectedTool.slice(7))?'properties':selectedTool) as Tool)
+   const mergedBrowsers=restoredIds('browser',browsers,tools)
+   const mergedDockers=restoredIds('docker',dockers,tools)
+   const restored:LayoutTool[]=[...tools]
+   if((saved.tool==='git'||saved.gitPinned)&&!restored.some(v=>v.kind==='git'))restored.push({id:crypto.randomUUID(),kind:'git',project:saved.gitPinned})
+   const mergedGit=restoredIds('git',gits,restored)
+   repos(mergedGit);tabs(mergedBrowsers);setDockers(mergedDockers)
+   setToolMeta(old=>({...Object.fromEntries(restored.map(x=>[x.id,x])),...old}))
+   const selectedTool=saved.tool==='git'?'git-'+mergedGit[0]:saved.tool??'properties'
+   const available=[...mergedGit.map(id=>'git-'+id),...mergedBrowsers.map(id=>'browser-'+id),...mergedDockers.map(id=>'docker-'+id)]
+   setTool((/^(git|docker|browser)-/.test(selectedTool)&&!available.includes(selectedTool)?'properties':selectedTool) as Tool)
    setFocus(saved.focus??'');collapse(saved.collapsed??'')
    // A previous Bash integration confirmation is not permission to start a
    // shell. Terminal descriptors are inert until a separate user click.
-   setLayout(old=>({...initial,...saved,path:old.path,editors:old.editors,activeEditor:old.activeEditor,terminals:old.terminals,activeTerminal:old.activeTerminal}))
+   setLayout(old=>({...initial,...saved,gitPinned:'',path:old.path,editors:old.editors,activeEditor:old.activeEditor,terminals:old.terminals,activeTerminal:old.activeTerminal}))
    const id=++restoreSerial.current;setRestoreConsole({id,terminals:saved.terminals??[],split:saved.terminalSplit??'single',active:saved.activeTerminal??0})
    const editors=saved.editors??[];if(editors.length)setRestoreEditor({id,editors,active:saved.activeEditor??''})
    const ok=await refresh(saved.path);if(currentScope.current!==scope)return
@@ -158,7 +172,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   if(!active||!loaded)return
   return adaptive(current.current,4500,async()=>{if(!busy&&!results)await refresh(undefined,true)})
  },[ready,active,loaded,busy,results,refresh])
- const snapshotValue:Layout={...layout,schemaVersion:2,revision:0,browserTabs:browsers.length,focus,collapsed,tool,tools:[...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
+ const snapshotValue:Layout={...layout,schemaVersion:2,revision:0,browserTabs:browsers.length,focus,collapsed,tool,tools:[...gits.map(id=>toolMeta[id]??{id,kind:'git' as const}),...browsers.map(id=>toolMeta[id]??{id,kind:'browser' as const}),...dockers.map(id=>toolMeta[id]??{id,kind:'docker' as const})]}
  const snapshotKey=JSON.stringify(snapshotValue),latestSnapshot=useRef(snapshotKey);latestSnapshot.current=snapshotKey
  async function persistSnapshot(manual=false){
   if(!loaded||!path||!ready||restoring||snapshotConflict||snapshotPaused&&!manual||snapshotFlight.current||snapshotKey===savedSnapshot.current)return
@@ -258,7 +272,7 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  function simple(action:'undo'|'redo'|'restore',token?:string,dest?:string){void perform(async signal=>{await run(remote,{action,token,dest},{signal})})}
  function paste(dir=path){if(clipboard)batch(clipboard.cut?'move':'copy',clipboard.items,dir)}
  function key(e:KeyboardEvent){
-  if((e.target as HTMLElement).matches('input,select,textarea')||busy||loading||!ready||!path)return
+  if((e.target as HTMLElement).closest('input,select,textarea,button,.workMenu')||busy||loading||!ready||!path)return
   const k=e.key.toLowerCase()
   if(k==='escape'){setMenu(undefined);return}
   if(e.ctrlKey||e.metaKey){
@@ -298,7 +312,37 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
  const L=(ru:string,en:string)=>lang==='ru'?ru:en
  const unavailable=!ready||!loaded?t.stale:busy||loading||restoring?t.loading:!path?t.select:undefined
  const needsSelection=unavailable||(!picked.length?t.select:undefined),needsFile=unavailable||(!one||one.type!=='file'||picked.length!==1?t.select:undefined)
- const showTool=(value:Tool)=>{setTool(value);setFocus('');collapse('')}
+ const section=['editor','logs','monitor'].includes(tool)
+ useEffect(()=>{if(!section)lastHome.current=tool},[tool,section])
+ useEffect(()=>{
+  if(!active)workspaceRoot.current?.querySelectorAll<HTMLElement>('.workMenu:popover-open').forEach(el=>el.hidePopover())
+ },[active])
+ function closeTool(kind:LayoutTool['kind'],id:string){
+  const remaining=(snapshotValue.tools??[]).filter(item=>item.id!==id)
+  const remove={git:repos,docker:setDockers,browser:tabs}[kind]
+  remove(old=>old.filter(key=>key!==id))
+  setToolMeta(old=>Object.fromEntries(Object.entries(old).filter(([key])=>key!==id)))
+  if(tool===kind+'-'+id){
+   if(kind==='git')setGitStatus(undefined)
+   const next=remaining.find(item=>item.kind===kind)??remaining[0]
+   setTool(next?(next.kind+'-'+next.id) as Tool:'properties')
+  }
+  requestAnimationFrame(()=>{
+   const strip=workspaceRoot.current?.querySelector('.toolStrip')
+   if(strip&&document.activeElement===document.body)(strip.querySelector<HTMLButtonElement>('button[aria-pressed=true]')??strip.querySelector<HTMLButtonElement>('button[popovertarget]'))?.focus()
+  })
+ }
+ const showTool=(value:Tool)=>{
+  if(value==='git'){
+   if(gits.length>=limits.git){setError(t.LIMIT);return}
+   const id=crypto.randomUUID();repos(old=>[...old,id]);value=`git-${id}`
+  }
+  setTool(value)
+  if(focus||collapsed==='bottom'){setFocus('');collapse('')}
+ }
+ const tableGrid=['24px','minmax(7rem,1fr)',columns.extension&&'4.4rem',columns.size&&'5rem',columns.modified&&'9.2rem'].filter(Boolean).join(' ')
+ const tableWidth=(12+Number(columns.extension)*5+Number(columns.size)*6+Number(columns.modified)*10)+'rem'
+ const fileColumns={gridTemplateColumns:tableGrid,minWidth:tableWidth}
  const paletteActions:PaletteAction[]=[
   {id:'refresh',group:t.explorer,label:t.reload,run:()=>void refresh(),disabled:unavailable},
   {id:'back',group:t.explorer,label:t.back,run:()=>travel(true),disabled:unavailable||(!nav.current.back.length?t.none:undefined)},
@@ -333,17 +377,31 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
   {id:'chrome',group:L('Инструменты','Tools'),label:L('Новая вкладка Chrome','New Chrome tab'),disabled:unavailable||(browsers.length>=4?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);showTool(`browser-${id}`)}}
  ]
  const icon=(e:Entry)=>visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
- return <div ref={workspaceRoot} className="work" onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
+ return <div ref={workspaceRoot} className="work" data-page={section?tool:"home"} onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
+  <nav className="studioRail" aria-label={L('Разделы','Sections')}>
+   <svg viewBox="0 0 36 28" width="34" height="28" aria-label="DistantGaze">{[0,5,10].map(i=><path key={i} d={`M2 ${11+i}Q10 ${-1+i} 18 ${8+i}T34 ${5+i}`} stroke="currentColor" fill="none" strokeWidth="2.2"/>)}</svg>
+   <RailItem kind="home" label={L('Главная','Home')} current={!section} run={()=>showTool(homeTool(lastHome.current,snapshotValue.tools??[]) as Tool)}/>
+   <RailItem kind="editor" label={L('Редактор','Editor')} current={tool==='editor'} run={()=>showTool('editor')}/>
+   <RailItem kind="logs" label={L('Журналы','Logs')} current={tool==='logs'} run={()=>showTool('logs')}/>
+   <RailItem kind="monitor" label={L('Мониторинг','Monitor')} current={tool==='monitor'} run={()=>showTool('monitor')}/>
+   <div className="railGap"/>
+   {links&&<><RailItem kind="notices" label={L('Уведомления','Notifications')+(links.unread?' · '+links.unread:'')} run={links.notices}/>
+   <RailItem kind="settings" label={L('Настройки','Settings')} run={links.settings}/></>}
+   <RailItem kind="disconnect" label={L('Отключить','Disconnect')} disabled={disconnected} run={disconnect}/>
+  </nav>
   <div className="bar workHead">
-   <strong>{profile.username}@{profile.host}</strong>
+   <strong title={profile.host}>{profile.username}@{profile.host}</strong>
+   <span role="status">{ready?'● SSH · '+(remote.capabilities.os||'Linux'):t.stale}</span>
+   <button onClick={()=>showTool('agent')}>{L('Агент','Agent')} · {watching?'●':L('опрос','polling')}</button>
+   <button onClick={()=>showTool('transfers')}>{t.transfers} · {transfers.count}</button>
    <Palette actions={paletteActions} lang={lang} active={active} owner={workspaceRoot}/>
-   {!ready&&<span role="alert">{t.stale}</span>}
+   <WorkMenu label={L('Рабочее пространство','Workspace')} icon="◫">
    {(['explorer','terminal','normal'] as const).map(k=><button key={k} aria-pressed={focus===k} onClick={()=>{collapse('');setFocus(k==='normal'||focus===k?'':k)}}>{t[k]}</button>)}
    {btn(t.collapse+' · '+t.explorer,collapsed==='left'?'▷':'◁',()=>{setFocus('');collapse(collapsed==='left'?'':'left')})}
    {btn(t.collapse+' · '+t.terminal,collapsed==='bottom'?'△':'▽',()=>{setFocus('');collapse(collapsed==='bottom'?'':'bottom')})}
    <button disabled={!loaded||!ready||restoring||snapshotConflict} onClick={()=>void persistSnapshot(true)}>{lang==='ru'?'Сохранить пространство':'Save workspace'}</button>
-   <button onClick={()=>{setFocus('');setTool('transfers')}}>{t.transfers} · {transfers.count}</button>
-   <button className="danger" disabled={disconnected} onClick={disconnect}>{disconnected?(lang==='ru'?'SSH отключён':'SSH disconnected'):t.close+' SSH'}</button>
+   <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
+   </WorkMenu>
   </div>
   {pendingSnapshot&&<div className="snapshotBanner" role="status"><div><strong>{lang==='ru'?'Восстановить рабочее пространство?':'Restore workspace?'}</strong><small>{pendingSnapshot.path} · {pendingSnapshot.editors?.length??0} {lang==='ru'?'файлов':'files'} · {pendingSnapshot.terminals?.length??0} {lang==='ru'?'терминалов (без запуска)':'terminal descriptors (not started)'}</small></div><button onClick={()=>void applySnapshot(true)}>{t.restore}</button><button onClick={()=>void applySnapshot(false)}>{lang==='ru'?'Продолжить без восстановления':'Continue without restoring'}</button></div>}
   {snapshotPaused&&<div className="snapshotBanner"><span>{lang==='ru'?'Прежний снимок сохранён. Нажмите «Сохранить пространство», только если хотите его заменить. Защищённые черновики остаются в хранилище.':'Previous snapshot is retained. Use Save workspace only to replace it. Protected drafts stay in the vault.'}</span><button disabled={!ready} onClick={()=>void readSnapshot()}>{t.restore}</button></div>}
@@ -357,47 +415,52 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
       {btn(t.up,'↑',()=>go(parent(path)),path==='/')}{btn(t.home,'⌂',()=>go(home))}
       {btn(t.reload,'↻',()=>void refresh())}
       <input aria-label={t.path} value={address} onChange={e=>setAddress(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')go(address)}}/>
-      {btn(t.favorite,layout.favorites.includes(path)?'★':'☆',()=>update({favorites:layout.favorites.includes(path)?layout.favorites.filter(p=>p!==path):[...layout.favorites,path]}),!path)}
-      <select aria-label={t.favorite} value="" onChange={e=>go(e.target.value)}><option value="" disabled>★</option>{layout.favorites.map(p=><option key={p}>{p}</option>)}</select>
+      <WorkMenu icon="★" label={t.favorite}>
+      {btn(t.favorite,layout.favorites.includes(path)?'★ − '+t.favorite:'☆ + '+t.favorite,()=>update({favorites:layout.favorites.includes(path)?layout.favorites.filter(p=>p!==path):[...layout.favorites,path]}),!path)}
+      {layout.favorites.map(p=><button key={p} onClick={()=>go(p)}>{p}</button>)}
+      </WorkMenu>
      </div>
      <div className="bar crumbs"><button onClick={()=>go('/')}>/</button>{path.split('/').filter(Boolean).map((part,i,a)=><button key={i} onClick={()=>go('/'+a.slice(0,i+1).join('/'))}>{part} ›</button>)}</div>
      <div className="bar">
-      {btn(t.newFile,'＋',()=>create('create'))}{btn(t.mkdir,'＋▰',()=>create('mkdir'))}
+      <WorkMenu label={t.newFile+" / "+t.mkdir} icon="＋">{btn(t.newFile,t.newFile,()=>create('create'))}{btn(t.mkdir,t.mkdir,()=>create('mkdir'))}</WorkMenu>
       <input className="nativeUpload" aria-label={t.upload} title={t.upload} ref={picker} type="file" multiple onChange={e=>{if(e.target.files)drop(e.target.files,path);e.target.value=''}}/>
-      {btn(t.undo,'↶',()=>simple('undo'),!history.undo)}{btn(t.redo,'↷',()=>simple('redo'),!history.redo)}
-      {btn(t.bin,'♲',()=>setTool('bin'))}
-      <select aria-label={t.table} value={view} onChange={e=>update({view:e.target.value as Layout['view']})}>{(['table','list','grid'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
+      <WorkMenu label={t.undo+" / "+t.bin} icon="↶">
+      {btn(t.undo,'↶ '+t.undo,()=>simple('undo'),!history.undo)}{btn(t.redo,'↷ '+t.redo,()=>simple('redo'),!history.redo)}
+      {btn(t.bin,'♲ '+t.bin,()=>setTool('bin'))}</WorkMenu>
+      <WorkMenu icon="☷" label={t.table+" / "+t.sort} keep><select aria-label={t.table} value={view} onChange={e=>update({view:e.target.value as Layout['view']})}>{(['table','list','grid'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
       <select aria-label={t.sort} value={layout.sort} onChange={e=>update({sort:e.target.value as Layout['sort']})}>{(['name','size','extension','modified'] as const).map(k=><option key={k} value={k}>{t[k]}</option>)}</select>
       {btn(t.sort,layout.reverse?'↓':'↑',()=>update({reverse:!layout.reverse}))}
       <label><input type="checkbox" checked={layout.hidden} onChange={e=>update({hidden:e.target.checked})}/>{t.hidden}</label>
-     </div>
-     <div className="bar">
+      {(['extension','size','modified'] as const).map(k=><label key={k}><input type="checkbox" checked={columns[k]} onChange={()=>update({columns:{...columns,[k]:!columns[k]}})}/>{t[k]}</label>)}
+      </WorkMenu>
       <input type="search" placeholder={t.search} aria-label={t.search} value={query} onChange={e=>{setResults(undefined);setQuery(e.target.value);if(viewport.current)viewport.current.scrollTop=0}}/>
+      <WorkMenu icon="⌕" label={t.recursive}>
       <label><input type="checkbox" checked={content} onChange={e=>setContent(e.target.checked)}/>{t.content}</label>
-      <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setSelected([]);setResults(data.items)},false)}>{t.recursive}</button>
+      <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setSelected([]);setResults(data.items)},false)}>{t.recursive}</button></WorkMenu>
       {btn(t.actions,'•••',()=>setMenu({x:100,y:180}))}
      </div>
     </fieldset>
-    <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>setScroll(e.currentTarget.scrollTop)}
+    {view==='table'&&<div ref={head} className="fileHeader"><div style={fileColumns}><span/>{(['name','extension','size','modified'] as const).filter(k=>k==='name'||columns[k]).map(k=><button key={k} onClick={()=>update({sort:k,reverse:layout.sort===k&&!layout.reverse})}>{k==='extension'?t.type:t[k]}{layout.sort===k?(layout.reverse?' ↓':' ↑'):''}</button>)}</div></div>}
+    <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>{setScroll(e.currentTarget.scrollTop);if(head.current)head.current.scrollLeft=e.currentTarget.scrollLeft}}
      onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path,e.dataTransfer.getData('application/x-dg'))}}
      onContextMenu={e=>{e.preventDefault();setMenu({x:e.clientX,y:e.clientY})}}>
      {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
       {rows.slice(begin,end).map((e,j)=>{
        const i=j+begin
        return <div role="option" key={e.path} aria-selected={selectedSet.has(e.path)} className={'fileRow '+view} title={e.path}
-        style={{top:Math.floor(i/cols)*height,height,left:(i%cols)*100/cols+'%',width:100/cols+'%'}}
+        style={{...(view==='table'?fileColumns:{}),top:Math.floor(i/cols)*height,height,left:(i%cols)*100/cols+'%',width:100/cols+'%'}}
         draggable={ready} onDragStart={event=>{event.dataTransfer.setData('application/x-dg',remote.sid);if(!selected.includes(e.path))setSelected([e.path])}}
         onDrop={event=>{if(e.type==='directory'&&ready){event.stopPropagation();event.preventDefault();drop(event.dataTransfer.files,e.path,event.dataTransfer.getData('application/x-dg'))}}}
         onContextMenu={()=>{if(!selected.includes(e.path))setSelected([e.path])}}
         onClick={event=>{
          if(event.shiftKey)setSelected(rows.slice(Math.min(anchor.current,i),Math.max(anchor.current,i)+1).map(x=>x.path))
          else{anchor.current=i;setSelected(event.metaKey||event.ctrlKey?selected.includes(e.path)?selected.filter(p=>p!==e.path):[...selected,e.path]:[e.path])}
-         setTool('properties');setSummary('')
+         if(['properties','preview','bin'].includes(tool))setTool('properties');setSummary('')
         }} onDoubleClick={()=>open(e)}
         onMouseEnter={()=>{if(visual(e.name)&&e.type==='file')timer.current=window.setTimeout(()=>setHover(e),600)}}
         onMouseLeave={()=>{clearTimeout(timer.current);setHover(undefined)}}>
         {icon(e)}<span>{results?e.path:e.name}{gitMarks.has(e.path)&&<b className="gitDecoration" title="Git">{gitMarks.get(e.path)}</b>}</span>
-        {view==='table'&&<><small>{e.type==='file'?size(e.size):t[e.type]}</small><time>{stamp(e.modified,lang)}</time></>}
+        {view==='table'&&<>{columns.extension&&<small>{e.type==='file'?ext(e.name)||'—':t[e.type]}</small>}{columns.size&&<small>{e.type==='file'?size(e.size):'—'}</small>}{columns.modified&&<time>{stamp(e.modified,lang)}</time>}</>}
        </div>
       })}
      </div>}
@@ -429,30 +492,40 @@ export function Workspace({density,profile,remote,active,lang,disconnect,disconn
    {divider(false)}
    <div className="rightPane" style={{gridTemplateRows:layout.height+'% 7px minmax(0,1fr)'}}>
     <section className="inspector">
-     <div className="bar">{(['properties','preview','transfers','bin','editor','git'] as const).map(k=><button key={k} aria-pressed={tool===k} onClick={()=>setTool(k)}>{k==='editor'?(lang==='ru'?'Редактор':'Editor'):k==='git'?'Git':t[k]}</button>)}
-      <button aria-pressed={tool==='monitor'} onClick={()=>setTool('monitor')}>{lang==='ru'?'Монитор':'Monitor'}</button>
-      <button aria-pressed={tool==='tunnels'} onClick={()=>setTool('tunnels')}>{lang==='ru'?'Туннели':'Tunnels'}</button>
-      <button aria-pressed={tool==='logs'} onClick={()=>setTool('logs')}>{lang==='ru'?'Журналы':'Logs'}</button>
-      <button aria-pressed={tool==='agent'} onClick={()=>setTool('agent')}>{lang==='ru'?'Агент':'Agent'} · {watching?'●':'SSH'}</button>
-      {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker {i+1}</button><button aria-label={t.close+' Docker '+(i+1)} onClick={()=>{setDockers(old=>old.filter(x=>x!==id));if(tool==='docker-'+id)setTool('properties')}}>×</button></span>)}
-      <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>＋ Docker</button>
-      {browsers.map((id,i)=><button key={id} aria-pressed={tool==='browser-'+id} onClick={()=>setTool(`browser-${id}`)}>Chrome {i+1}</button>)}
-      <button disabled={!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>＋ Chrome</button></div>
+     <div className="bar toolStrip" role="group" aria-label={L("Инструменты","Tools")}>
+      <WorkMenu icon="＋" label={L('Добавить инструмент','Add tool')}>
+       <button disabled={gits.length>=limits.git} onClick={()=>showTool('git')}>Git</button>
+      <button disabled={dockers.length>=6} onClick={()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);setTool(`docker-${id}`)}}>Docker</button>
+      <button disabled={!loaded||browsers.length>=4} onClick={()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);setTool(`browser-${id}`)}}>Chrome</button>
+      </WorkMenu>
+      <WorkMenu icon="⋯" label={t.actions}>
+       {(['properties','preview','transfers','bin'] as const).map(k=><button key={k} onClick={()=>showTool(k)}>{t[k]}</button>)}
+       <button onClick={()=>showTool('agent')}>{L('Агент','Agent')}</button>
+       <button onClick={()=>showTool('tunnels')}>{L('Туннели','Tunnels')}</button>
+      </WorkMenu>
+      {gits.map((id,i)=><span key={id}><button title={toolMeta[id]?.project||path} aria-pressed={tool==='git-'+id} onClick={()=>setTool(`git-${id}`)}>Git · {toolMeta[id]?.project?.split('/').pop()||i+1}</button>
+       <button aria-label={t.close+' Git '+(i+1)} onClick={()=>closeTool('git',id)}>×</button></span>)}
+      {dockers.map((id,i)=><span key={id}><button aria-pressed={tool==='docker-'+id} onClick={()=>setTool(`docker-${id}`)}>Docker · {toolMeta[id]?.project||toolMeta[id]?.context||i+1}</button><button aria-label={t.close+' Docker '+(i+1)} onClick={()=>closeTool('docker',id)}>×</button></span>)}
+      {browsers.map((id,i)=><button key={id} aria-pressed={tool==='browser-'+id} onClick={()=>setTool(`browser-${id}`)}>Chrome · {toolMeta[id]?.profile||i+1}</button>)}
+      {!gits.length&&!dockers.length&&!browsers.length&&<small>{L('Инструменты','Tools')} · Git / Docker / Chrome</small>}
+     </div>
      <MonitorPane remote={remote} lang={lang} show={tool==='monitor'} active={active}/>
      <TunnelsPane remote={remote} profile={profile} lang={lang} show={tool==='tunnels'} active={active}/>
-     {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>{tabs(old=>old.filter(x=>x!==id));setTool('properties')}}/>)}
+     {browsers.map(id=><BrowserPane key={id} {...{remote,profile,lang,go}} restoredProfile={toolMeta[id]?.profile} onSnapshot={profile=>toolSnapshot({id,kind:'browser',profile})} show={active&&tool==='browser-'+id} close={()=>closeTool('browser',id)}/>)}
      {dockers.map(id=><DockerPane key={id} {...{remote,lang,edit}} restored={toolMeta[id]} onSnapshot={(context,project)=>toolSnapshot({id,kind:'docker',context,project})} show={tool==='docker-'+id} active={active}/>)}
-     <GitPane remote={remote} path={path} lang={lang} show={tool==='git'} active={active} pinned={layout.gitPinned} onPin={p=>update({gitPinned:p})} onStatus={setGitStatus} edit={edit}/>
-     <Editor track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
-     {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool==='git'||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
+     {gits.map(id=><GitPane key={id} remote={remote} path={path} lang={lang} show={tool==='git-'+id} active={active&&tool==='git-'+id} pinned={toolMeta[id]?.project??''} onPin={project=>toolSnapshot({id,kind:'git',project})} onStatus={v=>{if(tool==='git-'+id)setGitStatus(v)}} edit={edit}/>)}
+     <Editor problemHost={problemHost} revealEditor={()=>showTool('editor')} track={track} remote={remote} t={t} lang={lang} show={tool==='editor'} request={editorRequest} dirty={editorDirty} root={path} onDocs={onDocs} restore={restoreEditor} onSnapshot={(editors,activeEditor)=>update({editors,activeEditor})} onRestoreDone={()=>{setRestoreEditor(undefined);setRestoring(false)}}/>
+     {tool==='logs'?<Logs {...{remote,lang}}/>:tool==='agent'?<Agent {...{remote,lang,enable,watching,enabled}}/>:tool==='editor'||tool.startsWith('git-')||tool==='monitor'||tool==='tunnels'||tool.startsWith('docker-')||tool.startsWith('browser-')?null:tool==='transfers'?transfers.panel:tool==='bin'?<div className="queue">{!history.trash.length?t.empty:history.trash.map(x=><div key={x.id}>{x.path||x.id} · {new Date(x.at).toLocaleString(lang)} <button disabled={!ready} onClick={()=>{
        const dest=x.unknown?prompt(t.unknownPath,join(path,'restored-'+x.id.slice(0,8))):undefined
        if(!x.unknown||dest)simple('restore',x.id,dest??undefined)
       }}>{t.restore}</button></div>)}</div>:
-      !one?<p>{t.select}</p>:tool==='preview'?one.type==='file'&&ready?<Preview entry={one} {...{remote,t,cache:cache.current}}/>:<p>{t.UNSUPPORTED}</p>:
+      !one?<div className="toolEmpty">
+       <svg viewBox="0 0 320 60" aria-hidden="true">{Array.from({length:7},(_,i)=><path key={i} d={`M0 ${32+i*3} C98 ${-36+i*9},197 ${100-i*6},320 ${6+i*5}`}/>)}</svg>
+       {t.select} · ＋ Git / Docker / Chrome</div>:tool==='preview'?one.type==='file'&&ready?<Preview entry={one} {...{remote,t,cache:cache.current}}/>:<p>{t.UNSUPPORTED}</p>:
       <Properties {...{remote,one,t,lang}} measure={()=>void perform(async signal=>{const v=await run<{bytes:string}>(remote,{action:'size',path:one.path},{signal});setSummary(size(v.bytes))},false)}/>}
     </section>
     {divider(true)}
-    {!remote.stale&&<Console consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}} restore={restoreConsole} onSnapshot={(terminals,terminalSplit,activeTerminal)=>update({terminals,terminalSplit,activeTerminal})}/>}
+    {!remote.stale&&<Console problems={problems} lang={lang} consent={layout.bashConsent} allow={()=>update({bashConsent:true})} key={remote.generation} {...{remote,t,active,request,report:setError}} restore={restoreConsole} onSnapshot={(terminals,terminalSplit,activeTerminal)=>update({terminals,terminalSplit,activeTerminal})}/>}
    </div>
   </div>
   {hover&&ready&&<div className="hoverPreview"><Preview entry={hover} {...{remote,t,cache:cache.current}}/></div>}

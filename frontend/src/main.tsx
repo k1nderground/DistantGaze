@@ -7,6 +7,8 @@ import {messages} from './language.ts'
 import {Split,Toasts,Waves} from './shared.tsx'
 import type {ToastItem} from './timing.ts'
 import './theme.css'
+import './studio.css'
+import {AppLinks} from './WorkMenu.tsx'
 
 let ticket=location.hash.slice(1)
 history.replaceState(null,'','/')
@@ -16,6 +18,17 @@ function App(){
  const [data,setData]=useState<Snapshot>()
  const [lastPreferences,setLastPreferences]=useState<Snapshot['settings']>()
  const [page,setPage]=useState<'connections'|'settings'|'notices'>('connections')
+ const railFocus=useRef<HTMLElement|null>(null)
+ const backLink=useRef<HTMLButtonElement>(null)
+ function openSection(next:'settings'|'notices'){
+  railFocus.current=document.activeElement instanceof HTMLElement?document.activeElement:null
+  setPage(next)
+ }
+ useEffect(()=>{
+  if(!railFocus.current)return
+  if(page==='connections'){railFocus.current.focus();railFocus.current=null}
+  else backLink.current?.focus()
+ },[page])
  const [state,setState]=useState<'load'|'auth'|'ready'|'stopped'|'failed'|'stale'>('load')
  const [offline,setOffline]=useState(false)
  const [busy,setBusy]=useState(false)
@@ -101,10 +114,10 @@ function App(){
     <h1>{t[state]}</h1>{state==='auth'&&<p>{t.launch}</p>}
    </section>}
    {data&&settings&&<div className="sshRoot" hidden={page!=='connections'}>
-    <Connections density={settings.density??'comfortable'} lang={lang} portable={settings.storage==='portable'} notify={item=>setToasts(items=>[...items,item])}/>
+    <AppLinks.Provider value={{settings:()=>openSection('settings'),notices:()=>openSection('notices'),unread}}><Connections density={settings.density??'comfortable'} lang={lang} portable={settings.storage==='portable'} notify={item=>setToasts(items=>[...items,item])}/></AppLinks.Provider>
    </div>}
    {data&&settings&&page!=='connections'&&(<div className="workspace">
-    <button onClick={()=>setPage('connections')}>← {t.back}</button>
+    <button ref={backLink} onClick={()=>setPage('connections')}>← {t.back}</button>
     {page==='settings'?<div className="panel">
      <h1>{t.settings}</h1>
      <div className="form">

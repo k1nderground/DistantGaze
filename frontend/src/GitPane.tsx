@@ -1,3 +1,4 @@
+import {WorkMenu} from './WorkMenu.tsx'
 import {adaptive} from './sync.ts'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import type {Remote,GitRepo,GitStatus,GitDiscovery,GitEntry,GitDiff,GitHistory,GitCommit,GitReferences,GitRequest,GitActionResult,GitConflict,GitRef} from './generated.ts'
@@ -112,6 +113,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  }
  useEffect(()=>{
   if(!ready||!active||!selectedPath)return
+  statusRef.current(current.current.status)
   void discover()
   return ()=>{read.current?.abort()}
  },[remote.sid,remote.generation,ready,active,selectedPath])
@@ -223,9 +225,17 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
  return <div className="gitPane" hidden={!show}>
   <div className="bar gitToolbar">
    <strong>Git</strong>{toolButton('↻',()=>void discover(),discovering||busy||!ready)}
-   <select title={repo?.root??''} disabled={busy} aria-label={t('Репозиторий','Repository')} value={repo?.id??''} onChange={e=>chooseRepo(repos.find(r=>r.id===e.target.value))}><option value="">{t('Нет репозитория','No repository')}</option>{repos.map(r=><option key={r.id} value={r.id}>{r.root}{r.bare?' · bare':''}</option>)}</select>
+   <select title={repo?.root??''} disabled={busy} aria-label={t('Репозиторий','Repository')} value={repo?.id??''} onChange={e=>{const next=repos.find(r=>r.id===e.target.value);chooseRepo(next);if(pinned)onPin(next?.root??'')}}><option value="">{t('Нет репозитория','No repository')}</option>{repos.map(r=><option key={r.id} value={r.id}>{r.root}{r.bare?' · bare':''}</option>)}</select>
    <button aria-pressed={!!pinned} disabled={!repo} onClick={()=>onPin(pinned?'':repo!.root)}>{pinned?t('Закреплён','Pinned'):t('Следовать','Follow')}</button>
+   {repo&&<select aria-label={t('Ветка','Branch')} disabled={!refsReady} value={refs.refs.find(r=>r.current)?.name??''}
+    onChange={event=>{const ref=refs.refs.find(r=>local(r)&&r.name===event.target.value);if(ref&&!ref.current)branchAction('checkout',ref)}}>
+    <option value="" disabled>{status?.branch||'HEAD'}</option>
+    {refs.refs.filter(local).map(r=><option key={r.name} value={r.name}>{branchName(r)}</option>)}
+   </select>}
+   <WorkMenu icon="⋯" label={t('Действия Git','Git actions')}>
+    {repo&&tabs.slice(3).map(x=><button key={x} onClick={()=>setTab(x)}>{labels[x]}</button>)}
    {toolButton(t('Init','Init'),()=>newRepo('init'),!ready||busy||!!repo)}{toolButton(t('Clone','Clone'),()=>newRepo('clone'),!ready||busy)}
+   </WorkMenu>
    {toolButton(t('Fetch','Fetch'),()=>remoteAction('fetch'),!refsReady)}{toolButton(t('Pull','Pull'),()=>remoteAction('pull'),!refsReady)}{toolButton(t('Push','Push'),()=>remoteAction('push'),!refsReady)}
    {busy&&<button onClick={()=>action.current?.abort()}>{t('Отмена','Cancel')}</button>}
   </div>
@@ -235,7 +245,7 @@ export function GitPane({remote,path,lang,show,active,pinned,onPin,onStatus,edit
   {status&&!status.mutationReady&&!repo?.bare&&<div className="gitNotice">{t('Версию нельзя безопасно вычислить (лимит или недоступный путь). Изменения заблокированы.','Cannot establish a safe revision (limit or inaccessible path). Mutations blocked.')}</div>}
   {status?.nestedUnknown&&<div className="gitNotice">{t('Вложенные submodule: состояние не проверено. Открывайте отдельно.','Nested submodules: state unverified. Open them separately.')}</div>}
   {status?.operation&&<div className="gitNotice gitConflict"><b>{t('В процессе','In progress')}: {status.operation}</b>{toolButton(t('Продолжить','Continue'),()=>void mutate('continue',{mode:status.operation}),!writable)}{toolButton(t('Отменить операцию','Abort operation'),()=>void mutate('abort',{mode:status.operation}),!writable)}</div>}
-  {repo?<><div className="bar gitTabs" role="tablist">{tabs.map(x=><button key={x} role="tab" aria-selected={tab===x} aria-pressed={tab===x} onClick={()=>setTab(x)}>{labels[x]}</button>)}</div>
+  {repo?<><div className="bar gitTabs" role="tablist">{tabs.filter((x,i)=>i<3||tab===x).map(x=><button key={x} role="tab" aria-selected={tab===x} aria-pressed={tab===x} onClick={()=>setTab(x)}>{labels[x]}</button>)}</div>
    <div className="gitBody">
    {tab==='changes'&&<div className="gitChanges">
     <div className="gitFiles"><div className="bar"><span>{staged} staged · {activeEntries.length} {t('изменений','changes')} · {ignores} ignored</span></div>

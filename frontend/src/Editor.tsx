@@ -1,3 +1,4 @@
+import {createPortal} from 'react-dom'
 import {adaptive} from './sync.ts'
 import {useEffect,useRef,useState,type RefObject} from 'react'
 import type {Remote,EditorRead,EditorSave,LayoutEditor} from './generated.ts'
@@ -20,7 +21,7 @@ type Draft={formatChanged?:boolean,path:string,base:string,text:string,version:s
 type Request={path:string,id:number}
 type DefinitionView={doc:Doc,version:number,position:Position,session:LspSession,locations:languages.Location[]}
 type CompletionView={doc:Doc,version:number,position:Position,session:LspSession,items:languages.CompletionItem[],incomplete?:boolean}
-type Props={track:(dir:string)=>void,remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void,restore?:{id:number,editors:LayoutEditor[],active:string},onSnapshot?:(editors:LayoutEditor[],active:string)=>void,onRestoreDone?:()=>void}
+type Props={problemHost:HTMLDivElement|null,revealEditor:()=>void,track:(dir:string)=>void,remote:Remote,t:Words,lang:'ru'|'en',show:boolean,request?:Request,dirty:RefObject<boolean>,root:string,onDocs?:(has:boolean)=>void,restore?:{id:number,editors:LayoutEditor[],active:string},onSnapshot?:(editors:LayoutEditor[],active:string)=>void,onRestoreDone?:()=>void}
 const LIMIT=8<<20
 const isDirty=(d:Doc)=>!!d.formatChanged||d.model.getValue()!==d.base
 const text=(lang:'ru'|'en',ru:string,en:string)=>lang==='ru'?ru:en
@@ -38,7 +39,7 @@ function errorText(lang:'ru'|'en',e:unknown){
  const code=e instanceof Error?e.message:'IO_ERROR'
  return ({LSP_DOCUMENT_SCOPE_DENIED:text(lang,'LSP не смог привязать документ: путь вне проверенного пространства или изменился.','LSP could not attach the document: path changed or outside verified workspace.'),LSP_REQUEST_FAILED:text(lang,'Сервер языка отклонил запрос.','The language server rejected the request.'),UNVERIFIED_RENAME_TARGET:text(lang,'Переименование затрагивает неоткрытый или изменённый файл. Откройте его в редакторе и повторите запрос.','Rename touches an unopened or changed file. Open it in Editor and retry.'),METADATA_UNSAFE:text(lang,'Файл содержит ACL, расширенные атрибуты или жёсткие ссылки. Чтобы не потерять метаданные, используйте «Сохранить как».','File has ACLs, extended attributes or hardlinks. Use Save as to preserve its metadata.'),METADATA_UNAVAILABLE:text(lang,'Без безопасной проверки метаданных исходник не заменяется. Требуется системный /usr/bin/python3 на сервере. Используйте «Сохранить как».','Existing file cannot be replaced without a safe metadata probe. Server /usr/bin/python3 is required. Use Save as.'),BINARY:text(lang,'Двоичный файл. Используйте предпросмотр или скачивание.','Binary file. Use Preview or Download.'),UNSUPPORTED_ENCODING:text(lang,'Неизвестная кодировка. Скачайте файл вместо редактирования.','Unknown encoding. Download instead of editing.'),VAULT_LOCKED:text(lang,'Хранилище закрыто. Черновики не сохраняются.','Vault locked. Drafts are not saved.'),LIMIT:text(lang,'Лимит редактора 8 МиБ; скачайте файл.','Editor limit 8 MiB; download the file instead.'),MIXED_EOL:text(lang,'Выберите окончания строк перед записью.','Choose line endings before saving.'),CONFLICT:text(lang,'Файл изменён извне. Сравните версии.','File changed outside this editor. Compare versions.'),MISSING:text(lang,'Файл удалён. Локальный буфер сохранён.','File deleted. Local buffer retained.'),UNSAFE:text(lang,'Небезопасный путь.','Unsafe path.'),UNSUPPORTED:text(lang,'Недоступно для редактирования.','Cannot edit this file.'),DENIED:text(lang,'Нет прав на запись.','Write permission denied.'),DISCONNECTED:text(lang,'Соединение потеряно. Буфер сохранён.','Disconnected. Buffer retained.') } as Record<string,string>)[code]??code
 }
-export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,restore,onSnapshot,onRestoreDone}:Props){
+export function Editor({problemHost,revealEditor,track,remote,t,lang,show,request,dirty,root,onDocs,restore,onSnapshot,onRestoreDone}:Props){
  const [active,setActive]=useState<string>()
  const [error,setError]=useState('')
  const [closeIntent,setCloseIntent]=useState<Doc>()
@@ -516,6 +517,7 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
    const recovered=add(d.path,d.base,d.text,{encoding:d.encoding,eol:d.eol},d.version,false);recovered.sourceDraft=id;setSnapshotDrafts(old=>old.filter(x=>x.draft!==id));recovered.formatChanged=!!d.formatChanged;setError('');sync();scheduleDraft(recovered);await check(recovered);setRecovery(undefined)
   }catch(e){setError(errorText(lang,e))}
  }
+ const diagnostics=<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;if(!show)revealEditor();requestReveal(d,{lineNumber:m.startLineNumber,column:m.startColumn})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>
  return <div className="remoteEditor" hidden={!show}>
   <div className="editorTabs" role="tablist">{[...docs.current.values()].map(d=><div key={d.path} className={d.path===active?'active':''}><button role="tab" aria-selected={d.path===active} title={d.path} onClick={()=>setActive(d.path)}>{filename(d.path)}{isDirty(d)?' •':''}{d.conflict!==undefined?' !':''}</button><button aria-label={t.close+' '+filename(d.path)} onClick={()=>close(d)}>×</button></div>)}</div>
   <div className="bar editorCommands">
@@ -583,7 +585,8 @@ export function Editor({track,remote,t,lang,show,request,dirty,root,onDocs,resto
    <select aria-label="Encoding" value={selected.format.encoding} onChange={e=>{selected.format.encoding=e.target.value as TextFormat['encoding'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['UTF-8','UTF-8 BOM','UTF-16 LE','UTF-16 BE'].map(x=><option key={x}>{x}</option>)}</select>
    <select aria-label="EOL" value={selected.format.eol} onChange={e=>{selected.format.eol=e.target.value as TextFormat['eol'];selected.formatChanged=true;selected.revision++;sync();scheduleDraft(selected)}}>{['LF','CRLF','CR','mixed'].map(x=><option key={x}>{x}</option>)}</select>
   </div>}
-  {problemPanel&&<div className="editorProblems">{markers.length===0?t.empty:markers.map((m,i)=><button key={i} onClick={()=>{const d=[...docs.current.values()].find(d=>d.model.uri.toString()===m.resource.toString());if(!d)return;requestReveal(d,{lineNumber:m.startLineNumber,column:m.startColumn})}}>{m.source??'Monaco'} · {filename(m.resource.path)}:{m.startLineNumber}:{m.startColumn} · {m.message}</button>)}</div>}
+  {problemPanel&&diagnostics}
+  {problemHost&&createPortal(diagnostics,problemHost)}
  </div>
 }
 function ConflictView({doc,lang}:{doc:Doc,lang:'ru'|'en'}){

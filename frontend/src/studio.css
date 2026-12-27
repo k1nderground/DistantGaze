@@ -1,0 +1,89 @@
+/* The connection picker and settings retain the application header. */
+#root:has(.sshRoot:not([hidden]) .ssh>fieldset>div:not([hidden])>.work)>header{display:none}
+.ssh:has(.work) .tabs{gap:2px;border-bottom:1px solid var(--border);padding-bottom:3px}
+.ssh .tabs .addServer{order:1;color:var(--action);font-weight:600}
+.ssh .tabs button{background:transparent;border-color:transparent;font-size:.84rem;flex:none}
+.ssh .tabs button[aria-pressed=true]{background:var(--surface);box-shadow:inset 0 -2px var(--action);border-color:var(--border)}
+.work{
+ --rail:6.25rem;
+ display:flex;flex-direction:column;height:calc(100dvh - 60px);
+ min-height:420px;padding-right:calc(var(--rail) + 6px)
+}
+.work>.panes{flex:1;height:auto;min-height:0}
+.work section,.work .console{border-radius:4px}
+.work .workHead{order:10;white-space:nowrap;flex-wrap:nowrap;gap:6px;padding:2px 4px;border:0;font-size:.78rem}
+.workHead>*{flex:none}
+.workHead strong{color:var(--action);max-width:20rem;text-overflow:ellipsis;overflow:hidden}
+.studioRail{
+ position:absolute;inset:0 0 0 auto;width:var(--rail);background:var(--surface);
+ border:1px solid var(--border);border-radius:4px;
+ flex-flow:column nowrap;align-items:stretch;gap:3px;padding:4px;overflow:auto;scrollbar-width:thin
+}
+.studioRail>svg{color:var(--action);align-self:center;flex:none;margin:6px}
+.studioRail button{
+ display:grid;place-items:center;gap:4px;flex:none;
+ padding:8px 2px;font-size:.72rem;overflow-wrap:anywhere;white-space:normal
+}
+.studioRail button[aria-current]{background:var(--selected);color:var(--action);box-shadow:inset -3px 0 var(--action)}
+.studioRail button:last-child:hover{color:var(--danger)}
+.railGap{flex:1}
+.work:not([data-page=home]) .toolStrip{display:none}
+.work:is([data-page=logs],[data-page=monitor]) :is(.explorerPane,.divider,.console){display:none}
+.work:is([data-page=logs],[data-page=monitor]) :is(.panes,.rightPane){display:block;height:100%}
+.work:is([data-page=logs],[data-page=monitor]) .inspector{display:flex;height:100%}
+.work :is(.toolStrip,.console>.bar) span{display:inline-flex;align-items:center;border-inline-end:1px solid var(--border)}
+.work :is(.toolStrip,.console>.bar) span button+button{min-width:24px;padding:2px}
+.work .bar button[popovertarget]{color:var(--action);font-weight:650;border-color:var(--border);background:var(--surface)}
+.work .workMenu:popover-open{
+ position:fixed;inset:auto;margin:0;padding:5px;display:grid;gap:3px;
+ min-width:min(10rem,90vw);max-width:94vw;max-height:80dvh;overflow:auto;
+ background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:5px;
+ box-shadow:0 6px 24px #081e2026
+}
+.work .workMenu button,.work .bar .workMenu button{width:100%;text-align:left;white-space:normal;margin:0;padding:5px 9px;border-color:transparent}
+.work .bar .workMenu select{max-width:85vw}
+.work .bar .workMenu label{justify-content:flex-start}
+.work .bar :focus-visible,.fileHeader :focus-visible{outline-offset:-2px}
+.fileHeader{overflow:hidden;flex:none;border-bottom:1px solid var(--border)}
+.fileHeader>div{display:grid;padding:0 6px;gap:4px}
+.fileHeader button{font-size:.76rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;padding:2px;border:0}
+.fileHeader button:first-of-type{text-align:left}
+.fileRow.table :is(small,time){display:block}
+.work .crumbs button{min-width:24px;padding:2px 4px;color:var(--action)}
+.toolEmpty{margin:auto;padding:10px;text-align:center;color:var(--action);overflow:auto}
+.toolEmpty svg{display:block;width:min(17rem,100%);margin:0 auto 10px;stroke:currentColor;fill:none;opacity:.5}
+.bottomProblems{min-height:0;flex:1;overflow:auto}
+.bottomProblems .editorProblems{max-height:none;overflow:visible;padding:6px}
+.work .dockerPane{font-size:inherit}
+.containerLine{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 8px}
+.containerLine>div:last-child{grid-column:2;grid-row:1/3;display:flex;flex-wrap:wrap}
+.containerLine .containerName{color:var(--action);border:none;font-weight:650;max-width:100%;overflow-wrap:anywhere}
+.containerLine:hover{background:var(--surface-alt)}
+.work .gitSummary b{color:var(--action);background:none}
+.work :is(.gitToolbar,.gitTabs,.dockerPane>.bar){flex-wrap:nowrap;overflow-x:auto}
+@media(max-width:70rem),(max-height:42rem){
+ .work{--rail:48px}
+ .studioRail button{font-size:0;gap:0;min-height:39px}
+ .studioRail>svg{margin:2px}
+}
+@media(max-width:720px){
+ .work{height:auto;min-height:85dvh}
+ .work .panes{flex:none}
+ .work:is([data-page=logs],[data-page=monitor]) .panes{height:75dvh}
+}
+@media(prefers-reduced-motion:reduce){
+ .work button,.work select,.ssh .tabs button{transition:none}
+}
+.work .toolStrip button[aria-pressed]{max-width:18rem;overflow:hidden;text-overflow:ellipsis}
+.work .workMenu button{overflow-wrap:anywhere}
+.work .workMenu:popover-open{white-space:normal}
+.work .gitToolbar,.work .dockerPane>.bar:first-child{background:var(--surface)}
+.work .gitToolbar strong{border-left:3px solid var(--accent);padding-inline:6px}
+.work .gitTabs,.work .dockerPane>.bar:has(button[aria-pressed]){background:var(--surface-alt)}
+.work .gitToolbar select,.work .dockerPane>.bar select{max-width:14rem}
+.work .gitFiles,.work .gitHistoryList{background:color-mix(in srgb,var(--surface-alt) 42%,var(--surface))}
+.work .gitPane{container-type:inline-size}
+@container(max-width:26rem){
+ .gitPane :is(.gitChanges,.gitHistory){grid-template-columns:100%;grid-template-rows:45% 55%}
+ .gitPane :is(.gitFiles,.gitHistoryList){border-right:none;border-bottom:1px solid var(--border)}
+}
