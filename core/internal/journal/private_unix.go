@@ -20,3 +20,7 @@ func verifyLogFile(f *os.File) error {
 func createLogFile(r *os.Root, path string) (*os.File, error) {
 	return r.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 }
+
+func openLogAppend(r *os.Root, path string) (*os.File, error) {
+	return r.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+}

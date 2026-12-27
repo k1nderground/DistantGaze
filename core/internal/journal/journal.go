@@ -178,7 +178,7 @@ func project(db *sql.DB, scope, day, line string) error {
 		return e
 	}
 	if line != "" && exists {
-		f, err := r.OpenFile(dest, os.O_WRONLY|os.O_APPEND, 0)
+		f, err := openLogAppend(r, dest)
 		if err != nil {
 			return err
 		}

@@ -156,7 +156,9 @@ func CreateAt(parent *os.File, name string, dir bool) (*os.File, error) {
 	oa := windows.OBJECT_ATTRIBUTES{RootDirectory: windows.Handle(parent.Fd()), ObjectName: leaf, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd}
 	oa.Length = uint32(unsafe.Sizeof(oa))
 	options := uint32(windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_REPARSE_POINT | windows.FILE_NON_DIRECTORY_FILE)
-	access := uint32(windows.FILE_GENERIC_WRITE | windows.READ_CONTROL | windows.SYNCHRONIZE)
+	// FILE_GENERIC_WRITE does not include FILE_READ_ATTRIBUTES. The same
+	// freshly created handle must support the verification before any bytes.
+	access := uint32(windows.FILE_GENERIC_WRITE | windows.FILE_READ_ATTRIBUTES | windows.READ_CONTROL | windows.SYNCHRONIZE)
 	attrs := uint32(windows.FILE_ATTRIBUTE_NORMAL)
 	if dir {
 		options = windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_REPARSE_POINT | windows.FILE_DIRECTORY_FILE
