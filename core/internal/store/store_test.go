@@ -121,6 +121,22 @@ func TestT38ServerTabOrderAndPreferencesPersist(t *testing.T) {
 	if e != nil || !v[1].Active || v[1].ID != ids[0] || v[2].Tab {
 		t.Fatal("next tab not persisted", e)
 	}
+	// Reopen middle tab at the end, then hide the immediate neighbor via soft delete.
+	if e := reopened.Workspace(ids[1], 42, false); e != nil {
+		t.Fatal(e)
+	}
+	if e := reopened.Workspace(ids[2], 42, false); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e := reopened.Remove(ids[0], v[1].Revision); e != nil {
+		t.Fatal(e)
+	}
+	if e := reopened.Workspace(ids[2], 0, true); e != nil {
+		t.Fatal(e)
+	}
+	if visible, e := reopened.Profile(ids[1]); e != nil || !visible.Active {
+		t.Fatal("soft-deleted neighbor swallowed active selection", e)
+	}
 	settings, e := reopened.Settings()
 	if e != nil || settings.Density != "compact" || !settings.ReducedMotion {
 		t.Fatal("preferences lost", e)

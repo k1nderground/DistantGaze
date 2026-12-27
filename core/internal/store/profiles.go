@@ -166,7 +166,8 @@ func (s *Store) Workspace(id string, width int, closeTab bool) error {
 		if active != 0 {
 			// Prefer the next tab, falling back to the previous one at the end.
 			_, err = tx.Exec(`UPDATE workspaces SET active=1 WHERE profile_id=(
-				SELECT profile_id FROM workspaces ORDER BY position < ?, abs(position - ?) LIMIT 1
+				SELECT w.profile_id FROM workspaces w JOIN profiles p ON p.id=w.profile_id
+				WHERE p.deleted IS NULL ORDER BY w.position < ?, abs(w.position - ?) LIMIT 1
 			)`, position, position)
 			if err != nil {
 				return err

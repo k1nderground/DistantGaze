@@ -87,7 +87,7 @@ export function Editor({problemHost,revealEditor,track,remote,t,lang,show,reques
  const sync=()=>{dirty.current=[...docs.current.values()].some(isDirty);nowDocs.current?.(docs.current.size>0);redraw()}
  const openRef=useRef<(p:string)=>Promise<Doc|undefined>>(async()=>undefined);openRef.current=open
  function applyReveal(instance:MonacoEditor.ICodeEditor){
-  if(!host.current?.getClientRects().length)return
+  if(!host.current?.clientWidth||!host.current.clientHeight)return
   const selection=reveal.current.take(instance.getModel());if(!selection)return
   if('startLineNumber' in selection){instance.setSelection(selection);instance.revealLineInCenter(selection.startLineNumber)}
   else{instance.setPosition(selection);instance.revealLineInCenter(selection.lineNumber)}

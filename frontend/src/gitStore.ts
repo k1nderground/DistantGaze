@@ -5,9 +5,19 @@ const stores=new Map<string,GitStatus>()
 const listeners=new Map<string,Set<(state:GitStatus)=>void>>()
 type Subject=Pick<Remote,'sid'|'generation'>
 const key=(r:Subject,id:string)=>JSON.stringify([r.sid,r.generation,id])
+// Only a still-current read may publish. Revisions are opaque; delayed reads
+// must not overwrite a mutation or a newer read in another tool instance.
+const readers=new Map<string,symbol>()
+export const currentGit=(r:Subject,repo:string)=>stores.get(key(r,repo))
+export function beginGitRead(r:Subject,repo:string){
+ const id=key(r,repo),ticket=Symbol()
+ readers.set(id,ticket)
+ const current=()=>readers.get(id)===ticket
+ return {current,finish:()=>{if(current())readers.delete(id)}}
+}
 export function publishGit(r:Subject,state:GitStatus){
  const id=key(r,state.repo.id)
- stores.delete(id);stores.set(id,state)
+ readers.delete(id);stores.delete(id);stores.set(id,state)
  while(stores.size>64){const oldest=stores.keys().next().value;if(oldest)stores.delete(oldest);else break}
  for(const listener of listeners.get(id)??[])listener(state)
 }

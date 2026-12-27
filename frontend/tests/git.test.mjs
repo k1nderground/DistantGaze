@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {gitGraph} from '../src/gitGraph.ts'
-import {publishGit,subscribeGit} from '../src/gitStore.ts'
+import {beginGitRead,currentGit,publishGit,subscribeGit} from '../src/gitStore.ts'
 const commit=(sha,parents)=>({sha,parents,author:'fixture',email:'fixture@example.invalid',date:'',subject:sha,body:''})
 test('T22 real merge lanes, pending parent frontier survives pagination',()=>{
  const first=[commit('merge',['a','b']),commit('a',['root'])]
@@ -60,4 +60,17 @@ test('observer resubscription must not replay old Git cache over fresh polling',
  publishGit(r,{repo:{id:'r'},revision:'new'})
  stop()
  assert.deepEqual(seen,['new'])
+})
+
+test('in-flight status in another tool cannot publish over a completed stage',()=>{
+ const r={sid:'lease',generation:3},id='fixture'
+ const older=beginGitRead(r,id),newer=beginGitRead(r,id)
+ assert.equal(older.current(),false)
+ older.finish()
+ assert.equal(newer.current(),true)
+ const staged={repo:{id},revision:'opaque-1'}
+ publishGit(r,staged)
+ assert.equal(newer.current(),false)
+ newer.finish()
+ assert.equal(currentGit(r,id),staged)
 })
