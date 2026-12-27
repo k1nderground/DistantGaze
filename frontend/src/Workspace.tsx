@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {useTabList} from './tabList.ts'
 import {subscribeGit} from './gitStore.ts'
 import {MutationReceipts} from './MutationReceipts.tsx'
@@ -365,7 +366,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
    onDoubleClick={()=>adjust(k,initial[k])} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
    onPointerMove={e=>resize(e,vertical)} onKeyDown={e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();adjust(k,dimensions[k]+(['ArrowUp','ArrowLeft'].includes(e.key)?-2:2))}}}/>
  }
- const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled||!verified&&[t.newFile,t.mkdir,t.undo,t.redo,t.bin,t.upload,t.paste].includes(label)} onClick={fn}>{icon}</button>
+ const btn=(label:string,icon:string,fn:()=>void,disabled=false)=><button type="button" aria-label={label} title={label} disabled={disabled||!verified&&[t.newFile,t.mkdir,t.undo,t.redo,t.bin,t.upload,t.paste].includes(label)} onClick={fn}><Icon symbol={icon}/></button>
  useEffect(()=>{
   const node=popup.current
   if(!menu||!node||!active)return
@@ -463,7 +464,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
   {id:'docker',group:L('Инструменты','Tools'),label:L('Новая вкладка Docker','New Docker tab'),disabled:unavailable||(dockers.length>=6?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();setDockers(old=>[...old,id]);showTool(`docker-${id}`)}},
   {id:'chrome',group:L('Инструменты','Tools'),label:L('Новая вкладка Chrome','New Chrome tab'),disabled:unavailable||(browsers.length>=4?t.LIMIT:undefined),run:()=>{const id=crypto.randomUUID();tabs(old=>[...old,id]);showTool(`browser-${id}`)}}
  ] as PaletteAction[]).map(a=>!verified&&!['refresh','back','forward','up','home','open','edit','preview','normal','maximize-explorer','tool-editor'].includes(a.id)?{...a,disabled:identityLimit}:a)
- const icon=(e:Entry)=>verified&&visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph">{glyph(e)}</span>
+ const icon=(e:Entry)=>verified&&visual(e.name)&&view==='grid'&&e.type==='file'?<Preview small {...{entry:e,t,remote,cache:cache.current}}/>:<span className="glyph"><Icon symbol={glyph(e)}/></span>
  return <div ref={workspaceRoot} className="work" data-page={section?tool:"home"} onPointerDown={e=>{if(!(e.target as HTMLElement).closest('.popup'))setMenu(undefined)}}>
   <nav className="studioRail" aria-label={L('Разделы','Sections')}>
    <svg viewBox="0 0 36 28" width="34" height="28" aria-label="DistantGaze">{[0,5,10].map(i=><path key={i} d={`M2 ${11+i}Q10 ${-1+i} 18 ${8+i}T34 ${5+i}`} stroke="currentColor" fill="none" strokeWidth="2.2"/>)}</svg>
@@ -505,7 +506,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
       {btn(t.reload,'↻',()=>void refresh())}
       <input aria-label={t.path} value={address} onChange={e=>setAddress(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')go(address)}}/>
       <WorkMenu icon="★" label={t.favorite}>
-      {btn(t.favorite,layout.favorites.includes(path)?'★ − '+t.favorite:'☆ + '+t.favorite,()=>update({favorites:layout.favorites.includes(path)?layout.favorites.filter(p=>p!==path):[...layout.favorites,path]}),!path)}
+      {btn(t.favorite,layout.favorites.includes(path)?'− '+t.favorite:'+ '+t.favorite,()=>update({favorites:layout.favorites.includes(path)?layout.favorites.filter(p=>p!==path):[...layout.favorites,path]}),!path)}
       {layout.favorites.map(p=><button key={p} onClick={()=>go(p)}>{p}</button>)}
       </WorkMenu>
      </div>
@@ -526,7 +527,7 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
       <WorkMenu icon="⌕" label={t.recursive}>
       <label><input type="checkbox" checked={content} onChange={e=>setContent(e.target.checked)}/>{t.content}</label>
       <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setSelected([]);setResults(data.items)},false)}>{t.recursive}</button></WorkMenu>
-      <button data-actions="explorer" aria-label={t.actions} disabled={!!unavailable} title={unavailable??t.actions} onClick={e=>{opener.current=e.currentTarget;setMenu({x:0,y:0})}}>•••</button>
+      <button data-actions="explorer" aria-label={t.actions} disabled={!!unavailable} title={unavailable??t.actions} onClick={e=>{opener.current=e.currentTarget;setMenu({x:0,y:0})}}><Icon symbol="⋯"/></button>
      </div>
     </fieldset>
     {view==='table'&&<div ref={head} className="fileHeader"><div style={fileColumns}><span/>{(['name','extension','size','modified'] as const).filter(k=>k==='name'||columns[k]).map(k=><button key={k} onClick={()=>update({sort:k,reverse:layout.sort===k&&!layout.reverse})}>{k==='extension'?t.type:t[k]}{layout.sort===k?(layout.reverse?' ↓':' ↑'):''}</button>)}</div></div>}

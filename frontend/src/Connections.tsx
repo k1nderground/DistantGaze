@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {workspaceIdentity,sameWorkspace,reconcileWorkspaceViews,type WorkspaceView} from './editorIdentity.ts'
 import {reserve} from './operation.ts'
 import {useTabList} from './tabList.ts'
@@ -177,7 +178,7 @@ export function Connections({density,lang,portable,notify}:Props){
   {busy&&<span role="status">{t.wait}</span>}
   <fieldset disabled={busy||offline}>
    <div className="row tabs" {...serverTabs.list}>
-    <button className="addServer" title={messages[lang].connections} aria-label={messages[lang].connections} aria-pressed={!current&&!offlineTab} onClick={()=>{exit();setOfflineTab('');setSelected('')}}>＋</button>
+    <button className="addServer" title={messages[lang].connections} aria-label={messages[lang].connections} aria-pressed={!current&&!offlineTab} onClick={()=>{exit();setOfflineTab('');setSelected('')}}><Icon symbol="＋"/></button>
     {items.filter(p=>p.tab).map(p=><span key={p.id}><button {...serverTabs.tab(p.id===selected&&!offlineTab)} onClick={()=>void perform(()=>select(p))}>{p.name} · {t[(sessions.find(v=>v.profileId===p.id)?.state??'disconnected') as Label]}</button><button disabled={locked.includes(p.id)} aria-label={t.close+" "+p.name} onClick={()=>closeServer(p)}>×</button></span>)}
     {current?.tab&&<><button aria-label={lang==='ru'?'Переместить вкладку влево':'Move server tab left'} disabled={items.filter(p=>p.tab)[0]?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:-1}))}>‹</button><button aria-label={lang==='ru'?'Переместить вкладку вправо':'Move server tab right'} disabled={items.filter(p=>p.tab).at(-1)?.id===current.id} onClick={()=>void perform(()=>api.workspace(current.id,{expectedRevision:current.revision,width:current.width,close:false,move:1}))}>›</button></>}
    </div>

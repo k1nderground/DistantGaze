@@ -32,6 +32,12 @@ function App(){
  const [state,setState]=useState<'load'|'auth'|'ready'|'stopped'|'failed'|'stale'>('load')
  const [offline,setOffline]=useState(false)
  const [busy,setBusy]=useState(false)
+ const [savedRevision,saved]=useState(0)
+ useEffect(()=>{
+  if(!savedRevision)return
+  const timer=setTimeout(()=>saved(0),2200)
+  return ()=>clearTimeout(timer)
+ },[savedRevision])
  const [toasts,setToasts]=useState<ToastItem[]>([])
  const dialog=useRef<HTMLDialogElement>(null)
  const version=useRef(0)
@@ -96,8 +102,8 @@ function App(){
  function save(patch:Omit<Patch,'expectedRevision'>){
   if(!settings)return
   void change(async()=>{
-   const saved=await api.save({...patch,expectedRevision:settings.revision})
-   setToasts(items=>[...items.slice(-29),{id:crypto.randomUUID(),title:messages[saved.language].saved,level:'success'}])
+   const result=await api.save({...patch,expectedRevision:settings.revision})
+   saved(result.revision)
   })
  }
  const unread=data?.notices.filter(n=>!n.read).length??0
@@ -116,6 +122,7 @@ function App(){
    </svg>DistantGaze</div>
    {data&&<nav>
     {controls}
+    {page!=='settings'&&savedRevision>0&&<small role="status">{t.saved}</small>}
     <button aria-pressed={page==='notices'} onClick={()=>setPage(page==='notices'?'connections':'notices')}>{t.notices} {unread>0&&<b aria-label={t.unread+' '+unread}>{unread}</b>}</button>
     <button aria-pressed={page==='settings'} onClick={()=>setPage(page==='settings'?'connections':'settings')}>{t.settings}</button>
    </nav>}
@@ -132,7 +139,7 @@ function App(){
    {data&&settings&&page!=='connections'&&(<div className="workspace">
     <button ref={backLink} onClick={()=>setPage('connections')}>← {t.back}</button>
     {page==='settings'?<div className="panel">
-     <h1>{t.settings}</h1>
+     <h1>{t.settings} <small role="status">{savedRevision?t.saved:""}</small></h1>
      <div className="form">
       {controls}
       <label>{t.scale}<select disabled={disabled} value={settings.scale} onChange={e=>save({scale:Number(e.target.value) as 100|125|150})}>

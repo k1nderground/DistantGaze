@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {useTabList} from './tabList.ts'
 import {observeFont} from './operation.ts'
 import {WorkMenu} from './WorkMenu.tsx'
@@ -156,7 +157,7 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
  const strip=useTabList(t.terminal)
  return <div className="console">
   <div className="bar" {...strip.list}>
-   <button onClick={()=>add('')} title={t.newTerm} aria-label={t.newTerm}>＋</button>
+   <button onClick={()=>add('')} title={t.newTerm} aria-label={t.newTerm}><Icon symbol="＋"/></button>
    {!tabs.length&&<button {...strip.tab(panel==='pty')} onClick={()=>setActivity(false)}>{t.terminal}</button>}
    {tabs.map(v=><span key={v.id}><button {...strip.tab(selected===v.id&&panel==='pty')} onClick={()=>{select(v.id);setActivity(false)}}
     onContextMenu={e=>{e.preventDefault();select(v.id);setActivity(false);e.currentTarget.closest('.bar')?.querySelector<HTMLElement>('.workMenu')?.showPopover()}}>{t.terminal} {v.id}</button>
@@ -183,7 +184,7 @@ export function Console({problems,lang,consent,allow,remote,t,active,request,rep
    <button aria-label={t.close} onClick={()=>setOffer(undefined)}>×</button>
   </div>}
   {panel==='pty'&&descriptors.length>0&&<div className="bar pendingTerminals">{descriptors.map(d=><span key={d.id}><button title={d.path} onClick={()=>add(d.path,d)}>{t.restore} #{d.id} · {d.path||t.home}</button><button aria-label={t.close+` #${d.id}`} onClick={()=>setDescriptors(old=>old.filter(x=>x.id!==d.id))}>×</button></span>)}</div>}
-  {panel==='pty'&&!tabs.length&&<button className="startTerm" onClick={()=>add('')}>＋ {t.newTerm}</button>}
+  {panel==='pty'&&!tabs.length&&<button className="startTerm" onClick={()=>add('')}><Icon symbol="＋"/> {t.newTerm}</button>}
   <div className={'shells '+split} hidden={panel!=='pty'||!tabs.length}>
    {tabs.map(tab=><div key={tab.id} hidden={selected!==tab.id&&split==='single'} onPointerDown={()=>select(tab.id)}>
     <Emulator {...{tab,t,remote,report}} register={value=>{if(value)controllers.current.set(tab.id,value);else controllers.current.delete(tab.id)}} fallback={add} onCwd={path=>setCwd(old=>({...old,[tab.id]:path}))}/>

@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {Operation} from './operation.ts'
 import {useContext} from 'react'
 import {WorkMenu} from './WorkMenu.tsx'
@@ -211,7 +212,7 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
     <button>{t.saved}</button></form>:c&&visible&&<Details key={panel.mode} {...{remote,context,lang}} daemon={data.daemon} mode={panel.mode} id={c.id}/>}
    </>:<>
    {section===0&&<>
-    <div className="bar"><button onClick={()=>open({mode:'create'})}>＋ {l('Создать','Create')}</button><select value={shell} aria-label="Exec" onChange={e=>pick(e.target.value)}><option>/bin/sh</option><option>/bin/bash</option></select></div>
+    <div className="bar"><button onClick={()=>open({mode:'create'})}><Icon symbol="＋"/> {l('Создать','Create')}</button><select value={shell} aria-label="Exec" onChange={e=>pick(e.target.value)}><option>/bin/sh</option><option>/bin/bash</option></select></div>
     {!filtered.length&&t.empty}
     {filtered.map(c=><article className="containerLine" key={c.id}>
      <div><button className="containerName" onClick={()=>open({mode:"inspect",id:c.id})}>{c.name}</button> · {c.image.includes('@sha256:')?<Identifier id={c.image} lang={lang}/>:c.image} · <span className="dgStatus">{label(c.state)} {label(c.health)}</span> <Identifier id={c.id} lang={lang}/> · {c.project||'—'} {c.service}</div>
@@ -227,10 +228,10 @@ export function DockerPane({remote,show,active,lang,edit,restored,onSnapshot}:Pr
    {section===1&&<><button onClick={()=>image('pull')}>{label('pull')}</button><button onClick={()=>image('build')}>{label('build')}</button>
     {!data.images?.length&&t.empty}{data.images?.map(i=><article key={i.ID}>{i.RepoTags?.join(', ')||'—'} <Identifier id={i.ID} lang={lang}/> · {bytes(i.Size,lang)}
     <button onClick={()=>image('tag',i.ID)}>{l('Тег','Tag')}</button><button onClick={()=>void act({op:'image-remove',resource:i.ID},i.ID)}>{t.delete}</button></article>)}</>}
-   {section===2&&<><button onClick={()=>create('volume-create')}>＋ {l("Том","Volume")}</button>
+   {section===2&&<><button onClick={()=>create('volume-create')}><Icon symbol="＋"/> {l("Том","Volume")}</button>
     {!data.volumes?.length&&t.empty}{data.volumes?.map(v=><article key={v.Name}>{v.Name} · {v.Driver} · {rows.filter(c=>c.mounts?.some(m=>m.Name===v.Name)).map(c=>c.name).join(', ')}
     <button onClick={()=>void act({op:'volume-remove',resource:v.Name},v.Name+' · '+l('Данные будут потеряны','Data will be lost'))}>{t.delete}</button></article>)}</>}
-   {section===3&&<><button onClick={()=>create('network-create')}>＋ {l("Сеть","Network")}</button>
+   {section===3&&<><button onClick={()=>create('network-create')}><Icon symbol="＋"/> {l("Сеть","Network")}</button>
     {data.networks?.map(n=><article key={n.ID}>{n.Name} · {n.Driver} <Identifier id={n.ID} lang={lang}/>
      <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget),target=String(f.get('target'));void act({op:f.get('op')==='connect'?'connect':'disconnect',resource:n.ID,target},n.Name+' · '+target)}}>
       <select aria-label="Container" name="target" required>{rows.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>

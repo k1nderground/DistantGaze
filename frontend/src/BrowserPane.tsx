@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {useEffect,useId,useRef,useState} from 'react'
 import type RFB from '@novnc/novnc'
 import {api,workspaceSocket} from './api.ts'
@@ -176,7 +177,7 @@ export function BrowserPane({remote,profile,lang,show,go,close,restoredProfile,o
  return <div ref={pane} className="remoteChrome" hidden={!show}>
   <div className="bar"><strong>Chromium</strong><span>{owner}</span>
    <span role="status">{stale?messages.DISCONNECTED:phase||(!state&&!issue?l('Подготовка','Preparing'):online?l('Подключено','Connected'):state?.session?l('Запущен','Running'):l('Остановлен','Stopped'))}</span>
-   <button disabled={busy} onClick={()=>{error('');refresh(n=>n+1)}}>↻ {l('Обновить','Refresh')}</button>
+   <button disabled={busy} onClick={()=>{error('');refresh(n=>n+1)}}><Icon symbol="↻"/> {l('Обновить','Refresh')}</button>
    <button disabled={!state||stale} onClick={()=>state&&go(state.downloads)}>{l('Загрузки','Downloads')}</button>
    <button disabled={busy} onClick={()=>{if(state?.session)openDialog({kind:'close'});else close()}}>× {l('Закрыть','Close')}</button>
   </div>
@@ -189,7 +190,7 @@ export function BrowserPane({remote,profile,lang,show,go,close,restoredProfile,o
     <span role="status">{state.remaining<=120?'⚠ ':''}{l('До остановки','Idle timeout')} {Math.ceil(state.remaining/60)} {l('мин','min')}</span>
    </>:<>
     <select aria-label={l('Профиль','Profile')} value={selected} onChange={e=>choose(e.target.value)}>{state.profiles.map(p=><option key={p}>{p}</option>)}</select>
-    <button onClick={()=>{const scope=binding('');if(scope)openDialog({kind:'create',scope})}}>＋ {l('Профиль','Profile')}</button>
+    <button onClick={()=>{const scope=binding('');if(scope)openDialog({kind:'create',scope})}}><Icon symbol="＋"/> {l('Профиль','Profile')}</button>
     <select aria-label="RAM" value={memory} onChange={e=>ram(+e.target.value)}>{[512,1024,1536,2048].map(n=><option key={n} value={n}>{n} MiB</option>)}</select>
     <select aria-label="CPU" value={cpus} onChange={e=>cpu(+e.target.value)}><option value="1">1 CPU</option><option value="2">2 CPU</option></select>
     <button disabled={!selected||!!state.problem} onClick={()=>void apply('start')}>{l('Запустить','Start')}</button>

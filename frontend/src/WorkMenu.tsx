@@ -1,3 +1,4 @@
+import {Icon} from './Icon.tsx'
 import {createContext,useId,useRef,type ReactNode} from 'react'
 
 export const AppLinks=createContext<{settings:()=>void,notices:()=>void,unread:number}|null>(null)
@@ -5,7 +6,7 @@ export const AppLinks=createContext<{settings:()=>void,notices:()=>void,unread:n
 export function WorkMenu({label,icon,children,keep=false}:{label:string,icon:string,children:ReactNode,keep?:boolean}){
  const id=useId(),button=useRef<HTMLButtonElement>(null)
  return <>
-  <button type="button" ref={button} title={label} aria-label={label} popoverTarget={id}>{icon}</button>
+  <button type="button" ref={button} title={label} aria-label={label} popoverTarget={id}><Icon symbol={icon}/></button>
   <div popover="auto" id={id} role="group" aria-label={label} className="workMenu"
    onToggle={e=>{
     const el=e.currentTarget,anchor=button.current
