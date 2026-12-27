@@ -145,6 +145,7 @@ export async function reconnectNoReplay({send,js,until,name,shellPids,beforeShel
  // issue Open Terminal Here once and count only process-start request types.
  await keyboardClose({js,send,selector:'.work .console span button+button'})
  await until('previous PTY ended',()=>shellPids()===beforeShells)
+ await until('Explorer transfer and refresh settled',()=>js("[...document.querySelectorAll('.work')].some(w=>w.offsetWidth&&w.querySelector('[data-actions=explorer]:enabled'))"))
  await js(`(()=>{
   const original=WebSocket.prototype.send;window.intentStarts=0
   WebSocket.prototype.send=function(data){let q;try{q=typeof data==='string'&&JSON.parse(data).request}catch{}
@@ -265,6 +266,7 @@ export async function delayedCwdFallback({send,js,click,until}){
   for(let n=2;n>=1;n--){
    await keyboardClose({js,send,selector:'.console [role=tab][aria-selected=true]+button'})
    await until('explicit extra shell closed',()=>js(`document.querySelectorAll('.console .xterm').length===${n}`))
+  await until('focus on selected remaining terminal',()=>js("document.activeElement.matches('.console [role=tab][aria-selected=true]')"))
   }
   assert.ok(await js("window.shellNode.isConnected"))
  }finally{

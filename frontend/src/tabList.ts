@@ -17,7 +17,7 @@ export function useTabList(label:string){
   else panel?.removeAttribute('aria-labelledby')
   const closing=pending.current
   if(closing&&!closing.closed?.isConnected){
-   const next=(!closing.last?items[Math.min(items.length-1,closing.index)]:undefined)??root.current?.querySelector<HTMLButtonElement>('button:enabled')
+   const next=(!closing.last?(closing.closed?.getAttribute('aria-selected')==='true'?selected:undefined)??items[Math.min(items.length-1,closing.index)]:undefined)??root.current?.querySelector<HTMLButtonElement>('button:enabled')
     ??root.current?.closest('.work')?.querySelector<HTMLButtonElement>('.studioRail button:nth-of-type(2)')
    restore.current=next??null;pending.current=null
   }

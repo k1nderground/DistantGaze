@@ -518,13 +518,13 @@ export function Workspace({reserveServer,density,profile,remote,active,lang,disc
       <WorkMenu icon="⌕" label={t.recursive}>
       <label><input type="checkbox" checked={content} onChange={e=>setContent(e.target.checked)}/>{t.content}</label>
       <button disabled={!query} onClick={()=>void perform(async signal=>{const data=await run<{items:Entry[]}>(remote,{action:'search',path,query,mode:content?'content':'name'},{signal});setSelected([]);setResults(data.items)},false)}>{t.recursive}</button></WorkMenu>
-      <button data-actions="explorer" aria-label={t.actions} onClick={e=>{opener.current=e.currentTarget;setMenu({x:0,y:0})}}>•••</button>
+      <button data-actions="explorer" aria-label={t.actions} disabled={!!unavailable} title={unavailable??t.actions} onClick={e=>{opener.current=e.currentTarget;setMenu({x:0,y:0})}}>•••</button>
      </div>
     </fieldset>
     {view==='table'&&<div ref={head} className="fileHeader"><div style={fileColumns}><span/>{(['name','extension','size','modified'] as const).filter(k=>k==='name'||columns[k]).map(k=><button key={k} onClick={()=>update({sort:k,reverse:layout.sort===k&&!layout.reverse})}>{k==='extension'?t.type:t[k]}{layout.sort===k?(layout.reverse?' ↓':' ↑'):''}</button>)}</div></div>}
     <div className="inventory" ref={viewport} tabIndex={0} role="listbox" aria-label={t.files} aria-multiselectable="true" onScroll={e=>{setScroll(e.currentTarget.scrollTop);if(head.current)head.current.scrollLeft=e.currentTarget.scrollLeft}}
      onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(ready)drop(e.dataTransfer.files,path,e.dataTransfer.getData('application/x-dg'))}}
-     onContextMenu={e=>{e.preventDefault();opener.current=e.currentTarget;setMenu({x:e.clientX,y:e.clientY})}}>
+     onContextMenu={e=>{e.preventDefault();if(unavailable)return;opener.current=e.currentTarget;setMenu({x:e.clientX,y:e.clientY})}}>
      {loading?<p role="status">{t.loading}</p>:!rows.length?<p>{t.empty}</p>:<div style={{height:Math.ceil(rows.length/cols)*height,position:'relative'}}>
       {rows.slice(begin,end).map((e,j)=>{
        const i=j+begin
