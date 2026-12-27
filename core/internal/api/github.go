@@ -230,7 +230,7 @@ func (s *Server) githubState(ctx context.Context) (any, error) {
 	}
 	return githubPublic(account), nil
 }
-func (s *Server) githubVerify(ctx context.Context, token string) (githubState, error) {
+func (s *Server) githubVerify(ctx context.Context, token string, previous githubAccount) (githubState, error) {
 	if !s.remote.Vault.Ready() {
 		return githubState{}, vault.Locked
 	}
@@ -254,7 +254,12 @@ func (s *Server) githubVerify(ctx context.Context, token string) (githubState, e
 			scopes = append(scopes, v)
 		}
 	}
-	account := githubAccount{Token: token, Revision: identity.ID(), Login: user.Login, Scopes: scopes, VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
+	// The mutation lock covers the CAS read, verification and vault write.
+	revision := previous.Revision
+	if revision == "" || previous.Login != user.Login || previous.Token != token {
+		revision = identity.ID()
+	}
+	account := githubAccount{Token: token, Revision: revision, Login: user.Login, Scopes: scopes, VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
 	raw, e := json.Marshal(account)
 	if e != nil {
 		return githubState{}, e
@@ -307,7 +312,7 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (resul
 		} else if !in.matches(existing) {
 			return nil, store.ErrConflict
 		}
-		return s.githubVerify(ctx, in.Token)
+		return s.githubVerify(ctx, in.Token, existing)
 	}
 	account, e := s.githubCredential(ctx)
 	if e != nil {
@@ -325,7 +330,7 @@ func (s *Server) githubMutation(a *session, method, p string, raw []byte) (resul
 		if p == "/github/logout" {
 			return obj{}, s.remote.Vault.Delete(ctx, githubVaultKey)
 		}
-		return s.githubVerify(ctx, account.Token)
+		return s.githubVerify(ctx, account.Token, account)
 	case "/github/repos":
 		var in struct {
 			githubExpected

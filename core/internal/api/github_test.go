@@ -169,6 +169,16 @@ func TestT25GitHubPATControlledAPI(t *testing.T) {
 		t.Fatal("identity/scope not verified")
 	}
 	expected = githubExpected{ExpectedRevision: state["revision"].(string), ExpectedLogin: "fixture-user"}
+	for _, action := range []string{"refresh", "refresh", "connect"} {
+		body := "{}"
+		if action == "connect" {
+			body = input
+		}
+		verified := call("POST", action, body, true, true, 200)["data"].(map[string]any)
+		if verified["revision"] != expected.ExpectedRevision {
+			t.Fatal("same credential lost receipt grant")
+		}
+	}
 	before := calls
 	call("GET", "account", "", true, false, 200)
 	if calls != before {
